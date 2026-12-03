@@ -132,6 +132,7 @@ def report_requirements_context(state) -> str:
         "与结论有关的用户独有事实应明确写出并归因为用户，单独成句，不附网页编号或链接。"
         "版本定位、技术性质等公开事实单独成句，以实际来源为证据，并保留用户要求核实的限定。"
         "各子任务的对象或版本各自适用，用户给一个子任务补充的版本不替换其他任务已指定的版本。"
+        "涉及不同版本时，直接在相应公开结论中写明适用版本。"
         "后续补答明确更正早先事实时采用最新说法。\n"
         + json.dumps([{"reply_id": index, "topic": reply["topic"], "text": reply["text"]}
                       for index, reply in enumerate(replies, 1)], ensure_ascii=False)

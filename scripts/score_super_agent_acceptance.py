@@ -43,6 +43,28 @@ def _supports_from(proof, page, *phrases):
     )
 
 
+def _confirms_b_phase(proof, page):
+    # This scorer checks the fixed PEP 779 case. Use only visible proof from one
+    # revision of that page, including its decision, version, and phase meaning.
+    quotes_by_body = {}
+    for anchor in proof["sources"]:
+        if _source_page(anchor["url"]) == page:
+            quotes_by_body.setdefault(anchor["body_sha256"], []).append(anchor["quote"])
+    required = (
+        r"^[ \t]*Status:\s*:?\s*Final[ \t]*$",
+        r"^[ \t]*Python-Version:\s*:?\s*3\.14[ \t]*$",
+        r"\bThe Steering Council accepts PEP 779\b",
+        r"\bPhase II\s+would make the free-threaded build\s+officially supported but still optional\b",
+    )
+    return any(
+        all(
+            any(re.search(pattern, quote, re.IGNORECASE | re.MULTILINE) for quote in quotes)
+            for pattern in required
+        )
+        for quotes in quotes_by_body.values()
+    )
+
+
 def _content_score(state, posts, labels, sample):
     report = state.get("final_report")
     reviews = state.get("report_reviews") or []
@@ -125,7 +147,7 @@ def _content_score(state, posts, labels, sample):
         if not any(
             re.search("正式(受|获得)?支持", p["claim"])
             and "可选" in p["claim"]
-            and _supports_from(p, b, "officially supported", "optional")
+            and _confirms_b_phase(p, b)
             for p in proofs
         ):
             errors.append("B_missing_official_support_or_optionality")
