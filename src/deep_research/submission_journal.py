@@ -155,6 +155,31 @@ class SubmissionJournal:
                 db.execute(
                     "CREATE TABLE IF NOT EXISTS submission_configurations (thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, snapshot TEXT NOT NULL, PRIMARY KEY(thread_id, turn_id), FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id))"
                 )
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_rounds (
+                        thread_id TEXT NOT NULL, research_id TEXT NOT NULL, iteration INTEGER NOT NULL,
+                        origin_turn TEXT NOT NULL, input_hash TEXT NOT NULL, decision TEXT NOT NULL,
+                        PRIMARY KEY(thread_id, research_id, iteration),
+                        FOREIGN KEY(thread_id, origin_turn) REFERENCES submissions(thread_id, turn_id)
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_tasks (
+                        id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, research_id TEXT NOT NULL,
+                        topic TEXT NOT NULL, status TEXT NOT NULL, owner TEXT, result TEXT,
+                        answer_turn TEXT, answer TEXT
+                    )
+                """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS research_tasks_scope ON research_tasks(thread_id, research_id)
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_task_snapshots (
+                        thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, tasks TEXT NOT NULL,
+                        PRIMARY KEY(thread_id, turn_id),
+                        FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id)
+                    )
+                """)
                 yield db
         finally:
             db.close()

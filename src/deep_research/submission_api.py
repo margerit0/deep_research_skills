@@ -16,6 +16,7 @@ from deep_research.atlas_runtime import (
     workflow_graph_registered,
 )
 from deep_research.event_journal import INSTANCE_ID
+from deep_research.research_tasks import can_recover, read_tasks
 from deep_research.run_configuration import (
     ConfigurationError,
     Selection,
@@ -46,6 +47,7 @@ class Submission(BaseModel):
     expected_turn_id: str | None = Field(max_length=128)
     selection: Selection | None = None
     workflow_ref: WorkflowRef | None = None
+    task_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class Recovery(BaseModel):
@@ -121,7 +123,13 @@ def recovery_boundary(record, snapshot):
         return denied
     node = snapshot.next[0]
     values = snapshot.values
-    if node not in SAFE_NODES:
+    if node == "supervisor_subgraph":
+        if not can_recover(record, values):
+            return {"allowed": False, "reason": "research_node_not_resumable"}
+        phase = "research"
+    elif node in SAFE_NODES:
+        phase = SAFE_NODES[node]
+    else:
         return {"allowed": False, "reason": "research_node_not_resumable"}
     if record.get("workflow_binding"):
         from deep_research.workflow_runtime import validate_record
@@ -132,7 +140,7 @@ def recovery_boundary(record, snapshot):
             return {"allowed": False, "reason": exc.reason}
     if (
         values.get("research_status") != "running"
-        or values.get("research_phase") != SAFE_NODES[node]
+        or values.get("research_phase") != phase
     ):
         return denied
     if str((snapshot.metadata or {}).get("run_id", "")) != attempt["run_id"]:
@@ -166,11 +174,17 @@ def recovery_boundary(record, snapshot):
     checkpoint_id = snapshot.config.get("configurable", {}).get("checkpoint_id")
     if not checkpoint_id:
         return denied
+    reason = "model_call_may_repeat"
+    if node == "supervisor_subgraph":
+        tasks = read_tasks(get_submission_journal(), record["thread_id"], record["research_id"])
+        reason = "continue_without_unknown_tasks" if any(
+            task["status"] == "receipt_unknown" for task in tasks
+        ) else "resume_research_tasks"
     return {
         "allowed": True,
         "checkpoint_id": str(checkpoint_id),
         "node": node,
-        "reason": "model_call_may_repeat",
+        "reason": reason,
     }
 
 
@@ -235,6 +249,11 @@ async def receipt(conn, record):
             return {**payload, "status": "blocked", "reason": exc.reason}
     if attempt["rejected"]:
         return {**payload, "status": "rejected", "reason": "thread_conflict"}
+    tasks = read_tasks(
+        get_submission_journal(), thread_id, record["research_id"], turn_id=record["turn_id"]
+    )
+    if tasks:
+        payload["tasks"] = tasks
     if run is None:
         if attempt["owner_id"] is None:
             return {
@@ -458,6 +477,8 @@ async def handle(request, operation):
                 body["selection"] = normalize_selection(body["selection"])
             if body["workflow_ref"] is None:
                 del body["workflow_ref"]
+            if body["task_id"] is None:
+                del body["task_id"]
             if not body["text"].strip():
                 return response({"reason": "invalid_submission"}, 400)
         elif operation == "recover":
@@ -521,6 +542,18 @@ async def handle(request, operation):
                         and snapshot.values.get("research_status") != "awaiting_input"
                     ):
                         raise SubmissionConflict("research_already_completed")
+                    tasks = read_tasks(journal, thread_id, body["research_id"])
+                    same_research = body["research_id"] == snapshot.values.get("active_research_id")
+                    if tasks and not same_research:
+                        raise SubmissionConflict("research_already_completed")
+                    pending = {
+                        task["id"] for task in tasks if task["status"] == "awaiting_input"
+                    }
+                    task_id = body.get("task_id")
+                    if task_id and (not same_research or task_id not in pending):
+                        raise SubmissionConflict("task_not_awaiting_input")
+                    if same_research and pending and not task_id:
+                        raise SubmissionConflict("task_answer_requires_target")
                     store = WorkflowStore(journal)
                     has_history = bool(
                         latest

@@ -21,7 +21,7 @@ type Action =
   | { type: 'config'; config: Partial<Config> }
   | { type: 'theme'; theme: Workspace['theme'] }
   | { type: 'draft'; text: string }
-  | { type: 'send' }
+  | { type: 'send'; taskId?: string }
   | { type: 'new'; source?: 'mock' | 'live'; workflow?: WorkflowRevision }
   | { type: 'switch'; id: string }
   | { type: 'graph'; open: boolean }
@@ -356,7 +356,7 @@ export function useWorkspace() {
     if (!demo.active && action.type === 'send') {
       const active = savedRef.current.threads.find((t) => t.id === savedRef.current.activeThreadId)!
       if (active.source === 'live') {
-        void live.send(active)
+        void live.send(active, action.taskId)
         return
       }
     }

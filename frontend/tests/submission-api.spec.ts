@@ -26,6 +26,7 @@ async function fixture(
   info: TestInfo,
   configuration = false,
   streaming = false,
+  parallel = false,
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
@@ -36,6 +37,10 @@ async function fixture(
   const directory = await mkdtemp(join(parent, 'case-'))
   if (configuration) await writeFile(join(directory, 'configuration-fixture'), '1')
   if (streaming) await writeFile(join(directory, 'report-streaming-fixture'), '1')
+  if (parallel) {
+    await writeFile(join(directory, 'parallel-fixture'), '1')
+    await writeFile(join(directory, 'pause-worker-B'), '1')
+  }
   let child: ChildProcess | undefined
   let logs = ''
   let instance = ''
@@ -214,6 +219,298 @@ const cache = (page: Page): Promise<LiveThread> =>
     return workspace.threads.find((item: { id: string }) => item.id === workspace.activeThreadId)
       .live
   })
+
+test('super agent: persist A while B is in flight and never replay either after a crash', async ({
+  request,
+}, info) => {
+  const f = await fixture(request, info, false, false, true)
+  try {
+    const { path, body, thread } = await f.newSubmission()
+    expect((await f.post(path, body)).ok()).toBe(true)
+    await f.entered('worker-B')
+    await expect.poll(async () => (await f.counts())['worker-A']).toBe(1)
+    const read = async () => await (await f.get(path)).json()
+    await expect
+      .poll(async () => (await read()).tasks?.map((t: { status: string }) => t.status), {
+        timeout: 5000,
+      })
+      .toEqual(['completed', 'running'])
+    const before = await read()
+    await f.stop()
+    await f.start()
+    const after = await read()
+    expect(after.tasks.map((t: { status: string }) => t.status)).toEqual([
+      'completed',
+      'receipt_unknown',
+    ])
+    expect(after.tasks[0]).toEqual(before.tasks[0])
+    expect(after.tasks[0].source_evidence).toMatchObject([
+      { url: 'https://example.test/a', text: expect.stringContaining('仅适用于室温 20°C') },
+    ])
+    expect(after.recovery).toMatchObject({
+      allowed: true,
+      reason: 'continue_without_unknown_tasks',
+    })
+    const recoveryPath = `${path}/recoveries/${crypto.randomUUID()}`
+    const recovery = {
+      research_id: body.research_id,
+      parent_run_id: after.run_id,
+      checkpoint_id: after.recovery.checkpoint_id,
+    }
+    expect((await f.post(recoveryPath, recovery)).ok()).toBe(true)
+    await f.completed(path)
+    expect((await f.post(recoveryPath, recovery)).ok()).toBe(true)
+    const state = (await (await f.get(`/threads/${thread}/state`)).json()).values
+    expect(state.research_status).toBe('partial')
+    expect(state.notes).toHaveLength(1)
+    expect(state.final_report).toContain('仅适用于室温 20°C')
+    expect(await f.counts()).toMatchObject({ 'worker-A': 1, 'worker-B': 1, writer: 1 })
+    const evidence = info.outputPath('super-agent-crash.json')
+    await writeFile(
+      evidence,
+      JSON.stringify(
+        {
+          before: before.tasks,
+          after: after.tasks,
+          final: state.research_status,
+          notes: state.notes,
+          report: state.final_report,
+          calls: await f.counts(),
+        },
+        null,
+        2,
+      ),
+    )
+    await info.attach('super-agent-crash', { contentType: 'application/json', path: evidence })
+  } finally {
+    await f.finish()
+  }
+})
+
+test('super agent: refresh and restart preserve B question, then only B receives the answer', async ({
+  page,
+}, info) => {
+  const f = await fixture(page.request, info, false, false, true)
+  try {
+    await page.goto('/')
+    expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(
+      f.id,
+    )
+    const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
+    const send = page.getByRole('button', { name: '发送消息' })
+    const tasks = page.getByTestId('research-task')
+    const question = 'B 需要确认样品的颜色是什么？'
+    await input.fill('比较 Python 3.13 free-threaded 与默认构建。')
+    await expect(send).toBeEnabled({ timeout: 15000 })
+    await send.click()
+    await f.entered('worker-B')
+    await expect(tasks.filter({ hasText: 'A · 已完成' })).toBeVisible()
+    await f.release('worker-B')
+    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input', {
+      timeout: 25000,
+    })
+    await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(question)
+    const live = await cache(page)
+    const research = live.researches.at(-1)!
+    const submission = `/atlas/threads/${live.threadId}/submissions`
+    const original = `${submission}/${research.turns.at(-1)!.id}`
+    const before = await f.completed(original)
+    expect(before.tasks?.map((t) => t.status)).toEqual(['completed', 'awaiting_input'])
+
+    await page.reload()
+    await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(question)
+    await f.stop()
+    await f.start()
+    const after = await f.completed(original)
+    expect(after.tasks).toEqual(before.tasks)
+    expect(await f.counts()).toMatchObject({
+      'worker-A': 1,
+      'worker-B': 1,
+      'search-A': 1,
+      'search-B': 1,
+    })
+    // Drop cached receipts to ensure the restarted workbench reads both tasks
+    // from the backend, while keeping only the local conversation identity.
+    await page.evaluate(() => {
+      const workspace = JSON.parse(localStorage.getItem('atlas-workspace:v1')!)
+      const live = workspace.threads.find(
+        (t: { id: string }) => t.id === workspace.activeThreadId,
+      ).live
+      delete live.researches.at(-1).execution
+      localStorage.setItem('atlas-workspace:v1', JSON.stringify(workspace))
+    })
+    await page.reload()
+    const done = tasks.filter({ hasText: 'A · 已完成' })
+    await expect(done).toBeVisible()
+    await done.getByText('查看研究结论').click()
+    await expect(done.getByText(/A 受控结论/)).toBeVisible()
+    await done.getByText('查看来源原文').click()
+    await expect(done.getByText('仅适用于室温 20°C，测量值为 42。', { exact: true })).toBeVisible()
+    await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(question)
+    const target = before.tasks![1].id
+    await expect(page.locator('[data-flow-node="clarify"]')).toHaveAttribute(
+      'data-status',
+      'completed',
+    )
+    await expect(page.locator(`[data-flow-node="researcher-${target}"]`)).toHaveAttribute(
+      'data-status',
+      'waiting',
+    )
+    const body = { research_id: research.id, text: '蓝色', expected_turn_id: before.turn_id }
+    const invalid = `${submission}/${crypto.randomUUID()}`
+    expect((await f.post(invalid, body)).status()).toBe(409)
+    expect((await f.post(invalid, { ...body, task_id: before.tasks![0].id })).status()).toBe(409)
+    const answer = page.waitForRequest(
+      (req) => req.method() === 'POST' && req.url().includes('/submissions/'),
+    )
+    await input.fill('蓝色')
+    await expect(send).toBeEnabled()
+    await send.click()
+    const sent = await answer
+    expect(sent.postDataJSON()).toMatchObject({ ...body, task_id: target })
+    const answerPath = new URL(sent.url()).pathname.replace(/^\/api/, '')
+    const receipt = await f.completed(answerPath)
+    expect(receipt.tasks?.map((t) => t.status)).toEqual(['completed', 'completed'])
+    expect(receipt.tasks?.[1].id).toBe(target)
+    expect((await (await f.post(answerPath, sent.postDataJSON())).json()).checkpoint_id).toBe(
+      receipt.checkpoint_id,
+    )
+    expect(
+      (await (await f.post(answerPath, { ...sent.postDataJSON(), text: '红色' })).json()).reason,
+    ).toBe('submission_payload_conflict')
+    expect((await f.completed(original)).tasks).toEqual(before.tasks)
+    const report = page.getByTestId('live-report')
+    await expect(report).toContainText('仅适用于室温 20°C', { timeout: 15000 })
+    await expect(report).toContainText('样品蓝色')
+    await expect(report.getByRole('link', { name: '来源 1', exact: true })).toBeVisible()
+    await expect(report.getByRole('link', { name: '来源 2', exact: true })).toBeVisible()
+    await expect(report.locator('[data-source-index="1"] a')).toHaveAttribute(
+      'href',
+      'https://example.test/a',
+    )
+    await expect(report.locator('[data-source-index="2"] a')).toHaveAttribute(
+      'href',
+      'https://example.test/b',
+    )
+    const state = (await (await f.get(`/threads/${live.threadId}/state`)).json()).values
+    expect(state.research_status).toBe('succeeded')
+    expect(state.notes).toHaveLength(2)
+    expect(state.notes.filter((note: string) => note.includes('A 受控结论'))).toHaveLength(1)
+    expect(state.report_reviews).toHaveLength(1)
+    expect(state.report_reviews[0]).toMatchObject({
+      status: 'completed',
+      passed: true,
+      source_support: [
+        {
+          claim_id: 1,
+          evidence: [
+            {
+              url: 'https://example.test/a',
+              start: 0,
+              end: '仅适用于室温 20°C，测量值为 42。'.length,
+            },
+          ],
+        },
+        {
+          claim_id: 2,
+          evidence: [{ url: 'https://example.test/b', start: 0, end: '样品蓝色。'.length }],
+        },
+      ],
+      condition_coverage: [{ condition_id: 1, claim_ids: [1] }],
+    })
+    expect(await f.counts()).toMatchObject({
+      'worker-A': 1,
+      'worker-B': 2,
+      'search-A': 1,
+      'search-B': 1,
+      clarify: 1,
+      brief: 1,
+      supervisor: 2,
+      writer: 1,
+      review: 1,
+      'condition-selection': 1,
+    })
+    expect(await f.runs(live.threadId)).toHaveLength(2)
+    await expect(
+      page.locator(`[data-flow-node="researcher-${before.tasks![0].id}"]`),
+    ).toHaveAttribute('data-status', 'completed')
+    const evidence = info.outputPath('super-agent-answer.json')
+    await writeFile(
+      evidence,
+      JSON.stringify(
+        {
+          before: before.tasks,
+          after: after.tasks,
+          final: receipt.tasks,
+          report: state.final_report,
+          reviews: state.report_reviews,
+          calls: await f.counts(),
+        },
+        null,
+        2,
+      ),
+    )
+    await info.attach('super-agent-answer', { contentType: 'application/json', path: evidence })
+  } finally {
+    await f.finish()
+  }
+})
+
+test('super agent: task answer resumes a pinned published workflow', async ({ request }, info) => {
+  const f = await fixture(request, info, false, false, true)
+  try {
+    const draftResponse = await f.post('/atlas/workflows', {
+      request_id: crypto.randomUUID(),
+      name: 'Super Agent P0 fixture',
+      source: { kind: 'template', template_id: 'standard_research' },
+    })
+    expect(draftResponse.ok()).toBe(true)
+    const draft = await draftResponse.json()
+    const publish = () =>
+      f.post(`/atlas/workflows/${draft.workflow_id}/publish`, {
+        request_id: crypto.randomUUID(),
+        expected_edit_version: draft.edit_version,
+        note: 'Fixed source test',
+      })
+    const published = await publish()
+    expect(published.ok()).toBe(true)
+    const revision = await published.json()
+    const workflow_ref = { workflow_id: revision.workflow_id, revision_id: revision.revision_id }
+    const s = await f.newSubmission()
+    const submit = await f.post(s.path, { ...s.body, workflow_ref })
+    expect(submit.ok()).toBe(true)
+    await f.entered('worker-B')
+    await f.release('worker-B')
+    const initial = await f.completed(s.path)
+    expect(initial.tasks?.map((t) => t.status)).toEqual(['completed', 'awaiting_input'])
+    expect(initial.workflow_binding?.workflow_ref).toEqual(workflow_ref)
+    // The pinned workflow and effective configuration survive the process restart.
+    await f.stop()
+    await f.start()
+    const path = `/atlas/threads/${s.thread}/submissions/${crypto.randomUUID()}`
+    const answer = {
+      ...s.body,
+      text: '蓝色',
+      task_id: initial.tasks![1].id,
+      expected_turn_id: s.turn,
+    }
+    const wrong = await f.post(path, {
+      ...answer,
+      workflow_ref: { ...workflow_ref, revision_id: crypto.randomUUID() },
+    })
+    expect(wrong.status()).toBe(409)
+    expect((await f.post(path, { ...answer, workflow_ref })).ok()).toBe(true)
+    const result = await f.completed(path)
+    expect(result.workflow_binding).toEqual(initial.workflow_binding)
+    expect(result.configuration).toEqual(initial.configuration)
+    expect(result.tasks?.map((t) => t.status)).toEqual(['completed', 'completed'])
+    const state = (await (await f.get(`/threads/${s.thread}/state`)).json()).values
+    expect(state.research_status).toBe('succeeded')
+    expect(await f.counts()).toMatchObject({ 'worker-A': 1, 'worker-B': 2, clarify: 1, brief: 1 })
+  } finally {
+    await f.finish()
+  }
+})
 
 test('report native: persisted partial stream survives restart and writer-only recovery', async ({
   page,
@@ -720,7 +1017,11 @@ test('1B native: an interrupted research tool and a missing server thread cannot
     await f.start()
     const receipt = (await (await f.get(s.path)).json()) as SubmissionReceipt
     expect(receipt.status).toBe('interrupted')
-    expect(receipt.recovery).toEqual({ allowed: false, reason: 'research_node_not_resumable' })
+    expect(receipt.recovery).toMatchObject({
+      allowed: true,
+      reason: 'continue_without_unknown_tasks',
+    })
+    expect(receipt.tasks?.map((t) => t.status)).toEqual(['receipt_unknown'])
     const before = await f.counts()
     expect(
       (

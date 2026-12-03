@@ -9,6 +9,10 @@ import { BackendControls } from './BackendControls'
 export function Composer({ controller }: { controller: WorkspaceController }) {
   const { state, thread, dispatch, demo, isLive, live, storageError } = controller
   const lastLive = thread.live?.researches.at(-1)
+  const pending =
+    lastLive?.execution?.tasks?.filter((task) => task.status === 'awaiting_input') ?? []
+  const [selectedTask, setSelectedTask] = useState('')
+  const taskId = pending.find((task) => task.id === selectedTask)?.id ?? pending[0]?.id
   const liveBusy =
     isLive &&
     (lastLive?.status === 'running' ||
@@ -44,7 +48,7 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
   function send() {
     if (composing.current || !canSend) return
     setOpen(null)
-    dispatch({ type: 'send' })
+    dispatch({ type: 'send', taskId })
     form.current?.querySelector('textarea')?.focus()
   }
   return (
@@ -59,7 +63,9 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
             ? '正在体验演示 · 退出后可输入问题'
             : isLive
               ? lastLive?.status === 'awaiting_input'
-                ? '回答澄清问题，继续本轮研究'
+                ? taskId
+                  ? '回答待答子任务'
+                  : '回答澄清问题，继续本轮研究'
                 : lastLive?.status === 'running'
                   ? '研究进行中，可先保存补充草稿'
                   : '选择本次研究的模型与 Skills'
@@ -93,6 +99,18 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
           send()
         }}
       >
+        {pending.length > 1 && (
+          <label>
+            回答哪个子任务
+            <select value={taskId} onChange={(event) => setSelectedTask(event.target.value)}>
+              {pending.map((task) => (
+                <option key={task.id} value={task.id}>
+                  {task.topic}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {!isLive && state.config.skill !== 'auto' && (
           <div className="cw-skill-hint">
             <Icon name="layers" />
@@ -129,7 +147,9 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
           placeholder={
             isLive
               ? lastLive?.status === 'awaiting_input'
-                ? '回答研究助手的澄清问题…'
+                ? taskId
+                  ? `回答 ${pending.find((task) => task.id === taskId)?.topic} 的问题…`
+                  : '回答研究助手的澄清问题…'
                 : '你想研究什么？'
               : thread.runs.length
                 ? '补充研究要求，或追问一个问题…'

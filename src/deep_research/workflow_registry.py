@@ -260,6 +260,7 @@ _NODE_TYPES = (
                 "replace",
             ),
         },
+        outcomes=("continue", "awaiting_input", "failed"),
     ),
     _describe(
         "organize_notes",

@@ -32,6 +32,7 @@ class BusinessUpdate:
 
     result: WorkflowBusinessResult
     update: dict
+    resumes_task: bool = False
 
 
 def optimize_plan(state, *, instructions):
@@ -124,11 +125,15 @@ def implementations() -> dict:
 def adapt_result(node: NodeDefinition, value) -> BusinessUpdate:
     """Strip legacy routing and enforce the registry's writable fields/reducers."""
     outcome = "continue"
+    resumes_task = False
     if isinstance(value, Command):
+        routes = (_LEGACY_SUCCESSOR.get(node.type), END)
+        if node.type == "prepare_research":
+            routes = (*routes, "supervisor_subgraph")
         if (
             value.graph
             or value.resume
-            or value.goto not in (_LEGACY_SUCCESSOR.get(node.type), END)
+            or value.goto not in routes
         ):
             raise WorkflowContractError("workflow_business_route_invalid")
         if not isinstance(value.update, dict):
@@ -136,6 +141,7 @@ def adapt_result(node: NodeDefinition, value) -> BusinessUpdate:
         update = dict(value.update)
         if value.goto == END:
             outcome = update.get("research_status")
+        resumes_task = node.type == "prepare_research" and value.goto == "supervisor_subgraph"
     elif isinstance(value, dict):
         update = dict(value)
         if update.get("research_status") in {"failed", "partial", "awaiting_input"}:
@@ -154,7 +160,7 @@ def adapt_result(node: NodeDefinition, value) -> BusinessUpdate:
             update[field] = Overwrite(value)
         elif mode != "overwrite" and isinstance(value, Overwrite):
             raise WorkflowContractError("workflow_business_reducer_invalid")
-    return BusinessUpdate(WorkflowBusinessResult(outcome=outcome), update)
+    return BusinessUpdate(WorkflowBusinessResult(outcome=outcome), update, resumes_task)
 
 
 async def invoke_business(node, state, handler):

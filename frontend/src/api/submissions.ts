@@ -84,6 +84,7 @@ export const submitResearch = (thread: LiveThread, research: LiveResearch) => {
     research_id: research.id,
     text: turn.text,
     expected_turn_id: turn.expectedTurnId ?? null,
+    ...(turn.taskId ? { task_id: turn.taskId } : {}),
     ...(turn.selection ? { selection: turn.selection } : {}),
     ...(turn.workflowRef ? { workflow_ref: turn.workflowRef } : {}),
   })

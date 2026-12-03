@@ -21,6 +21,14 @@ const tools: Record<string, string> = {
   think_tool: '检查研究进度',
   unknown: '研究工具',
 }
+export const researchTaskPresentation = {
+  pending: { status: 'pending', caption: '待执行' },
+  running: { status: 'running', caption: '进行中' },
+  awaiting_input: { status: 'waiting', caption: '等你回答' },
+  completed: { status: 'completed', caption: '已完成' },
+  failed: { status: 'failed', caption: '未完成' },
+  receipt_unknown: { status: 'partial', caption: '回执未知' },
+} as const satisfies Record<string, { status: NodeStatus; caption: string }>
 
 export function mergeResearchEvents(run: LiveResearch, incoming: ResearchEvent[]): ResearchEvent[] {
   const turnId = run.turns.at(-1)!.id
@@ -55,31 +63,36 @@ export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
     task.push(event)
     tasks.set(event.task_id, task)
   }
-  return [...tasks.entries()].map(([id, events], index) => {
-    const last = events.at(-1)!
-    const topic = events.find((event) => event.topic)?.topic ?? '等待回读任务说明'
-    const failed = last.kind === 'failed' || last.kind.endsWith('_failed')
-    const completed = last.kind === 'completed'
+  const receipts = new Map(run.execution?.tasks?.map((task) => [task.id, task]))
+  const ids = new Set([...receipts.keys(), ...tasks.keys()])
+  return [...ids].map((id, index) => {
+    const receipt = receipts.get(id)
+    const events = tasks.get(id) ?? []
+    const last = events.at(-1)
+    const topic = receipt?.topic ?? events.find((event) => event.topic)?.topic ?? '等待回读任务说明'
+    const failed = last?.kind === 'failed' || last?.kind.endsWith('_failed')
+    const completed = last?.kind === 'completed'
     const stillResearching =
       run.status === 'running' &&
       !['writing', 'complete'].includes(run.phase) &&
+      !!last &&
       last.sequence > (run.eventRecovery?.unconfirmedBefore ?? 0)
-    const status: NodeStatus = completed
-      ? 'completed'
-      : failed
-        ? 'failed'
-        : stillResearching
-          ? 'running'
-          : 'partial'
-    const caption = status === 'partial' ? '完成状态未确认' : labels[last.kind]
+    const recorded = receipt && researchTaskPresentation[receipt.status]
+    const status: NodeStatus =
+      recorded?.status ??
+      (completed ? 'completed' : failed ? 'failed' : stillResearching ? 'running' : 'partial')
+    const caption =
+      recorded?.caption ?? (status === 'partial' || !last ? '完成状态未确认' : labels[last.kind])
     const sourceEvents = events.filter((event) => event.sources?.length)
     const sources = new Map(
       sourceEvents.flatMap((event) =>
         event.sources!.map((source) => [source.url, source] as const),
       ),
     )
+    for (const source of receipt?.sources ?? []) sources.set(source.url, source)
     const recent = [...events].reverse()
-    const output = recent.find((event) => event.output)?.output
+    const output =
+      receipt?.note ?? receipt?.question ?? recent.find((event) => event.output)?.output
     const query = recent.find((event) => event.query)?.query
     const modelEvent = recent.find(
       (event) => event.kind.startsWith('model_') || event.kind.startsWith('compression_'),
@@ -89,26 +102,38 @@ export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
       title: `研究员 ${String(index + 1).padStart(2, '0')}`,
       shortTitle: topic.length > 18 ? `${topic.slice(0, 18)}…` : topic,
       icon: 'user',
-      path: `research_agent_full / supervisor / 第 ${last.round} 轮`,
+      path: last
+        ? `research_agent_full / supervisor / 第 ${last.round} 轮`
+        : 'research_agent_full / supervisor',
       backendId: `research_agent_skills / ${id}`,
       modelRole: modelEvent?.kind.startsWith('compression_') ? 'COMPRESSION' : 'RESEARCHER',
       status,
-      caption: `第 ${last.round} 轮 · ${caption}`,
-      description: `第 ${last.round} 轮实际委派的研究任务。进度与时间来自后端执行事件。`,
-      duration: `${(last.elapsed_ms / 1000).toFixed(1)} s`,
+      caption: last ? `第 ${last.round} 轮 · ${caption}` : caption,
+      description:
+        last && !receipt
+          ? `第 ${last.round} 轮实际委派的研究任务。进度与时间来自后端执行事件。`
+          : '任务状态和结果来自服务端回执。',
+      duration: last ? `${(last.elapsed_ms / 1000).toFixed(1)} s` : '—',
       countLabel: '检索次数',
-      count: String(
-        events.filter((event) => event.kind === 'tool_finished' && event.tool === 'tavily_search')
-          .length,
-      ),
-      tool: last.tool ? `${tools[last.tool]} · ${labels[last.kind]}` : labels[last.kind],
-      query: failed ? '本任务未完成；其他任务的有效结果仍会保留。' : (query ?? topic),
+      count: last
+        ? String(
+            events.filter(
+              (event) => event.kind === 'tool_finished' && event.tool === 'tavily_search',
+            ).length,
+          )
+        : '—',
+      tool: last?.tool
+        ? `${tools[last.tool]} · ${labels[last.kind]}`
+        : last
+          ? labels[last.kind]
+          : caption,
+      query: status === 'failed' ? '本任务未完成；其他任务的有效结果仍会保留。' : (query ?? topic),
       input: topic,
       output:
         output ??
         (sources.size
           ? `已返回的检索来源：\n${[...sources.values()].map((source) => `${source.title}\n${source.url}`).join('\n\n')}`
-          : failed
+          : status === 'failed'
             ? '任务未返回有效笔记。'
             : '等待研究任务返回笔记。'),
       events: eventTimeline(events),

@@ -632,6 +632,7 @@
           ],
           "outcomes": [
             "continue",
+            "awaiting_input",
             "failed"
           ],
           "output_label": "有效研究笔记与来源",

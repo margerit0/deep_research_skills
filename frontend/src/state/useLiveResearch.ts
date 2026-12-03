@@ -737,7 +737,7 @@ export function useLiveResearch(
     }
   }
 
-  async function send(thread: Thread) {
+  async function send(thread: Thread, taskId?: string) {
     let config = connection.config
     const live = thread.live
     const prompt = thread.draft.trim()
@@ -746,6 +746,8 @@ export function useLiveResearch(
       return
     if (last && sync[thread.id]?.state !== 'ready') return
     if (last?.execution && last.execution.status !== 'completed') return
+    const pending = last?.execution?.tasks?.filter((task) => task.status === 'awaiting_input') ?? []
+    if (pending.length && !pending.some((task) => task.id === taskId)) return
     sending.current.add(thread.id)
     try {
       // A restarted backend may have new process-level configuration. Refresh
@@ -831,6 +833,7 @@ export function useLiveResearch(
       text: prompt,
       submittedAt: new Date().toISOString(),
       transport: 'sending' as const,
+      ...(taskId ? { taskId } : {}),
       ...(selection ? { selection: structuredClone(selection) } : {}),
       ...(live.workflow
         ? {
@@ -867,16 +870,16 @@ export function useLiveResearch(
           }
         : {}),
       status: 'running',
-      phase: 'clarify',
+      phase: taskId ? 'research' : 'clarify',
       turns: [...(continuing ? last.turns : []), turn],
       messages: [
         ...(continuing ? last.messages : []),
         { id: turn.id, type: 'human', content: prompt },
       ],
-      brief: '',
+      brief: taskId ? (last?.brief ?? '') : '',
       report: '',
-      notes: [],
-      sources: [],
+      notes: taskId ? (last?.notes ?? []) : [],
+      sources: taskId ? (last?.sources ?? []) : [],
       errors: [],
       events: [],
       observations: continuing ? last.observations : [],

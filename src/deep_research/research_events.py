@@ -225,14 +225,14 @@ def capture_research_events(research_id: str, turn_id: str):
 
 
 @contextmanager
-def researcher_task(call_id: str, topic: str, iteration: int):
+def researcher_task(call_id: str, topic: str, iteration: int, *, task_id: str | None = None):
     """Give every actual delegation its own identity, including later rounds."""
     recorder = _recorder.get()
     if recorder is None:
         yield
         return
     identity = f"{recorder.research_id}/{recorder.turn_id}/{recorder.capture_id}/{iteration}/{call_id}"
-    token = _task.set(_Task(str(uuid5(NAMESPACE_URL, identity)), iteration))
+    token = _task.set(_Task(task_id or str(uuid5(NAMESPACE_URL, identity)), iteration))
     try:
         emit_research_event("delegated", topic=topic)
         yield

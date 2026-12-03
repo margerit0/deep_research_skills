@@ -8,6 +8,7 @@ import time
 from langchain_core.runnables import RunnableConfig
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
+from deep_research.research_tasks import accepted_task_id
 
 from deep_research.state_scope import AgentInputState, AgentState
 from deep_research.submission_journal import guard_execution
@@ -61,6 +62,7 @@ def compile_workflow(
                 verify_entry(state, config, node)
             guard_execution(state, node.id)
             started = time.monotonic()
+            resumes_task = False
             event_sink(config, binding, node, "started", 0)
             try:
                 business = await invoke_business(
@@ -70,7 +72,11 @@ def compile_workflow(
                 if node.type == "prepare_research" and result.outcome == "continue":
                     update["workflow_binding"] = expected
                     update["organized_notes"] = None
-                    if successors[node.id] == "write_research_brief":
+                    if business.resumes_task:
+                        if state.get("supervisor_status") != "awaiting_input" or not accepted_task_id():
+                            raise WorkflowContractError("workflow_business_route_invalid")
+                        resumes_task = True
+                    elif successors[node.id] == "write_research_brief":
                         update["research_phase"] = "brief"
             except Exception as exc:
                 # Ownership/storage checks above must fail closed, never become
@@ -90,7 +96,11 @@ def compile_workflow(
                         ),
                     ],
                 }
-            successor = normal_successor(document, node.id, result)
+            successor = (
+                "supervisor_subgraph"
+                if resumes_task
+                else normal_successor(document, node.id, result)
+            )
             terminal = successor in (None, "end")
             event_sink(
                 config,
@@ -107,6 +117,8 @@ def compile_workflow(
     for node in nodes:
         successor = successors.get(node.id)
         targets = tuple(dict.fromkeys((END if successor == "end" else successor, END)))
+        if node.type == "prepare_research":
+            targets = (*targets, "supervisor_subgraph")
         builder.add_node(
             node.id, _unavailable if observe else adapt(node), destinations=targets
         )

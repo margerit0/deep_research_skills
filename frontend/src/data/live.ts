@@ -63,8 +63,8 @@ export function reportDetails(run: LiveResearch) {
     run.status === 'succeeded' ? 'done' : run.status === 'partial' ? 'partial' : 'unconfirmed'
   return {
     status,
-    topic: run.messages.filter((message) => message.type === 'human').at(-1)?.content ?? run.prompt,
-    lanes: new Set(delegated.map((event) => event.task_id)).size,
+    topic: [...run.turns].reverse().find((turn) => !turn.taskId)?.text ?? run.prompt,
+    lanes: run.execution?.tasks?.length ?? new Set(delegated.map((event) => event.task_id)).size,
     retrievedCount: run.sources.length,
     duration:
       seconds > 0
@@ -248,7 +248,7 @@ export function getLiveNodes(run?: LiveResearch): NodeDetail[] {
   const mainNodes: NodeDetail[] = ids.map((id, index) => {
     let status: NodeStatus =
       !run || index > active ? 'pending' : index < active ? 'completed' : 'running'
-    if (run?.status === 'awaiting_input' && index === 0) status = 'waiting'
+    if (run?.status === 'awaiting_input' && index === active) status = 'waiting'
     if (run?.status === 'succeeded') status = 'completed'
     if (run && ['failed', 'partial'].includes(run.status)) {
       if (index === active) status = run.status === 'failed' ? 'failed' : 'partial'

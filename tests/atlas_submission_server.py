@@ -52,6 +52,9 @@ def main():
     from langgraph_api.cli import run_server
 
     fixture = (root / "tests/atlas_submission_fixture.py").as_posix()
+    graphs = {"research_agent_full": f"{fixture}:agent"}
+    if (directory / "parallel-fixture").exists():
+        graphs["research_workflow"] = "deep_research.workflow_runtime:graph"
     print(f"Atlas submission fixture: {directory}", flush=True)
     run_server(
         host="127.0.0.1",
@@ -60,7 +63,7 @@ def main():
         open_browser=False,
         allow_blocking=True,
         disable_persistence=False,
-        graphs={"research_agent_full": f"{fixture}:agent"},
+        graphs=graphs,
         http={"app": f"{fixture}:app"},
         env=environment,
     )

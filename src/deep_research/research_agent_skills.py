@@ -15,7 +15,9 @@ from langchain_core.messages import (
     HumanMessage,
     SystemMessage,
     ToolMessage,
+    messages_to_dict,
 )
+from langchain_core.tools import tool
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
@@ -49,6 +51,12 @@ from deep_research.source_evidence import capture_source_evidence, merge_source_
 
 # ===== 配置 (CONFIGURATION) =====
 
+@tool
+def request_user_input(question: str) -> str:
+    """Ask one focused question only when essential information must come from the user."""
+    return question
+
+
 tools = [tavily_search, think_tool, load_skill]
 tools_by_name = {t.name: t for t in tools}
 
@@ -58,6 +66,8 @@ _agent_rate_limiter = get_agent_rate_limiter()
 
 model = get_chat_model("RESEARCHER", rate_limiter=_agent_rate_limiter)
 model_with_tools = model.bind_tools(tools)
+task_tools = [*tools, request_user_input]
+model_with_task_tools = model.bind_tools(task_tools)
 # 长 context (5-10 轮 tool_call 累积) 时 compress 单步偶发 503; 加 .with_retry
 # 让短暂的 provider 抖动可自愈. 3 次重试 + exponential jitter 是 langchain 推荐默认.
 compress_model = get_chat_model(
@@ -136,8 +146,10 @@ def prepare_requirements(state: ResearcherState) -> Command:
     Auto-selected optional Skills continue to use the ordinary model loop.
     """
     constraints = constraints_for(state)
-    loaded, bodies = [], []
+    loaded, bodies = list(state.get("loaded_required_skills", [])), []
     for name in constraints["required_skills"]:
+        if name in loaded:
+            continue
         observation = _invoke_tool("load_skill", {"skill_name": name}, constraints)
         if message_text(observation).startswith("错误："):
             return Command(goto=END, update={
@@ -161,14 +173,21 @@ def llm_call(state: ResearcherState):
     """决定下一步动作：搜索、思考、加载 skill 或结束研究。"""
     emit_research_event("model_started")
     try:
-        selected = selected_model("RESEARCHER", model_with_tools, tools=tools)
+        managed = state.get("allow_task_clarification", False)
+        selected = selected_model(
+            "RESEARCHER", model_with_task_tools if managed else model_with_tools,
+            tools=task_tools if managed else tools,
+        )
         response = selected.invoke(
             [
                 SystemMessage(
                     content=research_agent_prompt_with_skills.format(
                         date=get_today_str(),
                         skills_index=format_skills_index(),
-                    ) + requirements_context(state)
+                    ) + requirements_context(state) + (
+                        "\n只有当缺少必须由用户提供的信息且无法继续时，单独调用 request_user_input。"
+                        if managed else ""
+                    )
                 )
             ]
             + state["researcher_messages"],
@@ -215,6 +234,21 @@ def tool_node(state: ResearcherState):
     return {"researcher_messages": tool_outputs, "sources": sources,
             "source_evidence": merge_source_evidence(
                 state.get("source_evidence", []), evidence, sources=sources)}
+
+
+def pause_for_user(state: ResearcherState):
+    messages = state["researcher_messages"]
+    call = next(call for call in messages[-1].tool_calls if call["name"] == request_user_input.name)
+    question = call["args"].get("question")
+    if not isinstance(question, str) or not question.strip():
+        raise ValueError("Missing researcher clarification question")
+    return {
+        "clarification_question": question,
+        "continuation": {
+            "messages": messages_to_dict(messages),
+            "loaded_required_skills": state.get("loaded_required_skills", []),
+        },
+    }
 
 
 def compress_research(state: ResearcherState) -> dict:
@@ -283,9 +317,13 @@ def compress_research(state: ResearcherState) -> dict:
 
 # ===== 路由 (ROUTING) =====
 
-def should_continue(state: ResearcherState) -> Literal["tool_node", "compress_research"]:
+def should_continue(state: ResearcherState) -> Literal["tool_node", "compress_research", "pause_for_user"]:
     """若最后一条消息包含 tool_calls 则继续执行工具，否则进入研究压缩阶段。"""
     last_message = state["researcher_messages"][-1]
+    if state.get("allow_task_clarification") and any(
+        call["name"] == request_user_input.name for call in last_message.tool_calls
+    ):
+        return "pause_for_user"
     if last_message.tool_calls:
         return "tool_node"
     return "compress_research"
@@ -298,6 +336,7 @@ agent_builder_skills.add_node("prepare_requirements", prepare_requirements)
 agent_builder_skills.add_node("llm_call", llm_call)
 agent_builder_skills.add_node("tool_node", tool_node)
 agent_builder_skills.add_node("compress_research", compress_research)
+agent_builder_skills.add_node("pause_for_user", pause_for_user)
 
 agent_builder_skills.add_edge(START, "prepare_requirements")
 agent_builder_skills.add_conditional_edges(
@@ -306,9 +345,11 @@ agent_builder_skills.add_conditional_edges(
     {
         "tool_node": "tool_node",
         "compress_research": "compress_research",
+        "pause_for_user": "pause_for_user",
     },
 )
 agent_builder_skills.add_edge("tool_node", "llm_call")
 agent_builder_skills.add_edge("compress_research", END)
+agent_builder_skills.add_edge("pause_for_user", END)
 
 researcher_agent_skills = agent_builder_skills.compile()

@@ -22,6 +22,7 @@ from langchain_core.messages import (
     ToolMessage,
     filter_messages
 )
+from langchain_core.messages import messages_from_dict
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import Command
 
@@ -32,6 +33,7 @@ from deep_research.research_requirements import allowed_sources, constraints_for
 from deep_research.source_evidence import merge_source_evidence
 from deep_research.prompts import lead_researcher_prompt
 from deep_research.research_events import emit_research_event, researcher_task
+from deep_research.research_tasks import current_tasks
 from deep_research.research_agent_skills import researcher_agent_skills as researcher_agent
 from deep_research.state_multi_agent_supervisor import (
     SupervisorState,
@@ -119,21 +121,33 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
     messages[0].content += requirements_context(state)
 
     # 对下一步研究行动做出决策
-    try:
-        selected = selected_model("SUPERVISOR", supervisor_model_with_tools, tools=supervisor_tool_definitions)
-        response = await ainvoke_with_stream_retry(selected, messages)
-    except Exception as exc:
-        log_node_failure(logger, "supervisor", exc)
-        errors = [*state.get("research_errors", []), research_error(
-            "supervisor_failed", "研究协调器调用失败，已保留此前取得的研究结果。", "supervisor_subgraph"
-        )]
-        return _finish(state, supervisor_messages, errors)
+    tasks = current_tasks()
+    iteration = state.get("research_iterations", 0) + 1
+    response = tasks.decision(iteration) if tasks else None
+    if response is None:
+        try:
+            selected = selected_model("SUPERVISOR", supervisor_model_with_tools, tools=supervisor_tool_definitions)
+            response = await ainvoke_with_stream_retry(selected, messages)
+        except Exception as exc:
+            log_node_failure(logger, "supervisor", exc)
+            errors = [*state.get("research_errors", []), research_error(
+                "supervisor_failed", "研究协调器调用失败，已保留此前取得的研究结果。", "supervisor_subgraph"
+            )]
+            return _finish(state, supervisor_messages, errors)
+        if tasks:
+            calls = response.tool_calls
+            research_calls = [
+                call for call in calls if call["name"] == "ConductResearch"
+            ] if iteration < max_researcher_iterations and all(
+                call["name"] in {"ConductResearch", "think_tool"} for call in calls
+            ) else []
+            tasks.save_decision(iteration, response, research_calls)
 
     return Command(
         goto="supervisor_tools",
         update={
             "supervisor_messages": [response],
-            "research_iterations": state.get("research_iterations", 0) + 1
+            "research_iterations": iteration
         }
     )
 
@@ -168,60 +182,122 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
 
         research_calls = [call for call in calls if call["name"] == "ConductResearch"]
 
-        async def investigate(call):
-            topic = call["args"]["research_topic"]
-            with researcher_task(call["id"], topic, state.get("research_iterations", 1)):
-                try:
-                    result = await researcher_agent.ainvoke({
-                        "researcher_messages": [HumanMessage(content=topic)], "research_topic": topic,
-                        "research_brief": state.get("research_brief", ""),
-                        "user_requirements": state.get("user_requirements", ""),
-                        "research_constraints": constraints_for(state),
-                    })
-                except Exception:
-                    emit_research_event("failed")
-                    raise
-                content = message_text(result.get("compressed_research"))
-                valid = is_research_note(content)
-                emit_research_event(
-                    "completed" if valid else "failed",
-                    sources=result.get("sources", []),
-                    output=content if valid else "该任务未返回有效的研究笔记。",
-                )
-                return result
-
-        # return_exceptions retains successful siblings when one researcher fails.
-        results = await asyncio.gather(*[investigate(call) for call in research_calls], return_exceptions=True)
-        for call, result in zip(research_calls, results):
-            content = message_text(result.get("compressed_research")) if isinstance(result, dict) else ""
-            if isinstance(result, dict):
-                all_raw_notes.extend(result.get("raw_notes", []))
-                errors.extend(result.get("research_errors", []))
-                sources = merge_sources(sources, allowed_sources(result.get("sources", []), constraints_for(state)))
-                evidence = merge_source_evidence(evidence, result.get("source_evidence", []), sources=sources)
-            if not is_research_note(content):
-                if isinstance(result, Exception):
-                    log_node_failure(logger, "researcher", result)
-                errors.append(research_error(
-                    "researcher_failed", "一个研究任务未获得有效结果，研究覆盖可能不完整。", "supervisor_subgraph"
-                ))
-                content = "## 研究未完成\n该任务未返回有效的研究笔记。"
-            tool_messages.append(ToolMessage(content=content, name="ConductResearch", tool_call_id=call["id"]))
     except Exception as exc:
         log_node_failure(logger, "supervisor_tools", exc)
         errors.append(research_error("supervisor_tools_failed", "研究工具执行失败。", "supervisor_subgraph"))
-        result = _finish(state, [*supervisor_messages, *tool_messages], errors)
-        result.update.update({"supervisor_messages": tool_messages, "raw_notes": all_raw_notes,
-                              "sources": sources, "source_evidence": evidence})
-        return result
+        return _finish(state, supervisor_messages, errors)
 
-    return Command(goto="supervisor", update={
+    tasks = current_tasks()
+    results = await asyncio.gather(
+        *[investigate(state, call, tasks) for call in research_calls], return_exceptions=True
+    )
+    waiting = False
+    unknown_receipt = False
+    for call, delivery in zip(research_calls, results):
+        if isinstance(delivery, BaseException):
+            raise delivery
+        status, result = delivery
+        if status == "receipt_unknown":
+            result = {}
+        sources = merge_sources(sources, allowed_sources(result.get("sources", []), constraints_for(state)))
+        evidence = merge_source_evidence(evidence, result.get("source_evidence", []), sources=sources)
+        if status == "awaiting_input":
+            waiting = True
+            continue
+        all_raw_notes.extend(result.get("raw_notes", []))
+        errors.extend(result.get("research_errors", []))
+        content = result.get("compressed_research") if status == "completed" else None
+        if not content:
+            missing = status == "receipt_unknown"
+            unknown_receipt |= missing
+            reason = "任务回执未知，已保留其他研究结果。" if missing else "一个研究任务未获得有效结果，研究覆盖可能不完整。"
+            errors.append(research_error(
+                "researcher_receipt_unknown" if missing else "researcher_failed",
+                reason, "supervisor_subgraph"
+            ))
+            content = f"## 研究未完成\n{reason}"
+        tool_messages.append(ToolMessage(content=content, name="ConductResearch", tool_call_id=call["id"]))
+
+    update = {
         "supervisor_messages": tool_messages,
         "raw_notes": all_raw_notes,
         "sources": sources,
         "source_evidence": evidence,
         "research_errors": errors,
-    })
+    }
+    if waiting:
+        update["supervisor_status"] = "awaiting_input"
+        update["notes"] = get_notes_from_tool_calls([*supervisor_messages, *tool_messages])
+    elif unknown_receipt:
+        result = _finish(state, [*supervisor_messages, *tool_messages], errors)
+        result.update.update(update)
+        return result
+    return Command(goto=END if waiting else "supervisor", update=update)
+
+
+async def investigate(state, call, tasks):
+    topic = call["args"]["research_topic"]
+    iteration = state.get("research_iterations", 1)
+    task_id = tasks.task_id(iteration, call["id"]) if tasks else None
+    status, saved, answer = tasks.claim(task_id) if tasks else ("running", {}, None)
+    if status != "running":
+        return status, saved
+
+    messages = [HumanMessage(content=topic)]
+    continuation = saved.get("continuation", {})
+    if answer and continuation:
+        messages = messages_from_dict(continuation["messages"])
+        paused_calls = messages[-1].tool_calls
+        question_call = next(tc for tc in paused_calls if tc["name"] == "request_user_input")
+        for requested in paused_calls:
+            messages.append(ToolMessage(
+                tool_call_id=requested["id"], name=requested["name"],
+                content=answer if requested["id"] == question_call["id"] else "此次调用在澄清前暂停，按需重新调用。",
+            ))
+    elif answer:
+        messages.append(HumanMessage(content=answer))
+    with researcher_task(call["id"], topic, iteration, task_id=task_id):
+        try:
+            result = await researcher_agent.ainvoke({
+                "researcher_messages": messages, "research_topic": topic,
+                "research_brief": state.get("research_brief", ""),
+                "user_requirements": state.get("user_requirements", ""),
+                "research_constraints": constraints_for(state),
+                "allow_task_clarification": tasks is not None,
+                **({
+                    "loaded_required_skills": continuation["loaded_required_skills"],
+                    "source_evidence": saved.get("source_evidence", []),
+                    "sources": saved.get("sources", []),
+                } if continuation and answer else {}),
+            })
+        except Exception as exc:
+            log_node_failure(logger, "researcher", exc)
+            result = {}
+
+        content = message_text(result.get("compressed_research"))
+        output = {
+            key: result[key] for key in ("raw_notes", "research_errors") if key in result
+        }
+        sources = allowed_sources(result.get("sources", saved.get("sources", [])), constraints_for(state))
+        output["sources"] = sources
+        output["source_evidence"] = merge_source_evidence(
+            saved.get("source_evidence", []), result.get("source_evidence", []), sources=sources
+        )
+        if tasks and (question := message_text(result.get("clarification_question")).strip()):
+            status = "awaiting_input"
+            output["clarification_question"] = question[:2000]
+            if "continuation" in result:
+                output["continuation"] = result["continuation"]
+        else:
+            status = "completed" if is_research_note(content) else "failed"
+            output["compressed_research"] = content
+        if tasks:
+            tasks.finish(task_id, status, output)
+        if status != "awaiting_input":
+            emit_research_event(
+                status, sources=sources, output=content if status == "completed" else "该任务未返回有效的研究笔记。"
+            )
+        return status, output
 
 # ===== 图构建 (GRAPH CONSTRUCTION) =====
 

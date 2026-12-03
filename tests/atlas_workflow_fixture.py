@@ -240,6 +240,7 @@ async def bind(request):
 fixture.scope.invoke_with_structured_output_fallback = structured
 fixture.supervisor.supervisor_model_with_tools = SimpleNamespace(ainvoke=plan)
 fixture.researcher.model_with_tools = SimpleNamespace(invoke=research)
+fixture.researcher.model_with_task_tools = fixture.researcher.model_with_tools
 fixture.researcher.tools_by_name["tavily_search"] = SimpleNamespace(invoke=search)
 fixture.researcher.compress_model = SimpleNamespace(invoke=compress)
 fixture.full.writer_model = SimpleNamespace(ainvoke=write)

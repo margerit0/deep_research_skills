@@ -253,6 +253,22 @@ export const serverRunSchema = z.object({
   status: z.enum(['pending', 'running', 'success', 'error', 'timeout', 'interrupted']),
   metadata: z.record(z.string(), z.unknown()).default({}),
 })
+const researchTaskSchema = z.object({
+  id: z.uuid(),
+  topic: z.string(),
+  status: z.enum([
+    'pending',
+    'running',
+    'awaiting_input',
+    'completed',
+    'failed',
+    'receipt_unknown',
+  ]),
+  question: z.string().nullable(),
+  note: z.string().nullable(),
+  sources: z.array(sourceSchema),
+  source_evidence: z.array(z.object({ url: z.string(), text: z.string() })),
+})
 export const submissionReceiptSchema = z.object({
   version: z.literal(1),
   configuration: backendConfigSchema.optional(),
@@ -267,6 +283,7 @@ export const submissionReceiptSchema = z.object({
   status: z.enum(['accepted', 'completed', 'retryable', 'interrupted', 'blocked', 'rejected']),
   reason: z.string(),
   retry_allowed: z.boolean(),
+  tasks: z.array(researchTaskSchema).optional(),
   attempts: z
     .array(
       z.object({ attempt_id: z.string(), run_id: z.string(), kind: z.enum(['submit', 'resume']) }),
@@ -277,7 +294,12 @@ export const submissionReceiptSchema = z.object({
     reason: z.string(),
     checkpoint_id: z.string().optional(),
     node: z
-      .enum(['clarify_with_user', 'write_research_brief', 'final_report_generation'])
+      .enum([
+        'clarify_with_user',
+        'write_research_brief',
+        'supervisor_subgraph',
+        'final_report_generation',
+      ])
       .optional(),
   }),
   run: serverRunSchema.nullable(),
@@ -293,6 +315,7 @@ export const turnSchema = z.object({
   selection: selectionSchema.optional(),
   workflowRef: workflowRefSchema.optional(),
   expectedTurnId: z.string().nullable().optional(),
+  taskId: z.uuid().optional(),
   recoveryRequest: z
     .object({
       id: z.uuid(),

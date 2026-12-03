@@ -281,7 +281,8 @@ def selected_model(role, fallback, *, tools=None, retry=False):
     if identifier == _defaults.get(role) and fallback is not None:
         return fallback
     definition = archive(identifier)
-    key = (role, identifier, retry)
+    tool_names = tuple(getattr(tool, "name", None) or str(tool) for tool in tools or ())
+    key = (role, identifier, retry, tool_names)
     with _lock:
         if key not in _models:
             from deep_research.model_config import (

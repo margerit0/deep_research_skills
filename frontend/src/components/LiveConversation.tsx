@@ -9,6 +9,7 @@ import {
   roleLabels,
 } from '../data/live'
 import { executionMessage } from '../data/executionRecovery'
+import { researchTaskPresentation } from '../data/researchEvents'
 import { Composer } from './Composer'
 import { Icon } from './Icon'
 import { LazyReportCard } from './LazyReportCard'
@@ -171,7 +172,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                   </div>
                   <p className="cw-muted">
                     {run.status === 'awaiting_input'
-                      ? '请在下方回答澄清问题，继续本轮研究。'
+                      ? run.execution?.tasks?.some((task) => task.status === 'awaiting_input')
+                        ? '请在下方回答待答子任务。'
+                        : '请在下方回答澄清问题，继续本轮研究。'
                       : run.turns.at(-1)?.transport === 'sending'
                         ? '正在提交研究问题…'
                         : livePhaseText[run.phase]}
@@ -185,6 +188,40 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     <Icon name="external" />
                   </button>
                 </div>
+                {run.execution?.tasks?.map((task) => (
+                  <section
+                    key={task.id}
+                    className="cw-sync-note"
+                    data-testid="research-task"
+                    data-status={task.status}
+                  >
+                    <strong>
+                      {task.topic} · {researchTaskPresentation[task.status].caption}
+                    </strong>
+                    {task.question && <p>{task.question}</p>}
+                    {task.note && (
+                      <details>
+                        <summary>查看研究结论</summary>
+                        <ReportText>{task.note}</ReportText>
+                      </details>
+                    )}
+                    {task.source_evidence.length > 0 && (
+                      <details>
+                        <summary>查看来源原文</summary>
+                        {task.source_evidence.map((evidence, index) => (
+                          <div key={`${evidence.url}-${index}`}>
+                            {safeHttpUrl(evidence.url) && (
+                              <a href={evidence.url} target="_blank" rel="noreferrer">
+                                {evidence.url}
+                              </a>
+                            )}
+                            <blockquote>{evidence.text}</blockquote>
+                          </div>
+                        ))}
+                      </details>
+                    )}
+                  </section>
+                ))}
                 {run.execution && executionMessage(run.execution) && (
                   <div
                     className="cw-connection-alert"
@@ -215,7 +252,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                               ? '重试恢复请求'
                               : run.execution.recovery.node === 'final_report_generation'
                                 ? '继续生成报告'
-                                : '从检查点继续'}
+                                : run.execution.recovery.reason === 'continue_without_unknown_tasks'
+                                  ? '跳过回执未知的任务并继续'
+                                  : '从检查点继续'}
                           </button>
                         )}
                         <button

@@ -123,6 +123,7 @@ def test_receipt_does_not_seal_terminal_pending_writes(monkeypatch):
         attempt["completed_checkpoint"] = checkpoint_id
 
     monkeypatch.setattr(submission_api, "read_snapshot", read)
+    monkeypatch.setattr(submission_api, "read_tasks", lambda *args, **kwargs: [])
     monkeypatch.setattr(submission_api, "flush_native", flush)
     monkeypatch.setattr(
         submission_api,

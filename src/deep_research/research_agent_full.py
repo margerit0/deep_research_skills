@@ -15,13 +15,13 @@ from deep_research.model_config import get_chat_model, public_model_config
 from deep_research.multi_agent_supervisor import supervisor_agent
 from deep_research.prompts import final_report_generation_prompt, evidence_fidelity_instructions
 from deep_research.research_events import capture_research_events
+from deep_research.research_tasks import accepted_task_id, capture_tasks
 from deep_research.research_agent_scope import (
     clarify_with_user as scope_clarify,
     write_research_brief as scope_brief,
 )
 from deep_research.state_scope import AgentInputState, AgentState
-from deep_research.submission_journal import guard_execution
-from deep_research.submission_journal import accepted_configuration
+from deep_research.submission_journal import SubmissionConflict, accepted_configuration, guard_execution
 from deep_research.run_configuration import configured_node, selected_model
 from deep_research.report_streaming import stream_final_report
 from deep_research.source_evidence import WRITER_LIMIT, merge_source_evidence, writer_evidence_context
@@ -87,6 +87,14 @@ def prepare_research(state: AgentState) -> Command:
         )
     if state.get("turn_id") and humans[-1].id != turn_id:
         raise ValueError("The human message id must match turn_id.")
+    if same_research and state.get("supervisor_status") == "awaiting_input":
+        if not accepted_task_id():
+            raise SubmissionConflict("task_answer_requires_target")
+        return Command(goto="supervisor_subgraph", update={
+            "active_turn_id": turn_id,
+            "research_status": "running",
+            "research_phase": "research",
+        })
     update = {
         "active_research_id": research_id,
         "active_turn_id": turn_id,
@@ -187,7 +195,7 @@ async def supervisor_subgraph(state: AgentState) -> Command:
     guard_execution(state, "supervisor_subgraph")
     with capture_research_events(
         state.get("active_research_id", ""), state.get("active_turn_id", "")
-    ) as events:
+    ) as events, capture_tasks(state) as tasks:
         try:
             result = await supervisor_agent.ainvoke(
                 {
@@ -205,6 +213,9 @@ async def supervisor_subgraph(state: AgentState) -> Command:
                 }
             )
         except Exception as exc:
+            if tasks:
+                # The durable task receipts can resume from this parent boundary.
+                raise
             log_node_failure(logger, "supervisor_subgraph", exc)
             return Command(
                 goto=END,
@@ -218,6 +229,8 @@ async def supervisor_subgraph(state: AgentState) -> Command:
                     "research_events": events,
                 },
             )
+        if tasks:
+            tasks.snapshot()
     notes = [note for note in result.get("notes", []) if is_research_note(note)]
     update = {
         "research_events": events,
@@ -231,6 +244,10 @@ async def supervisor_subgraph(state: AgentState) -> Command:
         "research_errors": result.get("research_errors", []),
         "supervisor_status": result.get("supervisor_status", "failed"),
     }
+    if update["supervisor_status"] == "awaiting_input":
+        # Preserve the input used to reconstruct the supervisor's saved rounds.
+        del update["supervisor_messages"]
+        return Command(goto=END, update={**update, "research_status": "awaiting_input"})
     if not notes:
         return Command(
             goto=END,

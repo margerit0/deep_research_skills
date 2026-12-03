@@ -1,0 +1,274 @@
+"""Durable supervisor decisions and per-delegation receipts for Atlas runs."""
+
+import json
+from contextlib import contextmanager
+from contextvars import ContextVar
+from uuid import NAMESPACE_URL, uuid5
+
+from langchain_core.messages import AIMessage
+from langgraph.config import get_config
+
+from deep_research.event_journal import INSTANCE_ID
+from deep_research.research_requirements import constraints_for
+from deep_research.submission_journal import (
+    SubmissionConflict,
+    digest,
+    get_submission_journal,
+)
+
+
+_active = ContextVar("research_tasks", default=None)
+
+
+def current_tasks():
+    return _active.get()
+
+
+def accepted_task_id():
+    try:
+        config = get_config()
+    except RuntimeError:
+        return None
+    metadata = config.get("metadata", {})
+    if metadata.get("atlas_submission_version") != 1:
+        return None
+    record = get_submission_journal().get(
+        str(config["configurable"]["thread_id"]), metadata["atlas_turn_id"]
+    )
+    return record["payload"].get("task_id")
+
+
+def input_digest(state):
+    messages = [
+        message if isinstance(message, dict) else message.model_dump(mode="json")
+        for message in state.get("supervisor_messages", [])
+    ]
+    return digest(
+        {
+            "brief": state.get("research_brief"),
+            "requirements": state.get("user_requirements", ""),
+            "constraints": constraints_for(state),
+            "configuration": state.get("effective_config"),
+            "workflow": state.get("workflow_binding"),
+            "messages": [
+                {
+                    key: message.get(key)
+                    for key in ("id", "type", "content", "name", "tool_calls")
+                }
+                for message in messages
+            ],
+        }
+    )
+
+
+def read_tasks(journal, thread_id, research_id, *, turn_id=None):
+    with journal.connection() as db:
+        if turn_id:
+            snapshot = db.execute(
+                """SELECT tasks FROM research_task_snapshots
+                   WHERE thread_id=? AND turn_id=?""",
+                (thread_id, turn_id),
+            ).fetchone()
+            if snapshot:
+                return json.loads(snapshot["tasks"])
+            earlier = db.execute(
+                """SELECT 1 FROM research_rounds r
+                   JOIN submissions origin ON origin.thread_id=r.thread_id AND origin.turn_id=r.origin_turn
+                   JOIN submissions requested ON requested.thread_id=r.thread_id AND requested.turn_id=?
+                   WHERE r.thread_id=? AND r.research_id=? AND r.iteration=1
+                         AND requested.rowid < origin.rowid""",
+                (turn_id, thread_id, research_id),
+            ).fetchone()
+            if earlier:
+                return []
+        return _public_tasks(db, (thread_id, research_id))
+
+
+def _public_tasks(db, scope):
+    tasks = []
+    for row in db.execute(
+        "SELECT * FROM research_tasks WHERE thread_id=? AND research_id=? ORDER BY rowid",
+        scope,
+    ):
+        output = json.loads(row["result"]) if row["result"] else {}
+        status = row["status"]
+        if status == "running" and row["owner"] != INSTANCE_ID:
+            status = "receipt_unknown"
+        tasks.append(
+            {
+                "id": row["id"],
+                "topic": row["topic"],
+                "status": status,
+                "question": output.get("clarification_question")
+                if status == "awaiting_input"
+                else None,
+                "note": output.get("compressed_research")
+                if status == "completed"
+                else None,
+                "sources": output.get("sources", []),
+                "source_evidence": output.get("source_evidence", []),
+            }
+        )
+    return tasks
+
+
+def can_recover(record, state):
+    journal = get_submission_journal()
+    if journal is None:
+        return False
+    scope = record["thread_id"], record["research_id"]
+    with journal.connection() as db:
+        first = db.execute(
+            """SELECT input_hash, origin_turn FROM research_rounds
+               WHERE thread_id=? AND research_id=? AND iteration=1""",
+            scope,
+        ).fetchone()
+        return bool(
+            first
+            and first["input_hash"] == input_digest(state)
+            and (
+                first["origin_turn"] == record["turn_id"]
+                or record.get("payload", {}).get("task_id")
+            )
+        )
+
+
+@contextmanager
+def capture_tasks(state):
+    try:
+        config = get_config()
+    except RuntimeError:
+        yield None
+        return
+    metadata = config.get("metadata", {})
+    if metadata.get("atlas_submission_version") != 1:
+        yield None
+        return
+    journal = get_submission_journal()
+    thread_id = str(config["configurable"]["thread_id"])
+    turn_id = state["active_turn_id"]
+    record = journal.get(thread_id, turn_id)
+    tasks = ResearchTasks(journal, thread_id, record, state)
+    tasks.accept_answer()
+    token = _active.set(tasks)
+    try:
+        yield tasks
+    finally:
+        _active.reset(token)
+
+
+class ResearchTasks:
+    def __init__(self, journal, thread_id, record, state):
+        self.journal = journal
+        self.scope = thread_id, record["research_id"]
+        self.turn_id = record["turn_id"]
+        self.input_hash = input_digest(state)
+        self.answer_id = record["payload"].get("task_id")
+        self.answer = record["payload"]["text"] if self.answer_id else None
+
+    def accept_answer(self):
+        if not self.answer_id:
+            return
+        with self.journal.connection() as db:
+            row = self.task(db, self.answer_id)
+            if row["answer_turn"] == self.turn_id:
+                return
+            if row["status"] != "awaiting_input":
+                raise SubmissionConflict("task_not_awaiting_input")
+            db.execute(
+                """UPDATE research_tasks SET status='pending', owner=NULL, answer_turn=?, answer=?
+                   WHERE id=?""",
+                (self.turn_id, self.answer, self.answer_id),
+            )
+
+    def decision(self, iteration):
+        with self.journal.connection() as db:
+            row = db.execute(
+                """SELECT * FROM research_rounds
+                   WHERE thread_id=? AND research_id=? AND iteration=?""",
+                (*self.scope, iteration),
+            ).fetchone()
+            if row:
+                if row["input_hash"] != self.input_hash:
+                    raise SubmissionConflict("research_task_input_changed")
+                return AIMessage.model_validate_json(row["decision"])
+        return None
+
+    def task_id(self, iteration, call_id):
+        return str(uuid5(NAMESPACE_URL, json.dumps([*self.scope, iteration, call_id])))
+
+    def save_decision(self, iteration, decision, research_calls):
+        with self.journal.connection() as db:
+            db.execute(
+                "INSERT INTO research_rounds VALUES (?, ?, ?, ?, ?, ?)",
+                (
+                    *self.scope,
+                    iteration,
+                    self.turn_id,
+                    self.input_hash,
+                    decision.model_dump_json(),
+                ),
+            )
+            db.executemany(
+                """INSERT INTO research_tasks (id, thread_id, research_id, topic, status)
+                   VALUES (?, ?, ?, ?, 'pending')""",
+                [
+                    (
+                        self.task_id(iteration, call["id"]),
+                        *self.scope,
+                        call["args"]["research_topic"],
+                    )
+                    for call in research_calls
+                ],
+            )
+
+    def task(self, db, task_id):
+        row = db.execute(
+            "SELECT * FROM research_tasks WHERE id=? AND thread_id=? AND research_id=?",
+            (task_id, *self.scope),
+        ).fetchone()
+        if row is None:
+            raise SubmissionConflict("research_task_missing")
+        return row
+
+    def claim(self, task_id):
+        with self.journal.connection() as db:
+            row = self.task(db, task_id)
+            result = json.loads(row["result"]) if row["result"] else {}
+            status = row["status"]
+            if status == "running":
+                if row["owner"] == INSTANCE_ID:
+                    raise SubmissionConflict("research_task_already_running")
+                db.execute(
+                    "UPDATE research_tasks SET status='receipt_unknown' WHERE id=?",
+                    (task_id,),
+                )
+                status = "receipt_unknown"
+            if status != "pending":
+                return status, result, None
+            db.execute(
+                "UPDATE research_tasks SET status='running', owner=? WHERE id=?",
+                (INSTANCE_ID, task_id),
+            )
+            return "running", result, row["answer"]
+
+    def finish(self, task_id, status, result):
+        with self.journal.connection() as db:
+            updated = db.execute(
+                """UPDATE research_tasks SET status=?, result=?
+                   WHERE id=? AND status='running' AND owner=?""",
+                (status, json.dumps(result, ensure_ascii=False), task_id, INSTANCE_ID),
+            )
+            if updated.rowcount != 1:
+                raise SubmissionConflict("research_task_claim_lost")
+
+    def snapshot(self):
+        with self.journal.connection() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO research_task_snapshots VALUES (?, ?, ?)",
+                (
+                    self.scope[0],
+                    self.turn_id,
+                    json.dumps(_public_tasks(db, self.scope), ensure_ascii=False),
+                ),
+            )

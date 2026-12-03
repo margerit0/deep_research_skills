@@ -20,12 +20,14 @@ export function applyReceipt(
     server && values ? applySnapshot(research, server, values, receipt.attempt_id) : { ...research }
   if (receipt.configuration) next.config = receipt.configuration
   if (interrupted) {
+    const confirmed = receipt.tasks?.filter((task) => task.status === 'completed') ?? []
     // Native checkpoints may be older than evidence already confirmed locally.
     // Preserve that evidence without claiming that execution or a report finished.
     next.notes = [
       ...new Set([
         ...research.notes,
         ...next.notes,
+        ...confirmed.flatMap((task) => (task.note ? [task.note] : [])),
         ...research.events.flatMap((event) =>
           event.kind === 'completed' && event.output ? [event.output] : [],
         ),
@@ -36,6 +38,7 @@ export function applyReceipt(
         [
           ...research.sources,
           ...next.sources,
+          ...confirmed.flatMap((task) => task.sources),
           ...research.events.flatMap((event) => event.sources ?? []),
         ]
           .filter((source) => safeHttpUrl(source.url))
@@ -90,6 +93,11 @@ export function executionMessage(receipt: SubmissionReceipt): string {
     return '此会话的提交发生冲突。请读取最新状态，或新建研究并保留当前记录。'
   if (receipt.status !== 'interrupted') return ''
   if (receipt.recovery.allowed) {
+    if (receipt.recovery.node === 'supervisor_subgraph') {
+      return receipt.recovery.reason === 'continue_without_unknown_tasks'
+        ? '已保存完成的子任务。有任务的回执未知，可跳过这些任务，继续汇总已确认的结果。'
+        : '已保存完成的子任务，可继续本轮研究。'
+    }
     return receipt.recovery.node === 'final_report_generation'
       ? '执行已中断，研究笔记和来源已保存。可继续生成报告；写作模型可能再次调用，已完成的检索不会重跑。'
       : '执行已中断，可从已验证的检查点继续。当前澄清或简报模型可能再次调用。'
