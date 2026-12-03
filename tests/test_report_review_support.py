@@ -22,11 +22,20 @@ def review_state():
 
 
 def run_review(state, report, payload):
+    support = payload.get("support", [])
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
         AIMessage(content=json.dumps(selection_payload())),
         AIMessage(content=json.dumps(payload)),
+        excerpt_checks(*(item["claim_id"] for item in support if item["evidence"])),
     ]))
     return asyncio.run(review_report(model, state, report))
+
+
+def excerpt_checks(*claim_ids, issues=None):
+    issues = issues or {}
+    return AIMessage(content=json.dumps({"checks": [
+        {"claim_id": claim_id, "issue": issues.get(claim_id, "")} for claim_id in claim_ids
+    ]}))
 
 
 def passage(start=1, end=2, source=1):
@@ -60,7 +69,7 @@ def test_pass_requires_complete_support_and_records_actual_source_offsets():
         {"claim_id": 2, "evidence": [passage(3, 3)]},
     ]})
     assert result["passed"] and len(result["source_support"]) == 2
-    assert result["review_model_reads"] == 2
+    assert result["review_model_reads"] == 3
     assert result["source_conditions"][0]["source"]["body_sha256"] == state["source_evidence"][0]["body_sha256"]
     assert "_report_review_context" not in json.dumps(result)
     for support, claim in zip(result["source_support"], report_claims(report)):
@@ -84,10 +93,12 @@ def test_review_tracks_user_reply_separately_from_web_evidence():
     invoke = AsyncMock(side_effect=[
         AIMessage(content=json.dumps(selection_payload())),
         AIMessage(content=json.dumps(payload)),
+        excerpt_checks(2),
     ])
     result = asyncio.run(review_report(SimpleNamespace(ainvoke=invoke), state, report))
     private_support, public_support = result["source_support"]
-    assert result["passed"] and reply["text"] in invoke.call_args.args[0][0].content
+    assert result["passed"] and reply["text"] in invoke.call_args_list[1].args[0][0].content
+    assert reply["text"] not in str(invoke.call_args.args[0])
     assert private_support["evidence"] == []
     assert private_support["task_replies"] == [{
         "task_id": "task-b", "turn_id": "reply-b",
@@ -185,6 +196,76 @@ def test_rejection_needs_no_complete_support_audit():
     assert result["passed"] is False and "source_support" not in result
 
 
+@pytest.mark.parametrize("final_line,final_quote,passed", [
+    (2, "Formally supported and still optional.", True),
+    (1, "Note", False),
+    (1, "Formally supported and still optional.", False),
+])
+def test_excerpt_rejection_uses_one_revision_within_shared_budget(final_line, final_quote, passed):
+    with source_evidence.capture_source_evidence() as records:
+        source_evidence.record_source_evidence("https://example.com/v1", {
+            "raw_content": "Note\nFormally supported and still optional."
+        })
+    state = {"source_evidence": records, "sources": [{"url": records[0]["url"]}],
+             "_report_review_context": ReportReviewContext()}
+    report = "The build is formally supported and still optional."
+    proposal = {"passed": True, "issues": [],
+                "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+                "support": [{"claim_id": 1, "evidence": [passage(1, 1)]}]}
+    revised = {**proposal, "support": [{"claim_id": 1, "evidence": [
+        {**passage(final_line, final_line), "quote": final_quote},
+    ]}]}
+    selection = {"prerequisites": [], "prerequisites_absent_reason": "No separate prerequisites.",
+                 "conditions": [{"condition": "The build is optional.", "source": passage(2, 2)}]}
+
+    async def invoke(messages):
+        content = messages[-1].content
+        if content.startswith("<Claim source excerpts>"):
+            assert json.loads(content.split("\n", 1)[1].rsplit("\n", 1)[0]) == [
+                {"claim_id": 1, "text": report, "excerpts": [{"url": records[0]["url"], "text": "Note\n"}]},
+            ]
+            return excerpt_checks(1, issues={1: "The heading establishes neither support nor optionality."})
+        if "<Claims to check>" not in content:
+            return AIMessage(content=json.dumps(selection))
+        return AIMessage(content=json.dumps(revised if "完整逐字 quote" in messages[0].content else proposal))
+
+    async def run():
+        model = SimpleNamespace(ainvoke=AsyncMock(side_effect=invoke))
+        first = await review_report(model, state, report)
+        second = await review_report(model, state, report)
+        assert model.ainvoke.await_count == 4
+        return first, second
+
+    first, second = asyncio.run(run())
+    assert not first["passed"] and "source_support" not in first
+    assert first["issues"] == ["断言 1 的原文摘录不足。The heading establishes neither support nor optionality."]
+    rejected = first["rejected_source_support"][0]["evidence"][0]
+    assert source_excerpt(rejected, {"sources": records}) == "Note\n"
+    assert first["review_model_reads"] == 3 and second["review_model_reads"] == 4
+    assert first["source_conditions"] == second["source_conditions"]
+    assert second["passed"] is passed
+    if passed:
+        assert source_excerpt(second["source_support"][0]["evidence"][0], {"sources": records}) == final_quote
+    else:
+        assert "source_support" not in second
+
+
+@pytest.mark.parametrize("claim_ids", [(), (2,), (1, 1)])
+def test_excerpt_review_requires_each_public_claim_once(claim_ids):
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())),
+        AIMessage(content=json.dumps({
+            "passed": True, "issues": [],
+            "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+            "support": [{"claim_id": 1, "evidence": [passage()]}],
+        })),
+        excerpt_checks(*claim_ids),
+    ]))
+    with pytest.raises(ReportReviewFormatError) as caught:
+        asyncio.run(review_report(model, review_state(), "Gain was measured only in saline water."))
+    assert caught.value.diagnostics["validation_error_types"] == ["incomplete_excerpt_review"]
+
+
 @pytest.mark.parametrize("coverage,error", [
     ([], "incomplete_condition_coverage"),
     ([{"condition_id": 1}], "missing_condition_coverage"),
@@ -214,14 +295,12 @@ def test_source_selection_is_draft_independent_reused_and_shares_retry_budget(mo
 
     async def run():
         first = await review_report(model, state, "DRAFT_ONE without condition.")
-        second = await review_report(model, state, "DRAFT_TWO with condition.")
         with pytest.raises(ReportReviewBudgetError):
-            await review_report(model, state, "DRAFT_THREE must not call a model.")
-        return first, second
+            await review_report(model, state, "DRAFT_TWO with condition.")
+        return first
 
-    first, second = asyncio.run(run())
-    assert first["review_model_reads"] == 3 and second["review_model_reads"] == 4
-    assert first["source_conditions"] == second["source_conditions"]
+    first = asyncio.run(run())
+    assert first["review_model_reads"] == 3
     assert invoke.await_count == context.reads == 4
     assert "DRAFT_ONE" not in str(invoke.call_args_list[0].args[0])
     assert "Source decision conditions" in str(invoke.call_args_list[1].args[0])
@@ -274,6 +353,7 @@ def test_separate_prerequisite_keeps_source_identity_and_explicit_report_coverag
             "condition_coverage": [{"condition_id": 1, "claim_ids": [2]},
                                    {"condition_id": 2, "claim_ids": [1]}],
         })),
+        excerpt_checks(1, 2),
     ]))
     state = review_state()
     result = asyncio.run(review_report(model, state, "仅盐水中测得增益。内部密封可能需要检查。"))

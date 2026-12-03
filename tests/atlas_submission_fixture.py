@@ -160,6 +160,20 @@ def fixed_report(messages):
     claims_expected = acceptance["claims"]
     anchor_a = {"source_id": 1, "start_line": 1, "end_line": 1}
     anchor_b = {"source_id": 2, "start_line": 1, "end_line": len(sources["B"]["text"].splitlines())}
+    incomplete_b = sources["B"]["text"].split("\n\n", 1)[0]
+    excerpt_rejected = directory / "incomplete-excerpt-reviewed"
+    if prompt.startswith("<Claim source excerpts>\n"):
+        count("excerpt-review")
+        claims = json.loads(prompt.split("\n", 1)[1].rsplit("\n", 1)[0])
+        assert all(claim["excerpts"] and "用户补答" not in claim["text"] for claim in claims)
+        checks = []
+        for claim in claims:
+            issue = ""
+            if claim["excerpts"] == [{"url": sources["B"]["url"], "text": incomplete_b + "\n"}]:
+                excerpt_rejected.touch()
+                issue = "只有 PEP 状态，未载明正式支持及可选性。"
+            checks.append({"claim_id": claim["claim_id"], "issue": issue})
+        return AIMessage(content=json.dumps({"checks": checks}))
     if "<Claims to check>" in prompt:
         count("review")
         claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>")[0])
@@ -175,14 +189,22 @@ def fixed_report(messages):
                 support.append({"claim_id": claim["claim_id"], "evidence": [anchor_b] if mixed else [],
                                 "task_reply_ids": [1]})
             else:
-                anchor = anchor_a if "GIL" in claim_text else anchor_b
+                topic = "A" if "GIL" in claim_text else "B"
+                anchor = anchor_a if topic == "A" else anchor_b
+                if topic == "B" and (directory / "probe-incomplete-excerpt").exists() and not excerpt_rejected.exists():
+                    anchor = {**anchor, "end_line": 2}
+                if excerpt_rejected.exists():
+                    anchor = {**anchor, "quote": sources[topic]["text"]}
                 support.append({"claim_id": claim["claim_id"], "evidence": [anchor]})
         return AIMessage(content=json.dumps({
             "passed": True, "issues": [], "support": support,
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
         }))
     if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
-        assert "断言 3" in prompt
+        if excerpt_rejected.exists():
+            assert "断言 2 的原文摘录不足" in prompt
+        else:
+            assert "断言 3" in prompt
         prompt = messages[-2].content
     elif "<Retrieved source evidence>" not in prompt:
         count("condition-selection")

@@ -46,10 +46,14 @@ class SourcePassage(BaseModel):
     end_line: int = Field(ge=1)
 
 
+class ClaimPassage(SourcePassage):
+    quote: str = Field(default="", description="所选范围内的完整原文，保留原始文字与换行。")
+
+
 class ClaimSupport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim_id: int = Field(ge=1)
-    evidence: list[SourcePassage] = Field(max_length=4)
+    evidence: list[ClaimPassage] = Field(max_length=4)
     task_reply_ids: list[int] = Field(default_factory=list, max_length=4)
 
 
@@ -84,6 +88,17 @@ class GroundedReviewDecision(ReviewDecision):
     condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
 
 
+class ExcerptCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    claim_id: int = Field(ge=1)
+    issue: str = Field(max_length=500, description="摘录无法支持的具体含义。完整支持时填空字符串。")
+
+
+class ExcerptReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    checks: list[ExcerptCheck] = Field(max_length=80)
+
+
 class ReportReviewBudgetError(ValueError):
     """The shared source-selection/review transport-read allowance is exhausted."""
 
@@ -97,6 +112,7 @@ class ReportReviewContext:
         self.conditions = None
         self.prerequisite_count = 0
         self.prerequisites_absent_reason = ""
+        self.rejected_excerpts = {}
 
     def consume_read(self):
         if self.reads >= 4:
@@ -153,7 +169,7 @@ def source_anchor(passage, evidence, raw, finish_reason):
 
 
 def source_excerpt(anchor, evidence):
-    """Resolve a checked condition inside the same source budget as writing."""
+    """Resolve a checked passage inside the same source budget as writing."""
     for source in evidence["sources"]:
         if (source["url"], source["body_sha256"]) != (anchor["url"], anchor["body_sha256"]):
             continue
@@ -251,6 +267,57 @@ async def read_review_json(model, schema, prompt, content, context):
             error["type"] for error in errors
         }), validation=safe_validation_errors(schema, errors)) from None
     return decision, raw, finish_reason
+
+
+async def review_source_excerpts(model, claims, support, evidence, context):
+    """Judge only the resolved excerpts that would be saved as public proof."""
+    public = [
+        {
+            **claim,
+            "excerpts": [
+                {"url": anchor["url"], "text": source_excerpt(anchor, evidence)}
+                for anchor in item["evidence"]
+            ],
+        }
+        for claim, item in zip(claims, support) if item["evidence"]
+    ]
+    if not public:
+        return {}
+    decision, raw, finish = await read_review_json(model, ExcerptReview, (
+        "核查拟保存的网页证据。每项 claim_id 只使用该项 excerpts 内的实际摘录，"
+        "逐一核对断言中的对象、范围、条件、例外、时间或版本及结论。"
+        "来源 URL 可帮助识别文档和版本，不能代替摘录的实质内容。"
+        "同一项的多段可合起来支持断言。相邻断言仅用于理解上下文，不借用其证据。"
+        "忠实释义和标明为推论的审慎结论可以通过。短摘录若已经支持完整断言，可以通过。"
+        "仅同一主题、标题或定位正确仍可能证据不足。不得补入未圈住的原文或自身知识。"
+        "按编号为每项返回一条 checks 记录。支持完整时 issue 为空；否则说明缺哪一部分，"
+        "让写作者可补实际摘录或调整断言。只返回 JSON，不输出推理。"
+        + evidence_fidelity_instructions
+    ), "<Claim source excerpts>\n" + json.dumps(public, ensure_ascii=False) + "\n</Claim source excerpts>", context)
+    if sorted(check.claim_id for check in decision.checks) != [claim["claim_id"] for claim in public]:
+        raise ReportReviewFormatError(raw, finish, ["incomplete_excerpt_review"])
+    return {check.claim_id: f"断言 {check.claim_id} 的原文摘录不足。{check.issue.strip()}"
+            for check in sorted(decision.checks, key=lambda check: check.claim_id) if check.issue.strip()}
+
+
+def revised_excerpt_issues(decision, support, evidence, rejected_excerpts):
+    """Bind the final review to literal quotes within the remaining read budget."""
+    issues = []
+    for item, record in zip(sorted(decision.support, key=lambda item: item.claim_id), support):
+        anchors = record["evidence"]
+        if any(passage.quote.strip() != source_excerpt(anchor, evidence).strip()
+               for passage, anchor in zip(item.evidence, anchors)):
+            issues.append(f"断言 {item.claim_id} 核验的引文与所选原文范围不一致。")
+            continue
+        rejected = rejected_excerpts.get(record["claim_sha256"], [])
+        if anchors and all(
+            any(anchor["url"] == previous["url"] and anchor["body_sha256"] == previous["body_sha256"]
+                and previous["start"] <= anchor["start"] and anchor["end"] <= previous["end"]
+                for previous in rejected)
+            for anchor in anchors
+        ):
+            issues.append(f"断言 {item.claim_id} 仍仅使用前次核查判定不足的原文摘录。")
+    return issues
 
 
 async def select_source_conditions(model, state, evidence, context):
@@ -383,6 +450,13 @@ async def review_report(model, state, report):
             "如果是用户未问、报告也未作断言的相邻主题，或条件只适用于另一个任务的版本，必须判为不适用。"
             "有适用而未覆盖的条件必须拒绝，并指出缺少什么及依据的来源位置。"
         )
+    if context.rejected_excerpts:
+        prompt += (
+            "\n前稿的独立摘录核查发现了证据缺口。对本稿逐条先摘录再核验。"
+            "每项网页 evidence 必须同时给出完整逐字 quote 和精确行范围。"
+            "检查每项断言是否由它自己的 quote 共同支持，再决定是否通过。"
+            "只有保留在 quote 中的内容可以作为实质依据。不得添加没有证据的限定或结论。"
+        )
     # Reuse the shared JSON instructions without adding fallback model calls or
     # forced tools, which conflict with some providers' thinking modes.
     decision, raw, finish_reason = await read_review_json(model, schema, prompt,
@@ -395,13 +469,21 @@ async def review_report(model, state, report):
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
     result = decision.model_dump(exclude={"support", "condition_coverage"})
+    body = re.split(r"\n#+\s*(?:来源|Sources|参考)", report)[0]
+    count = len(re.findall(r"[\u4e00-\u9fff]", body))
+    result["body_han_count"] = count
+    length_issue = None
+    if (target := approximate_report_length(state)) is not None:
+        lower, upper = round(target * 0.8), round(target * 1.3)
+        result["body_han_bounds"] = [lower, upper]
+        if not lower <= count <= upper:
+            length_issue = f"程序实测正文 {count} 个汉字，用户约 {target} 字的范围为 {lower}–{upper}；请重新规划全文至约 {target} 字，删去重复段落、未要求的 API 名单和示例，保留关键条件。"
     if public_grounded:
         result["source_conditions"] = [{"condition_id": index, "condition": item.condition,
                                         "kind": "substantive_prerequisite" if index <= context.prerequisite_count else "decision_condition",
                                         "source": source_anchor(item.source, evidence, raw, finish_reason)}
                                        for index, item in enumerate(conditions, 1)]
         result["source_prerequisites_absent_reason"] = context.prerequisites_absent_reason
-        result["review_model_reads"] = context.reads
     if grounded and decision.passed:
         support = anchored_support(
             decision, claims, evidence, raw, finish_reason, task_replies=task_replies,
@@ -421,18 +503,28 @@ async def review_report(model, state, report):
                 "公开事实另句引用网页。已分别写出的两类事实继续保留。"
             ]
         else:
-            result["source_support"] = support
             if public_grounded:
                 result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
-    body = re.split(r"\n#+\s*(?:来源|Sources|参考)", report)[0]
-    count = len(re.findall(r"[\u4e00-\u9fff]", body))
-    result["body_han_count"] = count
-    if (target := approximate_report_length(state)) is not None:
-        lower, upper = round(target * 0.8), round(target * 1.3)
-        result["body_han_bounds"] = [lower, upper]
-        if not lower <= count <= upper:
-            result["passed"] = False
-            result["issues"].insert(0, f"程序实测正文 {count} 个汉字，用户约 {target} 字的范围为 {lower}–{upper}；请重新规划全文至约 {target} 字，删去重复段落、未要求的 API 名单和示例，保留关键条件。")
+            if length_issue is None:
+                if context.rejected_excerpts:
+                    issues = revised_excerpt_issues(decision, support, evidence, context.rejected_excerpts)
+                else:
+                    rejected = await review_source_excerpts(model, claims, support, evidence, context)
+                    issues = list(rejected.values())
+                    if rejected:
+                        result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]
+                        context.rejected_excerpts = {
+                            item["claim_sha256"]: item["evidence"] for item in result["rejected_source_support"]
+                        }
+                if issues:
+                    result.update(passed=False, issues=issues)
+                else:
+                    result["source_support"] = support
+    if public_grounded:
+        result["review_model_reads"] = context.reads
+    if length_issue:
+        result["passed"] = False
+        result["issues"].insert(0, length_issue)
     return result
 
 

@@ -212,6 +212,7 @@ async function fixture(
     finish,
     probeAQuestion: () => writeFile(join(directory, 'probe-A-question'), '1'),
     probeMixedReview: () => writeFile(join(directory, 'probe-mixed-review'), '1'),
+    probeIncompleteExcerpt: () => writeFile(join(directory, 'probe-incomplete-excerpt'), '1'),
     changeDefaults: () => writeFile(join(directory, 'configuration-revision'), 'v2'),
   }
 }
@@ -461,6 +462,7 @@ test('super agent: resume only B after restart and reject mixed report attributi
       review: 2,
       'mixed-review': 1,
       'condition-selection': 1,
+      'excerpt-review': 1,
     })
     expect(await f.runs(live.threadId)).toHaveLength(2)
     await expect(
@@ -491,6 +493,7 @@ test('super agent: resume only B after restart and reject mixed report attributi
 test('super agent: task answer resumes a pinned published workflow', async ({ request }, info) => {
   const f = await fixture(request, info, false, false, true)
   try {
+    await f.probeIncompleteExcerpt()
     const draftResponse = await f.post('/atlas/workflows', {
       request_id: crypto.randomUUID(),
       name: 'Super Agent P0 fixture',
@@ -538,7 +541,49 @@ test('super agent: task answer resumes a pinned published workflow', async ({ re
     expect(result.tasks?.map((t) => t.status)).toEqual(['completed', 'completed'])
     const state = (await (await f.get(`/threads/${s.thread}/state`)).json()).values
     expect(state.research_status).toBe('succeeded')
-    expect(await f.counts()).toMatchObject({ 'worker-A': 1, 'worker-B': 2, clarify: 1, brief: 1 })
+    expect(state.report_reviews).toMatchObject([
+      {
+        status: 'completed',
+        passed: false,
+        issues: [expect.stringContaining('断言 2 的原文摘录不足')],
+        rejected_source_support: [
+          {
+            claim_id: 2,
+            evidence: [{ url: sample.sources.B.url, start: 0, end: 'Status:\n:   Final\n'.length }],
+          },
+        ],
+        review_model_reads: 3,
+      },
+      {
+        status: 'completed',
+        passed: true,
+        source_support: [
+          { claim_id: 1 },
+          {
+            claim_id: 2,
+            evidence: [{ url: sample.sources.B.url, start: 0, end: sample.sources.B.text.length }],
+          },
+          { claim_id: 3, evidence: [], task_replies: [{ task_id: answer.task_id }] },
+        ],
+        review_model_reads: 4,
+      },
+    ])
+    expect(state.report_reviews[0].source_support).toBeUndefined()
+    const calls = await f.counts()
+    expect(calls).toMatchObject({
+      'worker-A': 1,
+      'worker-B': 2,
+      clarify: 1,
+      brief: 1,
+      writer: 2,
+      review: 2,
+      'condition-selection': 1,
+      'excerpt-review': 1,
+    })
+    await info.attach('super-agent-excerpt-revision', {
+      contentType: 'application/json',
+      body: JSON.stringify({ reviews: state.report_reviews, calls }, null, 2),
+    })
   } finally {
     await f.finish()
   }
