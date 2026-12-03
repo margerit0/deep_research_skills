@@ -112,6 +112,7 @@ class ReportReviewContext:
         self.conditions = None
         self.prerequisite_count = 0
         self.prerequisites_absent_reason = ""
+        self.excerpts_reviewed = False
         self.rejected_excerpts = {}
 
     def consume_read(self):
@@ -302,6 +303,7 @@ async def review_source_excerpts(model, claims, support, evidence, context):
     ), "<Claim source excerpts>\n" + json.dumps(public, ensure_ascii=False) + "\n</Claim source excerpts>", context)
     if sorted(check.claim_id for check in decision.checks) != [claim["claim_id"] for claim in public]:
         raise ReportReviewFormatError(raw, finish, ["incomplete_excerpt_review"])
+    context.excerpts_reviewed = True
     return {check.claim_id: f"断言 {check.claim_id} 的原文摘录不足。{check.issue.strip()}"
             for check in sorted(decision.checks, key=lambda check: check.claim_id) if check.issue.strip()}
 
@@ -471,9 +473,9 @@ async def review_report(model, state, report):
             "如果是用户未问、报告也未作断言的相邻主题，或条件只适用于另一个任务的版本，必须判为不适用。"
             "有适用而未覆盖的条件必须拒绝，并指出缺少什么及依据的来源位置。"
         )
-    if context.rejected_excerpts:
+    if context.excerpts_reviewed:
         prompt += (
-            "\n前稿的独立摘录核查发现了证据缺口。对本稿逐条先摘录再核验。"
+            "\n前稿已执行独立摘录核查。本稿逐条先摘录再核验。"
             "每项网页 evidence 必须同时给出完整逐字 quote 和对应行范围。"
             "每段 quote 从同一来源连续抄录，保留正文和段内换行，不加行号、引号或省略符。"
             "检查每项断言是否由它自己的 quote 共同支持，再决定是否通过。"
@@ -527,7 +529,7 @@ async def review_report(model, state, report):
         if public_grounded and not mixed:
             result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
         if length_issue is None:
-            if context.rejected_excerpts:
+            if context.excerpts_reviewed:
                 result["issues"].extend(
                     bind_revised_excerpts(decision, support, evidence, context.rejected_excerpts)
                 )

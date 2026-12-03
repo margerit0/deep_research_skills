@@ -162,6 +162,39 @@ def test_mixed_attribution_still_audits_unrelated_public_excerpt():
     assert [claim["claim_id"] for claim in json.loads(audit.split("\n", 1)[1].rsplit("\n", 1)[0])] == [2]
 
 
+def test_revision_reuses_successful_excerpt_audit_after_attribution_rejection():
+    state = {**review_state(), "_report_review_context": ReportReviewContext(), "_report_task_replies": [
+        {"task_id": "task-b", "topic": "内部试点", "turn_id": "reply-b", "text": "试点采用 CPython 3.14。"},
+    ]}
+    private = "用户提供的内部版本是 CPython 3.14。"
+    public = "仅盐水中测得增益。[1]"
+    private_support = {"claim_id": 1, "evidence": [], "task_reply_ids": [1]}
+    proposal = {"passed": True, "issues": [],
+                "condition_coverage": [{"condition_id": 1, "claim_ids": [2]}],
+                "support": [private_support, {"claim_id": 2, "evidence": [passage()]}]}
+    quote = "Measured gain was 3%\nonly in saline water.\n"
+    revised = {**proposal, "support": [
+        private_support, {"claim_id": 2, "evidence": [{**passage(), "quote": quote}]},
+    ]}
+    invoke = AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())),
+        AIMessage(content=json.dumps(proposal)),
+        excerpt_checks(2),
+        AIMessage(content=json.dumps(revised)),
+    ])
+
+    async def review_both():
+        model = SimpleNamespace(ainvoke=invoke)
+        first = await review_report(model, state, private + "[1] " + public)
+        assert not first["passed"] and first["review_model_reads"] == 3
+        assert "rejected_source_support" not in first
+        return await review_report(model, state, private + public)
+
+    result = asyncio.run(review_both())
+    assert result["passed"] and result["review_model_reads"] == invoke.await_count == 4
+    assert "完整逐字 quote" in invoke.await_args.args[0][0].content
+
+
 @pytest.mark.parametrize("reply_ids,error", [
     ([], "empty_claim_support"), ([2], "invalid_task_reply_reference"),
     ([1, 1], "invalid_task_reply_reference"),
