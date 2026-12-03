@@ -27,6 +27,7 @@ OpenAI、Anthropic 或任意 OpenAI 兼容网关 (如 ModelScope 上的 Qwen、O
     {ROLE}_BASE_URL     - 仅对该角色覆盖 ``LLM_BASE_URL``。
     {ROLE}_API_KEY      - 仅对该角色覆盖 ``LLM_API_KEY``。
     {ROLE}_MAX_TOKENS   - 覆盖 ``max_tokens`` 参数。
+    SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY - 可选，网页摘要使用 native 或 json_object。
 
 本项目使用的角色:
     SCOPING, RESEARCHER, SUPERVISOR, SUMMARIZATION, COMPRESSION, FINAL_REPORT。
@@ -167,6 +168,14 @@ def get_chat_model(
         kwargs["max_tokens"] = effective_max_tokens
     if rate_limiter is not None:
         kwargs["rate_limiter"] = rate_limiter
+    summary_strategy = None
+    if role_upper == "SUMMARIZATION":
+        strategy = os.getenv("SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY") or "native"
+        if strategy not in ("native", "json_object"):
+            raise ValueError(f"Unknown SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY: {strategy!r}")
+        if strategy == "json_object":
+            summary_strategy = strategy
+            kwargs["metadata"] = {"structured_output_strategy": strategy}
 
     model = init_chat_model(**kwargs)
     _model_snapshots[role_upper] = {
@@ -177,5 +186,8 @@ def get_chat_model(
     }
     if role_upper in MODEL_ROLES:
         from deep_research.run_configuration import register_model
-        register_model(role_upper, _model_snapshots[role_upper], base_url)
+        register_model(
+            role_upper, _model_snapshots[role_upper], base_url,
+            summary_strategy=summary_strategy,
+        )
     return model

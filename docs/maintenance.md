@@ -141,7 +141,7 @@ Scoping 节点和 LangSmith 结构化评估器复用 [structured_output_fallback
 
 2026 年 5 月的一次 403 故障由特定网关对旧 urllib 客户端签名的拦截造成，后来更换了 transport。该记录说明排障应对比请求头、响应状态和客户端行为，不能把所有 403 都归因于同一个原因。后续的 `KeyError('research_brief')` 也可能只是上游失败后缺少输出的连带结果。
 
-网页摘要是另一个调用点：[utils.py](../src/deep_research/utils.py) 显式采用 `method="function_calling"`。2026 年 6 月曾因默认结构化输出方式与网关不兼容而大量降级为截断原文；研究覆盖率下降时应检查摘要阶段日志。
+网页摘要默认由 [utils.py](../src/deep_research/utils.py) 使用 `method="function_calling"`。如果网关强制调用摘要工具时返回普通文本或反复截断，可以在后端设置 `SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY=json_object`，启用共享的流式 JSON 校验。该选择会随摘要模型修订归档并用于恢复。研究覆盖率下降时应检查摘要阶段日志。
 
 ## 重试、并发与失败输出
 

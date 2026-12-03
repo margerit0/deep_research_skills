@@ -195,6 +195,27 @@ def test_model_binding_retry_and_shared_limiter(directory, monkeypatch):
         )
 
 
+def test_summary_output_strategy_is_pinned_and_only_used_for_summaries(directory, monkeypatch):
+    monkeypatch.setattr(model_config, "_model_snapshots", {})
+    monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setenv("SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY", "json_object")
+    default_model = model_config.get_chat_model("SUMMARIZATION")
+    assert default_model.metadata == {"structured_output_strategy": "json_object"}
+    original_id = config.catalog()["defaults"]["SUMMARIZATION"]
+    chosen = selection(directory)
+    chosen["models"]["SUMMARIZATION"] = original_id
+    chosen["models"]["SCOPING"] = original_id
+    saved = config.resolve_selection(chosen)
+
+    monkeypatch.delenv("SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY")
+    replacement = model_config.get_chat_model("SUMMARIZATION")
+    assert config.catalog()["defaults"]["SUMMARIZATION"] != original_id
+    monkeypatch.setattr(config, "_definitions", {})
+    with config.configuration_scope(saved):
+        assert config.selected_model("SUMMARIZATION", replacement).metadata == default_model.metadata
+        assert not hasattr(config.selected_model("SCOPING", None), "metadata")
+
+
 def test_selection_and_snapshot_commit_with_intent_and_remain_immutable(
     directory, tmp_path
 ):

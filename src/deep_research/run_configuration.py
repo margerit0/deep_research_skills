@@ -99,7 +99,7 @@ def archive(identifier, definition=None):
         return deepcopy(definition)
 
 
-def register_model(role, public, base_url):
+def register_model(role, public, base_url, *, summary_strategy=None):
     """Capture startup defaults; no runtime environment mutation is used."""
     key_env = next(
         (
@@ -122,6 +122,8 @@ def register_model(role, public, base_url):
         "key_env": key_env,
         "temperature": 0.0,
     }
+    if summary_strategy:
+        definition["summary_strategy"] = summary_strategy
     identifier = revision(definition)
     _definitions[identifier] = definition
     _defaults[role] = identifier
@@ -303,6 +305,8 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 kwargs["max_tokens"] = definition["max_tokens"]
             if role in ("RESEARCHER", "SUMMARIZATION", "COMPRESSION"):
                 kwargs["rate_limiter"] = get_agent_rate_limiter()
+            if role == "SUMMARIZATION" and (strategy := definition.get("summary_strategy")):
+                kwargs["metadata"] = {"structured_output_strategy": strategy}
             model = init_chat_model(**kwargs)
             if tools is not None:
                 model = model.bind_tools(tools)
