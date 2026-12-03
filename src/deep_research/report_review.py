@@ -284,7 +284,7 @@ async def review_source_excerpts(model, claims, support, evidence, context):
                 for anchor in item["evidence"]
             ],
         }
-        for claim, item in zip(claims, support) if item["evidence"]
+        for claim, item in zip(claims, support) if item["evidence"] and not item.get("task_replies")
     ]
     if not public:
         return {}
@@ -310,6 +310,8 @@ def bind_revised_excerpts(decision, support, evidence, rejected_excerpts):
     """Bind the final review to literal quotes within the remaining read budget."""
     issues = []
     for item, record in zip(sorted(decision.support, key=lambda item: item.claim_id), support):
+        if record.get("task_replies"):
+            continue
         anchors = []
         for passage, anchor in zip(item.evidence, record["evidence"]):
             quote = passage.quote.strip()
@@ -451,6 +453,7 @@ async def review_report(model, state, report):
             "evidence 填空数组，正文该句也不加网页编号或链接。"
             "公开事实只填写网页 evidence，不能用用户提出的待核实说法作为证据。"
             "如果正文把用户独有事实和公开事实写在同一项断言中，应拒绝该稿并要求分开表述。"
+            "发现归因问题后仍检查其余公开断言，集中指出本稿的独立证据缺口。"
             "逐条独立比对用户补答和原始要求，若用户事实未明确写出或公开核实漏掉补答指定的实质限定，必须拒绝。"
         )
     if public_grounded:
@@ -516,30 +519,29 @@ async def review_report(model, state, report):
             )
         ]
         if mixed:
-            result["passed"] = False
-            result["issues"] = [
+            result["issues"].append(
                 f"断言 {'、'.join(mixed)} 同时关联用户补答和网页。"
                 "用户独有事实须单独成句并注明来自用户补答，去掉该句的网页编号和链接；"
                 "公开事实另句引用网页。已分别写出的两类事实继续保留。"
-            ]
-        else:
-            if public_grounded:
-                result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
-            if length_issue is None:
-                if context.rejected_excerpts:
-                    issues = bind_revised_excerpts(decision, support, evidence, context.rejected_excerpts)
-                else:
-                    rejected = await review_source_excerpts(model, claims, support, evidence, context)
-                    issues = list(rejected.values())
-                    if rejected:
-                        result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]
-                        context.rejected_excerpts = {
-                            item["claim_sha256"]: item["evidence"] for item in result["rejected_source_support"]
-                        }
-                if issues:
-                    result.update(passed=False, issues=issues)
-                else:
-                    result["source_support"] = support
+            )
+        if public_grounded and not mixed:
+            result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
+        if length_issue is None:
+            if context.rejected_excerpts:
+                result["issues"].extend(
+                    bind_revised_excerpts(decision, support, evidence, context.rejected_excerpts)
+                )
+            else:
+                rejected = await review_source_excerpts(model, claims, support, evidence, context)
+                result["issues"].extend(rejected.values())
+                if rejected:
+                    result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]
+                    context.rejected_excerpts = {
+                        item["claim_sha256"]: item["evidence"] for item in result["rejected_source_support"]
+                    }
+            if not result["issues"]:
+                result["source_support"] = support
+        result["passed"] = not result["issues"]
     if public_grounded:
         result["review_model_reads"] = context.reads
     if length_issue:
@@ -558,6 +560,11 @@ def revision_messages(messages, report, decision, state):
         feedback["source_conditions"] = [{**item, "source_excerpt": source_excerpt(item["source"], evidence)}
                                          for item in decision["source_conditions"]]
     editing_scope = "只修改核验指出的实质问题，保留其他已有且正确的句子与结构。"
+    if decision.get("rejected_source_support"):
+        editing_scope += (
+            "补足公开断言证据时，把适用对象、版本和原文证实的状态写在同一句。"
+            "若涉及已生效的阶段，核对原文的版本、批准或实施说明，以及该阶段的实际含义。"
+        )
     target = approximate_report_length(state)
     count = decision.get("body_han_count")
     if target is not None and isinstance(count, int):

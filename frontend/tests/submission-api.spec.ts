@@ -286,6 +286,7 @@ test('super agent: resume only B after restart and reject mixed report attributi
   try {
     await f.probeAQuestion()
     await f.probeMixedReview()
+    await f.probeIncompleteExcerpt()
     await page.goto('/')
     expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(
       f.id,
@@ -420,12 +421,18 @@ test('super agent: resume only B after restart and reject mixed report attributi
     expect(state.report_reviews[0]).toMatchObject({
       status: 'completed',
       passed: false,
-      issues: [expect.stringContaining('断言 3')],
+      issues: [
+        expect.stringContaining('断言 3 同时关联'),
+        expect.stringContaining('断言 2 的原文摘录不足'),
+      ],
+      rejected_source_support: [{ claim_id: 2 }],
+      review_model_reads: 3,
     })
     expect(state.report_reviews[0].source_support).toBeUndefined()
     expect(state.report_reviews[1]).toMatchObject({
       status: 'completed',
       passed: true,
+      review_model_reads: 4,
       source_support: [
         {
           claim_id: 1,

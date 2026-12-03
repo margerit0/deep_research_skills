@@ -203,8 +203,8 @@ def fixed_report(messages):
     if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
         if excerpt_rejected.exists():
             assert "断言 2 的原文摘录不足" in prompt
-        else:
-            assert "断言 3" in prompt
+        if (directory / "mixed-review-sent").exists():
+            assert "断言 3 同时关联用户补答和网页" in prompt
         prompt = messages[-2].content
     elif "<Retrieved source evidence>" not in prompt:
         count("condition-selection")

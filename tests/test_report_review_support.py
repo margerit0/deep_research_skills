@@ -26,7 +26,8 @@ def run_review(state, report, payload):
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
         AIMessage(content=json.dumps(selection_payload())),
         AIMessage(content=json.dumps(payload)),
-        excerpt_checks(*(item["claim_id"] for item in support if item["evidence"])),
+        excerpt_checks(*(item["claim_id"] for item in support
+                         if item["evidence"] and not item.get("task_reply_ids"))),
     ]))
     return asyncio.run(review_report(model, state, report))
 
@@ -129,7 +130,36 @@ def test_program_rejects_web_attribution_on_user_reply_claim(private_claim, web_
     assert result["passed"] is False
     assert "断言 1" in result["issues"][0]
     assert "source_support" not in result
-    assert result["review_model_reads"] == 2
+    assert result["review_model_reads"] == 3
+
+
+def test_mixed_attribution_still_audits_unrelated_public_excerpt():
+    private = "试点采用 CPython 3.14。"
+    state = {**review_state(), "_report_task_replies": [
+        {"task_id": "task-b", "topic": "内部试点", "turn_id": "reply-b", "text": private},
+    ]}
+    report = private + "[1] 仅盐水中测得增益。[1]"
+    proposal = {"passed": True, "issues": [],
+                "condition_coverage": [{"condition_id": 1, "claim_ids": [2]}],
+                "support": [
+                    {"claim_id": 1, "evidence": [passage()], "task_reply_ids": [1]},
+                    {"claim_id": 2, "evidence": [passage(1, 1)]},
+                ]}
+    invoke = AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())),
+        AIMessage(content=json.dumps(proposal)),
+        excerpt_checks(2, issues={2: "The excerpt omits the saline-water limit."}),
+    ])
+    result = asyncio.run(review_report(SimpleNamespace(ainvoke=invoke), state, report))
+
+    assert not result["passed"] and "source_support" not in result
+    assert "断言 1 同时关联" in result["issues"][0]
+    assert "断言 2 的原文摘录不足" in result["issues"][1]
+    assert [item["claim_id"] for item in result["rejected_source_support"]] == [2]
+    assert result["review_model_reads"] == 3
+    audit = invoke.await_args.args[0][-1].content
+    assert private not in audit
+    assert [claim["claim_id"] for claim in json.loads(audit.split("\n", 1)[1].rsplit("\n", 1)[0])] == [2]
 
 
 @pytest.mark.parametrize("reply_ids,error", [
