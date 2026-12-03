@@ -149,9 +149,12 @@ def fixed_report(messages):
         claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>")[0])
         support = []
         for claim in claims:
-            claim_text = next(value for key, value in claim.items() if key != "claim_id")
-            anchor = anchor_a if "42" in claim_text else {**anchor_a, "source_id": 2}
-            support.append({"claim_id": claim["claim_id"], "evidence": [anchor]})
+            claim_text = claim["text"]
+            if "用户补答" in claim_text:
+                support.append({"claim_id": claim["claim_id"], "evidence": [], "task_reply_ids": [1]})
+            else:
+                anchor = anchor_a if "42" in claim_text else {**anchor_a, "source_id": 2}
+                support.append({"claim_id": claim["claim_id"], "evidence": [anchor]})
         return AIMessage(content=json.dumps({
             "passed": True, "issues": [], "support": support,
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
@@ -170,6 +173,8 @@ def fixed_report(messages):
     if has_b:
         assert facts["B"] in prompt
         result += "\n\nB 记录的样品蓝色[2]。"
+        if "<Accepted task replies>" in messages[0].content:
+            result += "用户补答中提供的颜色是蓝色。"
         sources += "\n[2] [B](https://example.test/b)"
     return AIMessage(content=result + sources)
 

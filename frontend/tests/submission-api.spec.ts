@@ -392,6 +392,26 @@ test('super agent: refresh and restart preserve B question, then only B receives
       'href',
       'https://example.test/b',
     )
+    const verifiedA = report.getByRole('link', { name: '核对来源 · A', exact: true })
+    const verifiedB = report.getByRole('link', { name: '核对来源 · B', exact: true })
+    await expect(verifiedA).toHaveAttribute('href', 'https://example.test/a')
+    await expect(verifiedB).toHaveAttribute('href', 'https://example.test/b')
+    await expect(report.locator('[data-reviewed="user"]')).toHaveText('来自用户补答')
+    await expect(report.locator('[data-reviewed="user"]')).not.toHaveAttribute('href')
+    await page
+      .context()
+      .route('https://example.test/a', (route) =>
+        route.fulfill({ contentType: 'text/plain; charset=utf-8', body: '已打开 A 的出处' }),
+      )
+    const openedSource = page.waitForEvent('popup')
+    await verifiedA.click()
+    const sourceTab = await openedSource
+    await expect(sourceTab).toHaveURL('https://example.test/a')
+    await expect(sourceTab.locator('body')).toContainText('已打开 A 的出处')
+    await sourceTab.close()
+    await page.reload()
+    await expect(verifiedB).toBeVisible()
+    await expect(report.locator('[data-reviewed="user"]')).toBeVisible()
     const state = (await (await f.get(`/threads/${live.threadId}/state`)).json()).values
     expect(state.research_status).toBe('succeeded')
     expect(state.notes).toHaveLength(2)
@@ -414,6 +434,11 @@ test('super agent: refresh and restart preserve B question, then only B receives
         {
           claim_id: 2,
           evidence: [{ url: 'https://example.test/b', start: 0, end: '样品蓝色。'.length }],
+        },
+        {
+          claim_id: 3,
+          evidence: [],
+          task_replies: [{ task_id: target, turn_id: receipt.turn_id }],
         },
       ],
       condition_coverage: [{ condition_id: 1, claim_ids: [1] }],

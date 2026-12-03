@@ -1,7 +1,10 @@
 import { test, expect } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
+import type { ReportReview, ResearchSource } from '../src/data/liveSchema'
 import { outlineReport } from '../src/data/reportOutline'
+import { decorateReviewedReport } from '../src/data/reviewedReport'
 import latest from '../src/data/deepseek-p0-recording.json' with { type: 'json' }
 import { fakeLangGraph } from './langgraph-fixture'
 
@@ -25,14 +28,32 @@ const longReport = [
     ).join('\n'),
 ].join('\n\n')
 
-async function finishWith(page: Page, report: string) {
+async function finishWith(
+  page: Page,
+  report: string,
+  verified?: { review: ReportReview; sources: ResearchSource[] },
+) {
   const fake = await fakeLangGraph(page)
   await page.goto('/')
   await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('研究测试主题')
   await page.getByRole('button', { name: '发送消息' }).click()
   await expect.poll(() => fake.runs.length).toBe(1)
   fake.succeed()
-  fake.change({ final_report: report }, 'success')
+  const run = fake.runs.at(-1)!
+  fake.change(
+    {
+      final_report: report,
+      ...(verified && {
+        report_run_id: run.run_id,
+        report_turn_id: fake.submissions.at(-1)!.input.turn_id,
+        report_attempt_id: run.run_id,
+        report_writing_attempt_id: verified.review.writing_attempt_id,
+        report_reviews: [verified.review],
+        sources: verified.sources,
+      }),
+    },
+    'success',
+  )
   await page.getByRole('button', { name: '刷新状态', exact: true }).click()
   return page.getByTestId('live-report')
 }
@@ -134,6 +155,70 @@ test('card: citations stay plain text when the report lists no sources', async (
   await expect(card).toContainText('[1]')
   await expect(card.locator('[data-cite]')).toHaveCount(0)
   await expect(card.getByRole('region', { name: '报告引用来源' })).toHaveCount(0)
+})
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
+const publicSentence = '在自由线程构建中，导入未标记的 `C-API` 扩展时，GIL 可能启用。'
+const privateSentence = '用户补答中的样品颜色为蓝色。'
+const firstClaim = `# 核对报告 🐍\n\n${publicSentence}`
+const reviewedMarkdown = `${firstClaim}\n\n${privateSentence}`
+const acceptedSource = {
+  url: 'https://docs.python.org/3.13/howto/free-threading-python.html',
+  title: 'Python 官方文档',
+}
+const review: ReportReview = {
+  status: 'completed',
+  passed: true,
+  writing_attempt_id: 'accepted-attempt',
+  report_sha256: sha256(reviewedMarkdown),
+  source_support: [
+    {
+      claim_id: 1,
+      claim_sha256: sha256(firstClaim),
+      evidence: [
+        { url: acceptedSource.url },
+        { url: acceptedSource.url },
+        { url: 'https://example.test/unread' },
+      ],
+    },
+    {
+      claim_id: 2,
+      claim_sha256: sha256(privateSentence),
+      evidence: [],
+      task_replies: [{ task_id: 'B', turn_id: 'test-answer' }],
+    },
+  ],
+}
+
+test('card: reviewed sources appear next to the correct fact without writer citations', async ({
+  page,
+}) => {
+  const card = await finishWith(page, reviewedMarkdown, { review, sources: [acceptedSource] })
+  const body = card.locator('.cw-report-body')
+  const publicFact = body.locator('p').filter({ hasText: '导入未标记的' })
+  const privateFact = body.locator('p').filter({ hasText: privateSentence })
+  const link = publicFact.getByRole('link', { name: '核对来源 · Python 官方文档' })
+  await expect(link).toHaveAttribute('href', acceptedSource.url)
+  await expect(publicFact.getByRole('link')).toHaveCount(1)
+  await expect(publicFact.locator('code')).toHaveText('C-API')
+  await expect(privateFact.getByText('来自用户补答', { exact: true })).toBeVisible()
+  await expect(privateFact.getByRole('link')).toHaveCount(0)
+  await expect(body.locator('a[href*="example.test"]')).toHaveCount(0)
+})
+
+test('card: saved review metadata cannot annotate a changed report or a mismatched claim', async ({
+  page,
+}) => {
+  const updated = reviewedMarkdown.replace('蓝色', '红色')
+  const mismatchedClaim = { ...review, report_sha256: sha256(updated) }
+  expect(await decorateReviewedReport(updated, review, [acceptedSource])).toBeUndefined()
+  expect(await decorateReviewedReport(updated, mismatchedClaim, [acceptedSource])).toBeUndefined()
+  const card = await finishWith(page, updated, {
+    review: mismatchedClaim,
+    sources: [acceptedSource],
+  })
+  await expect(card).toContainText('用户补答中的样品颜色为红色')
+  await expect(card.locator('[data-reviewed]')).toHaveCount(0)
 })
 
 test('card: copy and download hand over the original Markdown', async ({ page, context }) => {

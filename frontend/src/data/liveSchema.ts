@@ -80,6 +80,29 @@ export const sourceSchema = z.object({
   retrieval: z.literal('specified_url').optional(),
 })
 export const errorSchema = z.object({ code: z.string(), message: z.string(), node: z.string() })
+const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
+const reportReviewSchema = z.object({
+  status: z.literal('completed'),
+  passed: z.literal(true),
+  writing_attempt_id: z.string().min(1),
+  report_sha256: digestSchema,
+  source_support: z
+    .array(
+      z.object({
+        claim_id: z.number().int().positive(),
+        claim_sha256: digestSchema,
+        evidence: z.array(z.object({ url: z.string() })).max(4),
+        task_replies: z
+          .array(z.object({ task_id: z.string().min(1), turn_id: z.string().min(1) }))
+          .max(4)
+          .optional(),
+      }),
+    )
+    .min(1)
+    .max(80),
+})
+export type ReportReview = z.infer<typeof reportReviewSchema>
+export type ResearchSource = z.infer<typeof sourceSchema>
 export const researchEventSchema = z.object({
   version: z.literal(1),
   id: z.uuid(),
@@ -340,6 +363,7 @@ export const liveResearchSchema = z.object({
   messages: z.array(messageSchema),
   brief: z.string(),
   report: z.string(),
+  reportReview: reportReviewSchema.optional().catch(undefined),
   notes: z.array(z.string()),
   sources: z.array(sourceSchema),
   errors: z.array(errorSchema),
@@ -389,6 +413,16 @@ export const graphValuesSchema = z.object({
   effective_config: backendConfigSchema.optional(),
   research_brief: z.string().nullish(),
   final_report: z.string().optional(),
+  report_reviews: z
+    .array(z.unknown())
+    .transform((reviews) =>
+      reviews.flatMap((review) => {
+        const parsed = reportReviewSchema.safeParse(review)
+        return parsed.success ? [parsed.data] : []
+      }),
+    )
+    .optional()
+    .catch(undefined),
   notes: z.array(z.string()).optional(),
   sources: z.array(sourceSchema).optional(),
   research_errors: z.array(errorSchema).optional(),

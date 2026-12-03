@@ -1,6 +1,7 @@
 import Markdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { safeHttpUrl } from '../data/live'
+import type { ReviewedReferences } from '../data/reviewedReport'
 
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] }
 
@@ -38,18 +39,45 @@ function remarkCitations() {
 export default function ReportText({
   children,
   citations = false,
+  references,
 }: {
   children: string
   citations?: boolean
+  references?: ReviewedReferences
 }) {
   return (
     <div className="cw-report-markdown">
       <Markdown
         remarkPlugins={citations ? [remarkGfm, remarkCitations] : [remarkGfm]}
         skipHtml
-        urlTransform={(url) => (citations && CITE_HREF.test(url) ? url : (safeHttpUrl(url) ?? ''))}
+        urlTransform={(url) =>
+          references?.has(url) || (citations && CITE_HREF.test(url))
+            ? url
+            : (safeHttpUrl(url) ?? '')
+        }
         components={{
           a: ({ href, children: label }) => {
+            const reference = href ? references?.get(href) : undefined
+            if (reference?.kind === 'user')
+              return (
+                <span className="cw-reviewed-reference" data-reviewed="user">
+                  来自用户补答
+                </span>
+              )
+            if (reference?.kind === 'source')
+              return (
+                <a
+                  className="cw-reviewed-reference"
+                  data-reviewed="source"
+                  href={reference.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  title={reference.title}
+                  aria-label={`核对来源 · ${reference.title}`}
+                >
+                  {new URL(reference.url).hostname.replace(/^www\./, '')}
+                </a>
+              )
             const cite = href?.match(CITE_HREF)
             if (cite)
               return (

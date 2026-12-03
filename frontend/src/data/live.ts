@@ -66,6 +66,8 @@ export function reportDetails(run: LiveResearch) {
     topic: [...run.turns].reverse().find((turn) => !turn.taskId)?.text ?? run.prompt,
     lanes: run.execution?.tasks?.length ?? new Set(delegated.map((event) => event.task_id)).size,
     retrievedCount: run.sources.length,
+    reportReview: run.reportReview,
+    reviewedSources: run.sources,
     duration:
       seconds > 0
         ? seconds < 60
@@ -217,6 +219,14 @@ export function applySnapshot(
         node: 'clarify_with_user',
       },
     ]
+  }
+  if (matches || !next.report) {
+    next.reportReview =
+      next.report && next.reportIdentity
+        ? values.report_reviews?.find(
+            (review) => review.writing_attempt_id === next.reportIdentity?.writingAttemptId,
+          )
+        : undefined
   }
   next.errors = next.errors.filter(
     (error, index, errors) =>

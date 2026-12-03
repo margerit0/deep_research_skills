@@ -8,7 +8,9 @@ import {
   type ReactNode,
 } from 'react'
 import { safeHttpUrl, type ReportStatus } from '../data/live'
+import type { ReportReview, ResearchSource } from '../data/liveSchema'
 import { outlineReport } from '../data/reportOutline'
+import { decorateReviewedReport } from '../data/reviewedReport'
 import { Icon } from './Icon'
 import ReportText from './ReportText'
 
@@ -29,6 +31,8 @@ export type ReportCardProps = {
   className?: string
   testId?: string
   ariaLabel?: string
+  reportReview?: ReportReview
+  reviewedSources?: ResearchSource[]
   children?: ReactNode
 }
 
@@ -58,9 +62,43 @@ export default function ReportCard({
   className = '',
   testId,
   ariaLabel,
+  reportReview,
+  reviewedSources,
   children,
 }: ReportCardProps) {
-  const outline = useMemo(() => outlineReport(markdown), [markdown])
+  const [decoration, setDecoration] = useState<{
+    original: string
+    review: ReportReview
+    sources: ResearchSource[]
+    result: Awaited<ReturnType<typeof decorateReviewedReport>>
+  }>()
+  useEffect(() => {
+    if (!reportReview || !reviewedSources || status === 'writing') return
+    let active = true
+    void decorateReviewedReport(markdown, reportReview, reviewedSources)
+      .then((result) => {
+        if (active)
+          setDecoration({
+            original: markdown,
+            review: reportReview,
+            sources: reviewedSources,
+            result,
+          })
+      })
+      .catch(() => undefined)
+    return () => {
+      active = false
+    }
+  }, [markdown, reportReview, reviewedSources, status])
+  const display =
+    status !== 'writing' &&
+    decoration?.original === markdown &&
+    decoration.review === reportReview &&
+    decoration.sources === reviewedSources
+      ? decoration.result
+      : undefined
+  const displayMarkdown = display?.markdown ?? markdown
+  const outline = useMemo(() => outlineReport(displayMarkdown), [displayMarkdown])
   const { lead, sections, conclusion, sources } = outline
   const title = outline.title || '研究报告'
   const collapsible =
@@ -83,7 +121,7 @@ export default function ReportCard({
       (section) => section.offsetTop + 60 > COLLAPSED_HEIGHT,
     )
     setHiddenSections(clipped.length + (conclusion ? 1 : 0))
-  }, [open, markdown, conclusion])
+  }, [open, displayMarkdown, conclusion])
 
   // The target row only exists once the longer source list has rendered.
   useEffect(() => {
@@ -208,7 +246,9 @@ export default function ReportCard({
           <Icon name="target" />
           <div>
             <b>{conclusion.heading}</b>
-            <ReportText citations={citations}>{conclusion.body}</ReportText>
+            <ReportText citations={citations} references={display?.references}>
+              {conclusion.body}
+            </ReportText>
           </div>
         </aside>
       )}
@@ -221,7 +261,9 @@ export default function ReportCard({
       >
         {lead && (
           <div className="cw-report-lead">
-            <ReportText citations={citations}>{lead}</ReportText>
+            <ReportText citations={citations} references={display?.references}>
+              {lead}
+            </ReportText>
           </div>
         )}
         {sections.map((section, index) => (
@@ -229,7 +271,9 @@ export default function ReportCard({
             <span className="cw-report-number">{sectionNumber(index)}</span>
             <div>
               <h4>{section.heading}</h4>
-              <ReportText citations={citations}>{section.body}</ReportText>
+              <ReportText citations={citations} references={display?.references}>
+                {section.body}
+              </ReportText>
             </div>
           </section>
         ))}
@@ -238,7 +282,9 @@ export default function ReportCard({
             <Icon name="target" />
             <div>
               <b>{conclusion.heading}</b>
-              <ReportText citations={citations}>{conclusion.body}</ReportText>
+              <ReportText citations={citations} references={display?.references}>
+                {conclusion.body}
+              </ReportText>
             </div>
           </div>
         )}

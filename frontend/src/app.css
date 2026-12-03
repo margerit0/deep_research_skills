@@ -329,6 +329,18 @@ button {
   color: var(--cw-solid);
   background: var(--cw-accent);
 }
+#atlas-conversation-workspace .cw-report-markdown .cw-reviewed-reference {
+  display: inline;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--cw-accent-soft);
+  color: var(--cw-accent-text);
+  font-size: 0.8em;
+  overflow-wrap: anywhere;
+}
+#atlas-conversation-workspace .cw-report-markdown .cw-reviewed-reference[data-reviewed='user'] {
+  color: var(--cw-muted);
+}
 #atlas-conversation-workspace .cw-report-fallback {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
