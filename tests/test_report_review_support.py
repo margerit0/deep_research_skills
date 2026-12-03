@@ -71,6 +71,47 @@ def test_pass_requires_complete_support_and_records_actual_source_offsets():
         assert anchor["body_sha256"] == state["source_evidence"][0]["body_sha256"]
 
 
+def test_review_tracks_user_reply_separately_from_web_evidence():
+    reply = {"task_id": "task-b", "topic": "内部试点", "turn_id": "reply-b", "text": "试点使用 B 型号。"}
+    state = {**review_state(), "_report_task_replies": [reply]}
+    report = "用户说明试点使用 B 型号。仅盐水中测得增益。[1]"
+    payload = {"passed": True, "issues": [],
+        "condition_coverage": [{"condition_id": 1, "claim_ids": [2]}],
+        "support": [
+            {"claim_id": 1, "evidence": [], "task_reply_ids": [1]},
+            {"claim_id": 2, "evidence": [passage()]},
+        ]}
+    invoke = AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())),
+        AIMessage(content=json.dumps(payload)),
+    ])
+    result = asyncio.run(review_report(SimpleNamespace(ainvoke=invoke), state, report))
+    private_support, public_support = result["source_support"]
+    assert result["passed"] and reply["text"] in invoke.call_args.args[0][0].content
+    assert private_support["evidence"] == []
+    assert private_support["task_replies"] == [{
+        "task_id": "task-b", "turn_id": "reply-b",
+        "text_sha256": hashlib.sha256(reply["text"].encode()).hexdigest(),
+    }]
+    assert reply["text"] not in json.dumps(result, ensure_ascii=False)
+    assert public_support["evidence"][0]["url"] == state["sources"][0]["url"]
+    assert "task_replies" not in public_support
+
+
+@pytest.mark.parametrize("reply_ids,error", [
+    ([], "empty_claim_support"), ([2], "invalid_task_reply_reference"),
+    ([1, 1], "invalid_task_reply_reference"),
+])
+def test_missing_or_invalid_user_provenance_cannot_pass(reply_ids, error):
+    state = {**review_state(), "_report_task_replies": [
+        {"task_id": "task-b", "topic": "内部试点", "turn_id": "reply-b", "text": "试点使用 B 型号。"},
+    ]}
+    with pytest.raises(ReportReviewFormatError) as caught:
+        run_review(state, "用户说明试点使用 B 型号。", {"passed": True, "issues": [],
+            "support": [{"claim_id": 1, "evidence": [], "task_reply_ids": reply_ids}]})
+    assert caught.value.diagnostics["validation_error_types"] == [error]
+
+
 @pytest.mark.parametrize("support", [[],
     [{"claim_id": 1, "evidence": [passage()]}],
     [{"claim_id": 1, "evidence": [passage()]}, {"claim_id": 1, "evidence": [passage()]}],

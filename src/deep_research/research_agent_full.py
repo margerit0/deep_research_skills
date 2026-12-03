@@ -15,7 +15,7 @@ from deep_research.model_config import get_chat_model, public_model_config
 from deep_research.multi_agent_supervisor import supervisor_agent
 from deep_research.prompts import final_report_generation_prompt, evidence_fidelity_instructions
 from deep_research.research_events import capture_research_events
-from deep_research.research_tasks import accepted_task_id, capture_tasks
+from deep_research.research_tasks import accepted_task_id, capture_tasks, completed_task_replies
 from deep_research.research_agent_scope import (
     clarify_with_user as scope_clarify,
     write_research_brief as scope_brief,
@@ -29,6 +29,7 @@ from deep_research.report_review import ReportReviewContext, ReportReviewFormatE
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, report_citations_within_sources,
     requirements_context, resolve_constraints, report_length_guidance, approximate_report_length,
+    report_requirements_context,
 )
 from deep_research.utils import get_today_str
 from deep_research.workflow_contract import (
@@ -298,6 +299,8 @@ async def final_report_generation(state: AgentState):
             )
         )
     try:
+        task_replies = completed_task_replies(state)
+        report_state = {**state, "_report_task_replies": task_replies, "_report_review_context": review_context}
         evidence = state.get("source_evidence", [])
         complete_evidence = bool(evidence) and all(
             item["body_kind"] == "raw_content" and not item["truncated"] for item in evidence
@@ -341,7 +344,7 @@ async def final_report_generation(state: AgentState):
                 "性能实测与并发正确性测试不能代替这项审查。"
                 + decision_claim_checks
                 + evidence_fidelity_instructions
-                + requirements_context(state)
+                + report_requirements_context(report_state)
                 + report_length_guidance(state)
             )), HumanMessage(content=prompt + writer_evidence_context(
                 state.get("source_evidence", []), state.get("sources", []))
@@ -349,7 +352,7 @@ async def final_report_generation(state: AgentState):
 
         async def check_report(candidate, writing_attempt_id):
             try:
-                decision = await review_report(selected_writer, {**state, "_report_review_context": review_context}, candidate)
+                decision = await review_report(selected_writer, report_state, candidate)
             except Exception as exc:
                 reviews.append(review_record(candidate, writing_attempt_id, {
                     "status": "unavailable", "error_type": type(exc).__name__,
@@ -361,7 +364,7 @@ async def final_report_generation(state: AgentState):
 
         report, report_identity = await stream_final_report(
             selected_writer, writing_messages, state,
-            review=check_report if state.get("source_evidence") else None,
+            review=check_report if state.get("source_evidence") or task_replies else None,
         )
         if not report_citations_within_sources(report, state.get("sources", [])):
             raise ValueError("Report cites a source that was not consumed")

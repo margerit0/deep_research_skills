@@ -5,7 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from uuid import NAMESPACE_URL, uuid5
 
-from langchain_core.messages import AIMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.config import get_config
 
 from deep_research.event_journal import INSTANCE_ID
@@ -82,6 +82,40 @@ def read_tasks(journal, thread_id, research_id, *, turn_id=None):
             if earlier:
                 return []
         return _public_tasks(db, (thread_id, research_id))
+
+
+def completed_task_replies(state):
+    """Read accepted replies visible in this research's writing checkpoint."""
+    try:
+        config = get_config()
+    except RuntimeError:
+        return []
+    metadata = config.get("metadata", {})
+    if metadata.get("atlas_submission_version") != 1:
+        return []
+    visible_turns = {
+        message.id for message in state.get("messages", []) if isinstance(message, HumanMessage)
+    }
+    journal = get_submission_journal()
+    with journal.connection() as db:
+        rows = db.execute(
+            """SELECT task.id AS task_id, task.topic, reply.turn_id, reply.payload
+               FROM research_tasks task
+               JOIN submissions accepted
+                 ON accepted.thread_id=task.thread_id AND accepted.research_id=task.research_id
+                 AND accepted.turn_id=task.answer_turn
+               JOIN submissions reply
+                 ON reply.thread_id=task.thread_id AND reply.research_id=task.research_id
+                 AND reply.rowid<=accepted.rowid AND json_extract(reply.payload, '$.task_id')=task.id
+               WHERE task.thread_id=? AND task.research_id=? AND task.status='completed'
+               ORDER BY reply.rowid""",
+            (str(config["configurable"]["thread_id"]), state["active_research_id"]),
+        )
+        return [
+            {"task_id": row["task_id"], "topic": row["topic"], "turn_id": row["turn_id"],
+             "text": json.loads(row["payload"])["text"]}
+            for row in rows if row["turn_id"] in visible_turns
+        ]
 
 
 def _public_tasks(db, scope):

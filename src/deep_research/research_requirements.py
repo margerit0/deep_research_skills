@@ -7,6 +7,7 @@ requirements remain verbatim context, not an LLM paraphrase of a paraphrase.
 from contextlib import contextmanager
 from contextvars import ContextVar
 from html.parser import HTMLParser
+import json
 import re
 from typing import TypedDict
 from urllib.parse import urljoin, urlsplit, urlunsplit
@@ -117,6 +118,24 @@ def requirements_context(state) -> str:
         f"<Original user requirements>\n{original}\n</Original user requirements>\n"
         f"<Research brief>\n{brief}\n</Research brief>\n</Global requirements>\n"
     ) if brief or original else ""
+
+
+def report_requirements_context(state) -> str:
+    context = requirements_context(state)
+    replies = state.get("_report_task_replies", [])
+    if not replies:
+        return context
+    return (
+        context + "\n<Accepted task replies>\n"
+        "下列补答由用户提交给各自的子任务，最终报告应回答这些补充要求。"
+        "逐项核对用户明确要求的事实与条件，包括候选稿中完全遗漏的条目。"
+        "与结论有关的用户独有事实应明确写出并归因为用户，单独成句，不附网页编号。"
+        "版本定位、技术性质等公开事实单独成句，以实际来源为证据，并保留用户要求核实的限定。"
+        "后续补答明确更正早先事实时采用最新说法。\n"
+        + json.dumps([{"reply_id": index, "topic": reply["topic"], "text": reply["text"]}
+                      for index, reply in enumerate(replies, 1)], ensure_ascii=False)
+        + "\n</Accepted task replies>\n"
+    )
 
 
 def approximate_report_length(state) -> int | None:

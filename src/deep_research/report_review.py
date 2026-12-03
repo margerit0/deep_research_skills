@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from deep_research.model_transport import ainvoke_with_stream_retry, streaming_options
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
-from deep_research.research_requirements import requirements_context, approximate_report_length, report_length_guidance
+from deep_research.research_requirements import report_requirements_context, approximate_report_length, report_length_guidance
 from deep_research.source_evidence import writer_evidence_payload
 from deep_research.structured_output_fallback import build_json_fallback_prompt
 from deep_research.workflow_contract import message_text
@@ -49,7 +49,8 @@ class SourcePassage(BaseModel):
 class ClaimSupport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim_id: int = Field(ge=1)
-    evidence: list[SourcePassage] = Field(min_length=1, max_length=4)
+    evidence: list[SourcePassage] = Field(max_length=4)
+    task_reply_ids: list[int] = Field(default_factory=list, max_length=4)
 
 
 class SourceCondition(BaseModel):
@@ -165,7 +166,7 @@ def source_excerpt(anchor, evidence):
     raise ValueError("Source condition excerpt is outside the visible evidence or has changed")
 
 
-def anchored_support(decision, claims, evidence, raw, finish_reason):
+def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_replies=()):
     """Validate coverage and literal provenance, not semantic entailment."""
     expected = [item["claim_id"] for item in claims]
     if not expected or sorted(item.claim_id for item in decision.support) != expected:
@@ -173,9 +174,21 @@ def anchored_support(decision, claims, evidence, raw, finish_reason):
     records = []
     for item in sorted(decision.support, key=lambda item: item.claim_id):
         anchors = [source_anchor(passage, evidence, raw, finish_reason) for passage in item.evidence]
+        reply_ids = item.task_reply_ids
+        if (len(set(reply_ids)) != len(reply_ids)
+                or any(not 1 <= index <= len(task_replies) for index in reply_ids)):
+            raise ReportReviewFormatError(raw, finish_reason, ["invalid_task_reply_reference"])
+        if not anchors and not reply_ids:
+            raise ReportReviewFormatError(raw, finish_reason, ["empty_claim_support"])
+        replies = [task_replies[index - 1] for index in reply_ids]
         records.append({"claim_id": item.claim_id,
                         "claim_sha256": hashlib.sha256(claims[item.claim_id - 1]["text"].encode()).hexdigest(),
-                        "evidence": anchors})
+                        "evidence": anchors,
+                        **({"task_replies": [
+                            {"task_id": reply["task_id"], "turn_id": reply["turn_id"],
+                             "text_sha256": hashlib.sha256(reply["text"].encode()).hexdigest()}
+                            for reply in replies
+                        ]} if replies else {})})
     return records
 
 
@@ -243,7 +256,7 @@ async def read_review_json(model, schema, prompt, content, context):
 async def select_source_conditions(model, state, evidence, context):
     """Choose decision prerequisites from the sources without seeing a draft."""
     signature = hashlib.sha256((json.dumps(evidence, sort_keys=True, ensure_ascii=False)
-                                + requirements_context(state)).encode()).hexdigest()
+                                + report_requirements_context(state)).encode()).hexdigest()
     if context.source_signature not in {None, signature}:
         raise ValueError("Report review context does not belong to these sources and requirements")
     context.source_signature = signature
@@ -265,7 +278,7 @@ async def select_source_conditions(model, state, evidence, context):
             "每项 condition 用一句话忠实概括所选前提，source 给出可直接核对的完整来源行范围。"
             "概括必须保留对象、触发条件和例外，不得新增来源未说的义务。"
             "输出 schema 要求的 JSON，不输出思考过程。"
-            + evidence_fidelity_instructions + requirements_context(state)
+            + evidence_fidelity_instructions + report_requirements_context(state)
         ), indexed_evidence_context(evidence), context)
         if bool(selection.prerequisites) == bool(selection.prerequisites_absent_reason.strip()):
             raise ReportReviewFormatError(raw, finish, ["inconsistent_prerequisite_selection"])
@@ -299,11 +312,13 @@ def checked_condition_coverage(decision, conditions, claims, raw, finish):
 async def review_report(model, state, report):
     """Use the existing final writer role; malformed/unavailable review fails closed."""
     evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
-    grounded = bool(state.get("source_evidence"))
+    task_replies = state.get("_report_task_replies", [])
+    public_grounded = bool(state.get("source_evidence"))
+    grounded = public_grounded or bool(task_replies)
     claims = report_claims(report) if grounded else []
     schema = GroundedReviewDecision if grounded else ReviewDecision
     context = state.get("_report_review_context") or ReportReviewContext()
-    conditions = await select_source_conditions(model, state, evidence, context) if grounded else []
+    conditions = await select_source_conditions(model, state, evidence, context) if public_grounded else []
     condition_locations = [{"condition_id": index,
                             "kind": "substantive_prerequisite" if index <= context.prerequisite_count else "decision_condition",
                             "source_excerpt": source_excerpt(source_anchor(item.source, evidence, "", None), evidence),
@@ -311,7 +326,7 @@ async def review_report(model, state, report):
                            for index, item in enumerate(conditions, 1)]
     prompt = (
         "逐句核对候选报告与实际来源，尤其检查建议、总结和重复出现的数字是否丢掉了限定。"
-        "每条断言都必须由限定来源支持，不能用自身知识填补。固定版本中的未来预期"
+        "每条公开断言都必须由限定网页来源支持，不能用自身知识填补。固定版本中的未来预期"
         "必须明确是该版本文档当时的预期，不得写成今天的预告；风险条件和适用范围不得强化。"
         "同时检查用户要求的重要限定是否遗漏、编号引用及证据不足说明。不要估算字数，程序另行计数。"
         "只指出改变事实含义、决策条件或用户要求的实质问题，不因措辞风格而拒绝。"
@@ -328,12 +343,12 @@ async def review_report(model, state, report):
         + decision_claim_checks
         + "只返回符合下方 schema 的 JSON，包含 passed 和 issues。"
         "有任何实质问题必须 passed=false；通过时 issues 必须为空。不要重写报告，不输出推理。"
-        + evidence_fidelity_instructions + requirements_context(state)
+        + evidence_fidelity_instructions + report_requirements_context(state)
     )
     if grounded:
         prompt += (
             "\n必须逐项核对 Claims to check 中全部编号断言，再检查结论是否遗漏来源中的重要前提。"
-            "通过时 support 必须逐一列出每个 claim_id 及其 evidence：source_id、start_line、end_line；"
+            "通过时 support 必须逐一列出每个 claim_id。对公开断言填写 evidence：source_id、start_line、end_line；"
             "source_id 对应 Source 编号，行号包含起止行，只能选择实际提供的行。程序据此提取原文。"
             "选取足以核对条件、例外和时间属性的最小完整原文范围，不要只指向相同名词。"
             "建议和证据缺口也要列出据以判断的相关原文；格式标题与其后的断言一起核对。"
@@ -341,6 +356,16 @@ async def review_report(model, state, report):
             "拒绝时 support 可以为空。只输出来源位置与实质问题，不输出思考过程。"
             "来源列举多个对象时，报告可以只选其中与任务相关的对象，不必复述整个集合。"
             "未写入报告、也未被用户要求的未来计划不得反向要求添加。issues 不得包含你已判为可接受的条目。"
+        )
+    if task_replies:
+        prompt += (
+            "\n对用户独有的断言，在 task_reply_ids 填写实际的 reply_id，不使用网页作为用户事实的证据；"
+            "纯用户断言的 evidence 填空数组。若同一个编号内包含两个类别，则两类证据都要填写。"
+            "公开断言仍须用网页 evidence 核实，不能将用户提出的待验证说法当作公开证据。"
+            "逐条独立比对用户补答和原始要求，若用户事实未明确写出或公开核实漏掉补答指定的实质限定，必须拒绝。"
+        )
+    if public_grounded:
+        prompt += (
             "\n另逐一核对 Source decision conditions，这些是未看候选稿时从原文独立选出的条件。"
             "每项相邻的 source_excerpt 是程序从实际原文提取的内容；概括若漏了触发条件或例外，以原文为准。"
             "不能只核对报告已经写出的断言而遗漏整条决策前提。通过时 condition_coverage 须覆盖所有 condition_id，"
@@ -365,7 +390,7 @@ async def review_report(model, state, report):
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
     result = decision.model_dump(exclude={"support", "condition_coverage"})
-    if grounded:
+    if public_grounded:
         result["source_conditions"] = [{"condition_id": index, "condition": item.condition,
                                         "kind": "substantive_prerequisite" if index <= context.prerequisite_count else "decision_condition",
                                         "source": source_anchor(item.source, evidence, raw, finish_reason)}
@@ -373,8 +398,11 @@ async def review_report(model, state, report):
         result["source_prerequisites_absent_reason"] = context.prerequisites_absent_reason
         result["review_model_reads"] = context.reads
     if grounded and decision.passed:
-        result["source_support"] = anchored_support(decision, claims, evidence, raw, finish_reason)
-        result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
+        result["source_support"] = anchored_support(
+            decision, claims, evidence, raw, finish_reason, task_replies=task_replies,
+        )
+        if public_grounded:
+            result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
     body = re.split(r"\n#+\s*(?:来源|Sources|参考)", report)[0]
     count = len(re.findall(r"[\u4e00-\u9fff]", body))
     result["body_han_count"] = count

@@ -11,6 +11,7 @@ import pytest
 import httpx
 
 from deep_research import submission_journal as module
+from deep_research import research_tasks
 from deep_research.atlas_runtime import submissions_enabled
 from deep_research.submission_api import recovery_boundary
 from deep_research.submission_journal import (
@@ -123,6 +124,52 @@ def test_message_digest_matches_native_json_representation():
     assert state_digest({"messages": [message]}) == state_digest(
         {"messages": [message.model_dump()]}
     )
+
+
+def test_report_replies_only_include_completed_tasks_and_visible_submissions(journal, monkeypatch):
+    thread_id, research_id = "thread", "research"
+    monkeypatch.setattr(research_tasks, "get_submission_journal", lambda: journal)
+    monkeypatch.setattr(research_tasks, "get_config", lambda: {
+        "configurable": {"thread_id": thread_id},
+        "metadata": {"atlas_submission_version": 1},
+    })
+    submissions = [
+        (thread_id, research_id, "original", None),
+        (thread_id, research_id, "first", "B"),
+        (thread_id, research_id, "unseen", "B"),
+        (thread_id, research_id, "accepted", "B"),
+        (thread_id, research_id, "later", "B"),
+        (thread_id, research_id, "failed", "C"),
+        (thread_id, "old-research", "old", "D"),
+        ("other-thread", research_id, "other", "E"),
+    ]
+    for thread, research, turn, task in submissions:
+        journal.reserve(thread, turn, {
+            "research_id": research, "text": f"content of {turn}", "task_id": task,
+        })
+    with journal.connection() as db:
+        db.executemany(
+            """INSERT INTO research_tasks(id,thread_id,research_id,topic,status,answer_turn)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            [
+                ("A", thread_id, research_id, "A topic", "completed", None),
+                ("B", thread_id, research_id, "B topic", "completed", "accepted"),
+                ("C", thread_id, research_id, "C topic", "failed", "failed"),
+                ("D", thread_id, "old-research", "D topic", "completed", "old"),
+                ("E", "other-thread", research_id, "E topic", "completed", "other"),
+            ],
+        )
+    state = {
+        "active_research_id": research_id,
+        "messages": [
+            HumanMessage(id=turn, content=f"content of {turn}")
+            for _, _, turn, _ in submissions if turn != "unseen"
+        ],
+    }
+    assert research_tasks.completed_task_replies(state) == [
+        {"task_id": "B", "topic": "B topic", "turn_id": turn, "text": f"content of {turn}"}
+        for turn in ("first", "accepted")
+    ]
 
 
 def snapshot_fixture(journal, node="final_report_generation", phase="writing"):
