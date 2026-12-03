@@ -423,7 +423,7 @@ test('super agent: resume only B after restart and reject mixed report attributi
       passed: false,
       issues: [
         expect.stringContaining('断言 3 同时关联'),
-        expect.stringContaining('断言 2 的原文摘录不足'),
+        expect.stringContaining('断言 2 的原文摘录缺少适用版本、对 PEP 779 本身的批准决定'),
       ],
       rejected_source_support: [{ claim_id: 2 }],
       review_model_reads: 3,
@@ -548,15 +548,25 @@ test('super agent: task answer resumes a pinned published workflow', async ({ re
     expect(result.tasks?.map((t) => t.status)).toEqual(['completed', 'completed'])
     const state = (await (await f.get(`/threads/${s.thread}/state`)).json()).values
     expect(state.research_status).toBe('succeeded')
+    const statusExcerpt = 'Status:\n:   Final\n'
+    const statusStart = sample.sources.B.text.indexOf(statusExcerpt)
     expect(state.report_reviews).toMatchObject([
       {
         status: 'completed',
         passed: false,
-        issues: [expect.stringContaining('断言 2 的原文摘录不足')],
+        issues: [
+          expect.stringContaining('断言 2 的原文摘录缺少适用版本、对 PEP 779 本身的批准决定'),
+        ],
         rejected_source_support: [
           {
             claim_id: 2,
-            evidence: [{ url: sample.sources.B.url, start: 0, end: 'Status:\n:   Final\n'.length }],
+            evidence: [
+              {
+                url: sample.sources.B.url,
+                start: statusStart,
+                end: statusStart + statusExcerpt.length,
+              },
+            ],
           },
         ],
         review_model_reads: 3,

@@ -32,6 +32,12 @@ decision_claim_checks = (
     "即使没有写‘全部’或‘所有’，也不能把某项配置变化推论为该类收益不存在。"
 )
 
+_OFFICIAL_SUPPORT = re.compile(r"正式(?:受|获(?:得)?)?支持|\bofficially supported\b", re.I)
+_TENTATIVE_SUPPORT = re.compile(r"提议|拟议|建议|预计|计划|\b(?:proposes?|would|could)\b", re.I)
+_PROPOSAL_TITLE = re.compile(r"^#+[ \t]+([A-Z]+[ \t]+\d+)\b", re.M)
+_PROPOSAL_STATUS = re.compile(r"^Status:\s*:?\s*(\w+)[ \t]*\r?$", re.M)
+_PROPOSAL_VERSION = re.compile(r"^[A-Za-z]+-Version:\s*:?\s*\d[^\r\n]*", re.M)
+
 
 class ReviewDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -188,6 +194,48 @@ def source_excerpt(anchor, evidence):
     raise ValueError("Source condition excerpt is outside the visible evidence or has changed")
 
 
+def release_decision_excerpt_issues(claims, support, evidence, *, already_rejected=()):
+    """Require the approval and version when a versioned proposal is the sole proof."""
+    issues = {}
+    for claim, item in zip(claims, support):
+        claim_id, text = claim["claim_id"], claim["text"]
+        if (claim_id in already_rejected or item.get("task_replies")
+                or not _OFFICIAL_SUPPORT.search(text) or _TENTATIVE_SUPPORT.search(text)):
+            continue
+        identities = {(anchor["url"], anchor["body_sha256"]) for anchor in item["evidence"]}
+        if len(identities) != 1:
+            continue
+        for source in evidence["sources"]:
+            if (source["url"], source["body_sha256"]) not in identities:
+                continue
+            title = _PROPOSAL_TITLE.search(source["text"])
+            status = _PROPOSAL_STATUS.search(source["text"])
+            version = _PROPOSAL_VERSION.search(source["text"])
+            if not (title and status and version):
+                continue
+            proposal = re.escape(title[1])
+            approval = re.compile(rf"\b(?:accepts|approves)\s+{proposal}\b", re.I)
+            quotes = [source_excerpt(anchor, evidence) for anchor in item["evidence"]]
+            missing = [
+                description
+                for pattern, description in (
+                    (re.compile(rf"^{re.escape(status[0].rstrip())}[ \t]*\r?$", re.M), "正式状态"),
+                    (re.compile(rf"^{re.escape(version[0].rstrip())}[ \t]*\r?$", re.M), "适用版本"),
+                    (approval, f"对 {title[1]} 本身的批准决定"),
+                )
+                if not any(pattern.search(quote) for quote in quotes)
+            ]
+            if status[1].casefold() not in {"accepted", "active", "final", "approved"}:
+                missing.append("已获批准的状态")
+            if missing:
+                issues[claim_id] = (
+                    f"断言 {claim_id} 的原文摘录缺少{'、'.join(missing)}。"
+                    "请补齐同一来源内相应原文，或按已能证实的发布状态改写。"
+                )
+            break
+    return issues
+
+
 def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_replies=()):
     """Validate coverage and literal provenance, not semantic entailment."""
     expected = [item["claim_id"] for item in claims]
@@ -292,6 +340,7 @@ async def review_source_excerpts(model, claims, support, evidence, context):
     decision, raw, finish = await read_review_json(model, ExcerptReview, (
         "核查拟保存的网页证据。每项 claim_id 只使用该项 excerpts 内的实际摘录，"
         "逐一核对断言中的对象、范围、条件、例外、时间或版本及结论。"
+        "句中条件若描述对象支持或启用的内容，直接核对其宾语与原文相同，不能由相邻句补正。"
         "来源 URL 可帮助识别文档和版本，不能代替摘录的实质内容。"
         "同一项的多段可合起来支持断言。相邻断言仅用于理解上下文，不借用其证据。"
         "若断言说某个版本已经达到一个阶段，摘录须共同证明批准或实施、适用版本以及该阶段的实际含义。"
@@ -446,6 +495,7 @@ async def review_report(model, state, report):
             "source_id 对应 Source 编号，行号包含起止行，只能选择实际提供的行。程序据此提取原文。"
             "选取足以核对条件、例外和时间属性的最小完整原文范围，不要只指向相同名词。"
             "核对某版本已进入某阶段时，分别找到批准或实施、适用版本及阶段含义，必要时选取多段。"
+            "若所依据的提案正文提供状态、适用版本和接受决定，实际摘录必须包含这些原文。"
             "引用目标的标题和提案计划不能代替上述实际原文。"
             "建议和证据缺口也要列出据以判断的相关原文；格式标题与其后的断言一起核对。"
             "若原文不能支持报告的完整含义，或建议漏掉实质前提，应 passed=false 并在 issues 中指出；"
@@ -535,11 +585,13 @@ async def review_report(model, state, report):
             result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
         if length_issue is None:
             if context.excerpts_reviewed:
-                result["issues"].extend(
-                    bind_revised_excerpts(decision, support, evidence, context.rejected_excerpts)
-                )
+                result["issues"].extend(bind_revised_excerpts(
+                    decision, support, evidence, context.rejected_excerpts,
+                ))
+                result["issues"].extend(release_decision_excerpt_issues(claims, support, evidence).values())
             else:
                 rejected = await review_source_excerpts(model, claims, support, evidence, context)
+                rejected.update(release_decision_excerpt_issues(claims, support, evidence, already_rejected=rejected))
                 result["issues"].extend(rejected.values())
                 if rejected:
                     result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]

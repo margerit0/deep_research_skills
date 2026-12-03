@@ -9,7 +9,13 @@ import httpx
 from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
-from deep_research.report_review import ReportReviewFormatError, review_report, review_record
+from deep_research.report_review import (
+    ReportReviewFormatError,
+    release_decision_excerpt_issues,
+    review_record,
+    review_report,
+    source_span,
+)
 from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 
 
@@ -113,3 +119,26 @@ def test_json_review_preserves_thinking_and_uses_only_visible_stream_content(mon
     assert requests[0]["reasoning_effort"] == "high"
     assert requests[0]["response_format"] == {"type": "json_object"}
     assert requests[0]["stream"] is True and "tools" not in requests[0]
+
+
+def test_release_status_needs_acceptance_of_the_cited_proposal():
+    heading = "# PEP 2468 – Example proposal"
+    status_and_version = "Status:\n:   Final\n\nPython-Version:\n:   3.14"
+    approval = "The Steering Council accepts PEP 2468."
+    abstract = "The Council accepts PEP 1234. Phase II would make the feature officially supported."
+    body = "\n\n".join((heading, status_and_version, approval, abstract))
+    source = {"url": "https://peps.python.org/pep-2468", "body_sha256": "body", "start": 10, "text": body}
+    evidence = {"sources": [source]}
+    claims = [{"claim_id": 1, "text": "CPython 3.14 的该功能已正式支持。"}]
+
+    quote_abstract = source_span(source, body.index(abstract), abstract)
+    record = {"evidence": [quote_abstract]}
+    issue = release_decision_excerpt_issues(claims, [record], evidence)[1]
+    assert "适用版本" in issue
+    assert "对 PEP 2468 本身的批准决定" in issue
+
+    record["evidence"].extend([
+        source_span(source, body.index(status_and_version), status_and_version),
+        source_span(source, body.index(approval), approval),
+    ])
+    assert not release_decision_excerpt_issues(claims, [record], evidence)

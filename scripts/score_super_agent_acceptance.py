@@ -126,12 +126,25 @@ def _content_score(state, posts, labels, sample):
 
         a = _source_page(sample["sources"]["A"]["url"])
         b = _source_page(sample["sources"]["B"]["url"])
+        swapped_a_target = any(
+            _supports_from(p, a, "not explicitly marked")
+            and re.search(
+                r"(?:未|没有).{0,12}(?:声明|标[明记注])\s*(?:为\s*)?支持\s*(?:GIL\b|全局解释器锁)",
+                p["claim"],
+                re.I,
+            )
+            for p in proofs
+        )
+        if swapped_a_target:
+            errors.append("A_incorrect_extension_marking_target")
         if not any(
             "C-API" in p["claim"]
             and "GIL" in p["claim"]
             and "可能" in p["claim"]
             and re.search(
-                "未.{0,12}(声明|标[明记])|没有.{0,12}(声明|标[明记])", p["claim"]
+                r"(?:未|没有).{0,12}(?:声明|标[明记注]).{0,18}(?:自由线程|free[- ]thread(?:ing|ed)|无\s*GIL)",
+                p["claim"],
+                re.I,
             )
             and _supports_from(
                 p,

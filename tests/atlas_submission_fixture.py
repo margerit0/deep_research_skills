@@ -160,7 +160,9 @@ def fixed_report(messages):
     claims_expected = acceptance["claims"]
     anchor_a = {"source_id": 1, "start_line": 1, "end_line": 1}
     anchor_b = {"source_id": 2, "start_line": 1, "end_line": len(sources["B"]["text"].splitlines())}
-    incomplete_b = sources["B"]["text"].split("\n\n", 1)[0]
+    b_lines = sources["B"]["text"].splitlines()
+    b_status_line = b_lines.index("Status:") + 1
+    incomplete_b = "\n".join(b_lines[b_status_line - 1:b_status_line + 1]) + "\n"
     excerpt_rejected = directory / "incomplete-excerpt-reviewed"
     if prompt.startswith("<Claim source excerpts>\n"):
         count("excerpt-review")
@@ -168,11 +170,9 @@ def fixed_report(messages):
         assert all(claim["excerpts"] and "用户补答" not in claim["text"] for claim in claims)
         checks = []
         for claim in claims:
-            issue = ""
-            if claim["excerpts"] == [{"url": sources["B"]["url"], "text": incomplete_b + "\n"}]:
+            if claim["excerpts"] == [{"url": sources["B"]["url"], "text": incomplete_b}]:
                 excerpt_rejected.touch()
-                issue = "只有 PEP 状态，未载明正式支持及可选性。"
-            checks.append({"claim_id": claim["claim_id"], "issue": issue})
+            checks.append({"claim_id": claim["claim_id"], "issue": ""})
         return AIMessage(content=json.dumps({"checks": checks}))
     if "<Claims to check>" in prompt:
         count("review")
@@ -192,7 +192,7 @@ def fixed_report(messages):
                 topic = "A" if "GIL" in claim_text else "B"
                 anchor = anchor_a if topic == "A" else anchor_b
                 if topic == "B" and (directory / "probe-incomplete-excerpt").exists() and not excerpt_rejected.exists():
-                    anchor = {**anchor, "end_line": 2}
+                    anchor = {**anchor, "start_line": b_status_line, "end_line": b_status_line + 1}
                 if excerpt_rejected.exists():
                     anchor = {**anchor, "quote": sources[topic]["text"]}
                 support.append({"claim_id": claim["claim_id"], "evidence": [anchor]})
@@ -202,7 +202,7 @@ def fixed_report(messages):
         }))
     if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
         if excerpt_rejected.exists():
-            assert "断言 2 的原文摘录不足" in prompt
+            assert "断言 2 的原文摘录缺少适用版本、对 PEP 779 本身的批准决定" in prompt
         if (directory / "mixed-review-sent").exists():
             assert "断言 3 同时关联用户补答和网页" in prompt
         prompt = messages[-2].content

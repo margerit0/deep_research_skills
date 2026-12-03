@@ -14,7 +14,7 @@
     },
     "B": {
       "url": "https://peps.python.org/pep-0779",
-      "text": "Status:\n:   Final\n\nPython-Version:\n:   3.14\n\nThe Steering Council accepts PEP 779 with requirements to be addressed during phase II.\n\nPhase II would make the free-threaded build officially supported but still optional, and phase III would make the free-threaded build the default."
+      "text": "# PEP 779 – Criteria for supported status for free-threaded Python\n\nStatus:\n:   Final\n\nPython-Version:\n:   3.14\n\nThe Steering Council accepts PEP 779 with requirements to be addressed during phase II.\n\nPhase II would make the free-threaded build officially supported but still optional, and phase III would make the free-threaded build the default."
     }
   }
 }

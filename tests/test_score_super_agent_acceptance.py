@@ -19,18 +19,19 @@ MEANING = "Phase II would make the free-threaded build officially supported but 
 
 
 @pytest.mark.parametrize(
-    "excerpts,split_source,expected",
+    "excerpts,split_source,wrong_a,expected_errors",
     [
-        ([PROPOSED], False, 0),
-        ([MEANING], False, 0),
-        ([METADATA, MEANING], False, 0),
-        ([ACCEPTED, MEANING], False, 0),
-        ([METADATA, ACCEPTED, PROPOSED], False, 0),
-        ([METADATA, ACCEPTED, MEANING], True, 0),
-        ([METADATA, ACCEPTED, MEANING], False, 1),
+        ([PROPOSED], False, False, ["B_missing_official_support_or_optionality"]),
+        ([MEANING], False, False, ["B_missing_official_support_or_optionality"]),
+        ([METADATA, MEANING], False, False, ["B_missing_official_support_or_optionality"]),
+        ([ACCEPTED, MEANING], False, False, ["B_missing_official_support_or_optionality"]),
+        ([METADATA, ACCEPTED, PROPOSED], False, False, ["B_missing_official_support_or_optionality"]),
+        ([METADATA, ACCEPTED, MEANING], True, False, ["B_missing_official_support_or_optionality"]),
+        ([METADATA, ACCEPTED, MEANING], False, False, []),
+        ([METADATA, ACCEPTED, MEANING], False, True, ["A_incorrect_extension_marking_target"]),
     ],
 )
-def test_b_requires_evidence_of_accepted_phase_and_its_meaning(excerpts, split_source, expected):
+def test_independent_score_checks_exact_a_and_b_provenance(excerpts, split_source, wrong_a, expected_errors):
     def source(url, body):
         return {"url": url, "text": body, "start": 0, "body_sha256": _digest(body)}
 
@@ -44,7 +45,9 @@ def test_b_requires_evidence_of_accepted_phase_and_its_meaning(excerpts, split_s
         evidence.append(source_span(page, page["text"].index(excerpt), excerpt))
 
     report = "。".join(SAMPLE["claims"][key] for key in ("condition", "userB", "publicB")) + "。"
-    a_claim, private, b_claim = report_claims(report)
+    if wrong_a:
+        report += "导入未明确声明支持 GIL 的 C-API 扩展时，GIL 可能自动启用。"
+    a_claim, private, b_claim, *extra = report_claims(report)
     support = [
         {
             "claim_id": 1,
@@ -61,6 +64,12 @@ def test_b_requires_evidence_of_accepted_phase_and_its_meaning(excerpts, split_s
         },
         {"claim_id": 3, "claim_sha256": _digest(b_claim["text"]), "evidence": evidence},
     ]
+    for claim in extra:
+        support.append({
+            "claim_id": claim["claim_id"],
+            "claim_sha256": _digest(claim["text"]),
+            "evidence": [source_span(a, 0, a["text"])],
+        })
     state = {
         "final_report": report,
         "source_evidence": [a, b, other_b],
@@ -72,5 +81,5 @@ def test_b_requires_evidence_of_accepted_phase_and_its_meaning(excerpts, split_s
         {"task-b": "B"},
         SAMPLE,
     )
-    assert score["score"] == expected
-    assert score["content_errors"] == ([] if expected else ["B_missing_official_support_or_optionality"])
+    assert score["score"] == int(not expected_errors)
+    assert score["content_errors"] == expected_errors
