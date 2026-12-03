@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
-from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, messages_to_dict
 from langgraph.checkpoint.memory import InMemorySaver
 
 for role in (
@@ -273,7 +273,11 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
             result = prepare_requirements(worker_state)
             assert result.goto == "__end__"
             return result.update
-        return {"compressed_research": f"{worker_state['research_topic']} 的有效结论 [1]", "sources": [SOURCE]}
+        return {
+            "compressed_research": f"{worker_state['research_topic']} 的有效结论 [1]",
+            "sources": [SOURCE],
+            "clarification_question": question,
+        }
 
     harness.researcher.side_effect = worker_result
     result = invoke(supervisor.supervisor_agent.ainvoke(state))
@@ -313,6 +317,47 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
         assert [m.content for m in worker_state["researcher_messages"]] == ["B", question, "3.14"]
         assert "planned_clarification_question" not in worker_state
         assert fallback.call_count == (native_result != "valid")
+
+
+def test_legacy_task_waiting_on_worker_question_can_still_resume(harness, tmp_path):
+    from deep_research.research_tasks import ResearchTasks
+    from deep_research.submission_journal import SubmissionJournal
+
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    record = journal.reserve(
+        "thread", "turn", {"research_id": "study", "text": "B", "expected_turn_id": None}
+    )
+    state = {"research_iterations": 1}
+    tasks = ResearchTasks(journal, "thread", record, state)
+    call = {"id": "delegate-B", "name": "ConductResearch", "args": {"research_topic": "B"}}
+    tasks.save_decision(1, AIMessage(content="", tool_calls=[call]), [call])
+    task_id = tasks.task_id(1, call["id"])
+    tasks.claim(task_id)
+    question = "内部试点采用哪个版本？"
+    tasks.finish(task_id, "awaiting_input", {
+        "clarification_question": question,
+        "continuation": {
+            "messages": messages_to_dict([HumanMessage(content="B"), AIMessage(content="", tool_calls=[
+                {"id": "ask-B", "name": "request_user_input", "args": {"question": question}},
+            ])]),
+            "loaded_required_skills": [],
+        },
+    })
+    reply = journal.reserve("thread", "answer", {
+        "research_id": "study", "text": "3.14", "task_id": task_id, "expected_turn_id": "turn",
+    })
+    answering = ResearchTasks(journal, "thread", reply, state)
+    answering.accept_answer()
+    harness.researcher.return_value = {"compressed_research": "引用来源的有效结论 [1]"}
+
+    status, _ = invoke(supervisor.investigate(state, call, answering))
+
+    assert status == "completed"
+    resumed = harness.researcher.await_args.args[0]
+    assert "planned_clarification_question" not in resumed
+    reply_message = resumed["researcher_messages"][-1]
+    assert isinstance(reply_message, ToolMessage)
+    assert (reply_message.tool_call_id, reply_message.content) == ("ask-B", "3.14")
 
 
 @pytest.mark.parametrize("summary_interrupted", [False, True])

@@ -65,7 +65,7 @@ class InitialResearchPlan(BaseModel):
 
 @tool
 class ConductResearch(ResearchDelegation):
-    """委派一个独立任务。研究员可以调用 Tavily 检索或单独等待用户补答。"""
+    """委派独立研究。仅在该任务缺少用户独有信息时填写待答问题。"""
 
 
 @tool

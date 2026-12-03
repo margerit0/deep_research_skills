@@ -43,6 +43,7 @@ from deep_research.state_multi_agent_supervisor import (
     SupervisorState,
     ConductResearch,
     InitialResearchPlan,
+    ResearchDelegation,
     ResearchComplete
 )
 from deep_research.structured_output_fallback import (
@@ -119,7 +120,7 @@ async def initial_delegation_fallback(state):
     prompt = (
         "为已明确范围的研究提交实际执行计划。每个独立范围对应一个 delegations 条目。"
         "可直接查证的任务立即派发。只有确实缺少用户独有信息的任务才填写 clarification_question，"
-        "由该任务的研究员先提问再检索，其他任务照常开始。"
+        "该任务在检索前会自动询问这个问题，其他任务照常开始。"
         "为每项写明要核实的事实、检索要求和限定来源。不要回答研究问题，不要声称已经执行。"
         + requirements_context(state)
     )
@@ -168,7 +169,7 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
         system_message += (
             "\n本次研究启用任务级澄清。请用 ConductResearch 委派所有独立范围。"
             "当某个范围缺少用户独有的信息时，在该委派的 clarification_question 填写待确认的问题，"
-            "让接到任务的研究员使用 request_user_input 并等待回答，之后再做该任务的检索。"
+            "运行时只向该任务提出这个问题，收到回答后开始检索。"
             "能立即取证的其他范围可与它在同一轮并行委派。"
         )
         if iteration == 1:
@@ -317,9 +318,17 @@ async def investigate(state, call, tasks):
         return status, saved
 
     messages = [HumanMessage(content=topic)]
-    planned_question = call["args"].get("clarification_question")
+    planned_question = None
+    if tasks:
+        try:
+            planned_question = ResearchDelegation.model_validate(call["args"]).clarification_question
+        except ValidationError:
+            # A malformed delegation cannot authorize asking the user.
+            pass
+    question_to_ask = planned_question if not answer else None
     continuation = saved.get("continuation", {})
     if answer and continuation:
+        # Older receipts may already be waiting on a tool call emitted by the Worker.
         messages = messages_from_dict(continuation["messages"])
         paused_calls = messages[-1].tool_calls
         question_call = next(tc for tc in paused_calls if tc["name"] == "request_user_input")
@@ -339,9 +348,7 @@ async def investigate(state, call, tasks):
                 "research_brief": state.get("research_brief", ""),
                 "user_requirements": state.get("user_requirements", ""),
                 "research_constraints": constraints_for(state),
-                "allow_task_clarification": tasks is not None,
-                **({"planned_clarification_question": planned_question}
-                   if tasks and not answer and planned_question else {}),
+                **({"planned_clarification_question": question_to_ask} if question_to_ask else {}),
                 **({
                     "loaded_required_skills": continuation["loaded_required_skills"],
                     "source_evidence": saved.get("source_evidence", []),
@@ -361,11 +368,9 @@ async def investigate(state, call, tasks):
         output["source_evidence"] = merge_source_evidence(
             saved.get("source_evidence", []), result.get("source_evidence", []), sources=sources
         )
-        if tasks and (question := message_text(result.get("clarification_question")).strip()):
+        if question_to_ask and result.get("clarification_question") == question_to_ask:
             status = "awaiting_input"
-            output["clarification_question"] = question[:2000]
-            if "continuation" in result:
-                output["continuation"] = result["continuation"]
+            output["clarification_question"] = question_to_ask
         else:
             status = "completed" if is_research_note(content) else "failed"
             output["compressed_research"] = content

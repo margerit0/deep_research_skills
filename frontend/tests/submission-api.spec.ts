@@ -210,6 +210,7 @@ async function fixture(
     runs,
     completed,
     finish,
+    probeAQuestion: () => writeFile(join(directory, 'probe-A-question'), '1'),
     changeDefaults: () => writeFile(join(directory, 'configuration-revision'), 'v2'),
   }
 }
@@ -276,11 +277,12 @@ test('super agent: persist A while B is in flight and never replay either after 
   }
 })
 
-test('super agent: refresh and restart preserve B question, then only B receives the answer', async ({
+test('super agent: reject A’s unplanned question and resume only B after restart', async ({
   page,
 }, info) => {
   const f = await fixture(page.request, info, false, false, true)
   try {
+    await f.probeAQuestion()
     await page.goto('/')
     expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(
       f.id,
@@ -306,6 +308,7 @@ test('super agent: refresh and restart preserve B question, then only B receives
     const before = await f.completed(original)
     expect(before.tasks?.map((t) => t.status)).toEqual(['completed', 'awaiting_input'])
     const beforeCalls = await f.counts()
+    expect(beforeCalls).toMatchObject({ 'unplanned-question-A': 1, 'rejected-question-A': 1 })
 
     await page.reload()
     await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(question)

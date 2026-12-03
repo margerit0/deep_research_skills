@@ -7,7 +7,7 @@ from pathlib import Path
 import sqlite3
 import time
 from types import SimpleNamespace
-from langchain_core.messages import AIMessage, AIMessageChunk, ToolMessage
+from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
 
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
@@ -91,7 +91,10 @@ async def plan(messages):
         for message in messages
     ):
         return AIMessage(content="", tool_calls=[
-            {"id": topic, "name": "ConductResearch", "args": {"research_topic": topic}}
+            {"id": topic, "name": "ConductResearch", "args": {
+                "research_topic": topic,
+                **({"clarification_question": acceptance["question"]} if topic == "B" else {}),
+            }}
             for topic in ("A", "B")
         ])
     return await original_plan(messages)
@@ -101,18 +104,23 @@ def research(messages):
     count("researcher")
     if (directory / "parallel-fixture").exists():
         topic = messages[1].content
-        if topic == "B" and not any(
-            isinstance(m, ToolMessage) and m.name == "request_user_input"
-            and m.content == acceptance["answer"]
-            for m in messages
-        ):
-            return AIMessage(content="", tool_calls=[
-                {"id": "question-B", "name": "request_user_input", "args": {"question": acceptance["question"]}}
-            ])
+        if topic == "B":
+            assert any(isinstance(m, HumanMessage) and m.content == acceptance["answer"] for m in messages)
         if not any(isinstance(m, ToolMessage) and m.name == "tavily_search" for m in messages):
             return AIMessage(content="", tool_calls=[
                 {"id": f"search-{topic}", "name": "tavily_search", "args": {"query": topic}}
             ])
+        if topic == "A" and (directory / "probe-A-question").exists():
+            rejection = next((m for m in messages if isinstance(m, ToolMessage)
+                              and m.tool_call_id == "unplanned-question-A"), None)
+            if rejection is None:
+                count("unplanned-question-A")
+                return AIMessage(content="", tool_calls=[{
+                    "id": "unplanned-question-A", "name": "request_user_input",
+                    "args": {"question": acceptance["question"]},
+                }])
+            assert rejection.status == "error"
+            count("rejected-question-A")
         return AIMessage(content="整理固定来源。")
     return original_research(messages)
 
@@ -235,7 +243,6 @@ if not getattr(fixture, "_atlas_submission_instrumented", False):
     fixture.scope.invoke_with_structured_output_fallback = structured
     fixture.supervisor.supervisor_model_with_tools = SimpleNamespace(ainvoke=plan)
     fixture.researcher.model_with_tools = SimpleNamespace(invoke=research)
-    fixture.researcher.model_with_task_tools = fixture.researcher.model_with_tools
     fixture.researcher.tools_by_name["tavily_search"].invoke = search
     fixture.researcher.compress_model = SimpleNamespace(invoke=compress)
     fixture.full.writer_model = SimpleNamespace(ainvoke=write)
@@ -248,6 +255,5 @@ if not getattr(fixture, "_atlas_submission_instrumented", False):
         from tests.atlas_configuration_fixture import install
 
         install(fixture, count, structured, plan, research, search, compress, write)
-        fixture.researcher.model_with_task_tools = fixture.researcher.model_with_tools
 agent = fixture.agent
 app = Starlette(routes=[*atlas_app.routes, Route("/atlas-fixture/identity", identity)])

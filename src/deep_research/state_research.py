@@ -37,10 +37,8 @@ class ResearcherState(TypedDict):
     raw_notes: Annotated[List[str], operator.add]
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
-    allow_task_clarification: bool
     planned_clarification_question: str
     clarification_question: str
-    continuation: dict
 
 class ResearcherOutputState(TypedDict):
     """
@@ -56,7 +54,6 @@ class ResearcherOutputState(TypedDict):
     source_evidence: list[SourceEvidence]
     research_errors: list[ResearchError]
     clarification_question: str
-    continuation: dict
 
 # ===== 结构化输出模式 (STRUCTURED OUTPUT SCHEMAS) =====
 
