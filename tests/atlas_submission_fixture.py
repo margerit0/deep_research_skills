@@ -167,7 +167,13 @@ def fixed_report(messages):
         for claim in claims:
             claim_text = claim["text"]
             if "用户补答" in claim_text:
-                support.append({"claim_id": claim["claim_id"], "evidence": [], "task_reply_ids": [1]})
+                first_review = directory / "mixed-review-sent"
+                mixed = (directory / "probe-mixed-review").exists() and not first_review.exists()
+                if mixed:
+                    first_review.touch()
+                    count("mixed-review")
+                support.append({"claim_id": claim["claim_id"], "evidence": [anchor_b] if mixed else [],
+                                "task_reply_ids": [1]})
             else:
                 anchor = anchor_a if "GIL" in claim_text else anchor_b
                 support.append({"claim_id": claim["claim_id"], "evidence": [anchor]})
@@ -175,7 +181,10 @@ def fixed_report(messages):
             "passed": True, "issues": [], "support": support,
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
         }))
-    if "<Retrieved source evidence>" not in prompt:
+    if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
+        assert "断言 3" in prompt
+        prompt = messages[-2].content
+    elif "<Retrieved source evidence>" not in prompt:
         count("condition-selection")
         return AIMessage(content=json.dumps({
             "prerequisites": [{"condition": claims_expected["condition"], "source": anchor_a}],

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from deep_research.model_transport import ainvoke_with_stream_retry, streaming_options
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
-from deep_research.research_requirements import report_requirements_context, approximate_report_length, report_length_guidance
+from deep_research.research_requirements import extract_urls, report_requirements_context, approximate_report_length, report_length_guidance
 from deep_research.source_evidence import writer_evidence_payload
 from deep_research.structured_output_fallback import build_json_fallback_prompt
 from deep_research.workflow_contract import message_text
@@ -362,9 +362,10 @@ async def review_report(model, state, report):
         )
     if task_replies:
         prompt += (
-            "\n对用户独有的断言，在 task_reply_ids 填写实际的 reply_id，不使用网页作为用户事实的证据；"
-            "纯用户断言的 evidence 填空数组。若同一个编号内包含两个类别，则两类证据都要填写。"
-            "公开断言仍须用网页 evidence 核实，不能将用户提出的待验证说法当作公开证据。"
+            "\n每项断言只能使用一种类型的依据。用户独有事实只填写对应的 task_reply_ids，"
+            "evidence 填空数组，正文该句也不加网页编号或链接。"
+            "公开事实只填写网页 evidence，不能用用户提出的待核实说法作为证据。"
+            "如果正文把用户独有事实和公开事实写在同一项断言中，应拒绝该稿并要求分开表述。"
             "逐条独立比对用户补答和原始要求，若用户事实未明确写出或公开核实漏掉补答指定的实质限定，必须拒绝。"
         )
     if public_grounded:
@@ -402,11 +403,27 @@ async def review_report(model, state, report):
         result["source_prerequisites_absent_reason"] = context.prerequisites_absent_reason
         result["review_model_reads"] = context.reads
     if grounded and decision.passed:
-        result["source_support"] = anchored_support(
+        support = anchored_support(
             decision, claims, evidence, raw, finish_reason, task_replies=task_replies,
         )
-        if public_grounded:
-            result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
+        mixed = [
+            str(item["claim_id"])
+            for item, claim in zip(support, claims)
+            if item.get("task_replies") and (
+                item["evidence"] or re.search(r"\[\d{1,3}\]", claim["text"]) or extract_urls(claim["text"])
+            )
+        ]
+        if mixed:
+            result["passed"] = False
+            result["issues"] = [
+                f"断言 {'、'.join(mixed)} 同时关联用户补答和网页。"
+                "用户独有事实须单独成句并注明来自用户补答，去掉该句的网页编号和链接；"
+                "公开事实另句引用网页。已分别写出的两类事实继续保留。"
+            ]
+        else:
+            result["source_support"] = support
+            if public_grounded:
+                result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
     body = re.split(r"\n#+\s*(?:来源|Sources|参考)", report)[0]
     count = len(re.findall(r"[\u4e00-\u9fff]", body))
     result["body_han_count"] = count

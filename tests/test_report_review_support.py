@@ -98,6 +98,29 @@ def test_review_tracks_user_reply_separately_from_web_evidence():
     assert "task_replies" not in public_support
 
 
+@pytest.mark.parametrize("private_claim,web_evidence", [
+    ("用户提供的内部版本是 CPython 3.14。", [passage()]),
+    ("用户提供的内部版本是 CPython 3.14。[1]", []),
+    ("用户提供的内部版本是 CPython 3.14[文档](https://example.com/v1)。", []),
+])
+def test_program_rejects_web_attribution_on_user_reply_claim(private_claim, web_evidence):
+    state = {**review_state(), "_report_task_replies": [
+        {"task_id": "task-b", "topic": "内部试点", "turn_id": "reply-b", "text": "试点采用 CPython 3.14。"}
+    ]}
+    result = run_review(state, private_claim + " 仅盐水中测得增益。[1]", {
+        "passed": True, "issues": [],
+        "condition_coverage": [{"condition_id": 1, "claim_ids": [2]}],
+        "support": [
+            {"claim_id": 1, "evidence": web_evidence, "task_reply_ids": [1]},
+            {"claim_id": 2, "evidence": [passage()]},
+        ],
+    })
+    assert result["passed"] is False
+    assert "断言 1" in result["issues"][0]
+    assert "source_support" not in result
+    assert result["review_model_reads"] == 2
+
+
 @pytest.mark.parametrize("reply_ids,error", [
     ([], "empty_claim_support"), ([2], "invalid_task_reply_reference"),
     ([1, 1], "invalid_task_reply_reference"),

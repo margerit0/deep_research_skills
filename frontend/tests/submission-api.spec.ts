@@ -211,6 +211,7 @@ async function fixture(
     completed,
     finish,
     probeAQuestion: () => writeFile(join(directory, 'probe-A-question'), '1'),
+    probeMixedReview: () => writeFile(join(directory, 'probe-mixed-review'), '1'),
     changeDefaults: () => writeFile(join(directory, 'configuration-revision'), 'v2'),
   }
 }
@@ -277,12 +278,13 @@ test('super agent: persist A while B is in flight and never replay either after 
   }
 })
 
-test('super agent: reject A’s unplanned question and resume only B after restart', async ({
+test('super agent: resume only B after restart and reject mixed report attribution', async ({
   page,
 }, info) => {
   const f = await fixture(page.request, info, false, false, true)
   try {
     await f.probeAQuestion()
+    await f.probeMixedReview()
     await page.goto('/')
     expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(
       f.id,
@@ -413,8 +415,14 @@ test('super agent: reject A’s unplanned question and resume only B after resta
     expect(state.research_status).toBe('succeeded')
     expect(state.notes).toHaveLength(2)
     expect(state.notes.filter((note: string) => note.includes('A 受控结论'))).toHaveLength(1)
-    expect(state.report_reviews).toHaveLength(1)
+    expect(state.report_reviews).toHaveLength(2)
     expect(state.report_reviews[0]).toMatchObject({
+      status: 'completed',
+      passed: false,
+      issues: [expect.stringContaining('断言 3')],
+    })
+    expect(state.report_reviews[0].source_support).toBeUndefined()
+    expect(state.report_reviews[1]).toMatchObject({
       status: 'completed',
       passed: true,
       source_support: [
@@ -449,8 +457,9 @@ test('super agent: reject A’s unplanned question and resume only B after resta
       clarify: 1,
       brief: 1,
       supervisor: 2,
-      writer: 1,
-      review: 1,
+      writer: 2,
+      review: 2,
+      'mixed-review': 1,
       'condition-selection': 1,
     })
     expect(await f.runs(live.threadId)).toHaveLength(2)
