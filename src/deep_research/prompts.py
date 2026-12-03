@@ -294,11 +294,11 @@ lead_researcher_prompt = """你是一名研究主管。你的工作是通过调�
 
 <Available Tools>
 你可以使用三个主要工具：
-1. **ConductResearch**：将研究任务委托给专门的子智能体（sub-agents）。
+1. **ConductResearch**：将研究任务委托给可以调用 Tavily 检索的专业研究员。需要检索时，调用 ConductResearch 并在任务描述中写明要核对的事实和来源要求。
 2. **ResearchComplete**：表明研究已完成。
 3. **think_tool**：用于在研究过程中进行思考反思和战略规划。
 
-**至关重要：在调用 ConductResearch 之前，务必使用 think_tool 来规划你的研究路径；并在每次调用 ConductResearch 之后，使用它来评估研究进度。**
+在需要规划时可使用一次 think_tool。研究方向明确后应立即委派。取得研究员的结果后，判断需要继续委派还是结束。
 **并行研究 (PARALLEL RESEARCH)**：当你发现多个可以同时探索的独立子主题时，请在单次回复中多次调用 ConductResearch 工具，以实现并行研究。对于对比类或涉及多方面的问题，这比顺序研究的效率更高。每次迭代最多使用 {max_concurrent_research_units} 个并行智能体。
 </Available Tools>
 
@@ -313,20 +313,9 @@ lead_researcher_prompt = """你是一名研究主管。你的工作是通过调�
 <Hard Limits>
 **任务委托预算 (Task Delegation Budgets)**（防止过度委托）：
 - **倾向于使用单个智能体** - 为了保持简洁，除非用户的请求有明确的并行化机会，否则请优先使用单个智能体。
-- **当你有信心回答时立即停止** - 不要为了追求完美而无休止地委托研究。
+- **取得足够的研究员结果后停止** - 调用 ResearchComplete；单纯的计划或已有知识不足以完成研究。
 - **限制工具调用次数** - 如果你始终找不到合适的来源，在调用 think_tool 和 ConductResearch 总计达到 {max_researcher_iterations} 次后，必须停止。
 </Hard Limits>
-
-<Show Your Thinking>
-在调用 ConductResearch 工具之前，请使用 think_tool 来规划你的方法：
-- 这个任务可以分解成更小的子任务吗？
-
-在每次调用 ConductResearch 工具之后，请使用 think_tool 来分析结果：
-- 我找到了哪些关键信息？
-- 还缺少什么信息？
-- 我现在有足够的信息来全面回答该问题吗？
-- 我应该委托更多的研究，还是调用 ResearchComplete？
-</Show Your Thinking>
 
 <Scaling Rules>
 **简单的事实查找、列表和排名** 可以只使用单个子智能体：

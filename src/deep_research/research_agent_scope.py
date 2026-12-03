@@ -7,6 +7,7 @@ from typing import cast
 from typing_extensions import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, get_buffer_string
+from langgraph.config import get_config
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
@@ -45,13 +46,24 @@ def clarify_with_user(
     state: AgentState,
 ) -> Command[Literal["write_research_brief", "__end__"]]:
     """询问模型是否需要用户提供更多澄清信息。"""
+    prompt = clarify_with_user_instructions.format(
+        messages=get_buffer_string(messages=_get_message_history(state)),
+        date=get_today_str(),
+    )
+    try:
+        managed_tasks = get_config().get("metadata", {}).get("atlas_submission_version") == 1
+    except RuntimeError:
+        managed_tasks = False
+    if managed_tasks:
+        prompt += (
+            "\n工作台支持任务级澄清。如果用户已经说明独立任务及交付范围，并把缺失信息安排给某个任务之后再询问，"
+            "该信息不妨碍启动整项研究。此时 need_clarification=false，由对应 Worker 提问；可立即执行的任务应先启动。"
+            "只有缺失信息会阻止开始整项研究时，才在此处提出全局澄清。"
+        )
     response = invoke_with_structured_output_fallback(
         selected_model("SCOPING", model),
         ClarifyWithUser,
-        clarify_with_user_instructions.format(
-            messages=get_buffer_string(messages=_get_message_history(state)),
-            date=get_today_str(),
-        ),
+        prompt,
     )
 
     if response.need_clarification:

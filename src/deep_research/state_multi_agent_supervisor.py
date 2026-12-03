@@ -12,7 +12,7 @@ from typing_extensions import Annotated, TypedDict, Sequence
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import tool
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from deep_research.workflow_contract import ResearchError, ResearchSource
 from deep_research.research_requirements import ResearchConstraints
 from deep_research.source_evidence import SourceEvidence
@@ -42,12 +42,31 @@ class SupervisorState(TypedDict):
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
 
-@tool
-class ConductResearch(BaseModel):
-    """用于将研究任务委派给专业子智能体的工具。"""
+MAX_CONCURRENT_RESEARCHERS = 3
+
+
+class ResearchDelegation(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+
     research_topic: str = Field(
-        description="The topic to research. Should be a single topic, and should be described in high detail (at least a paragraph).",
+        min_length=1, description="Describe one independent research topic and its evidence requirements.",
     )
+    clarification_question: str | None = Field(
+        default=None, min_length=1, max_length=2000,
+        description="Only when this task cannot begin without information only the user knows, "
+                    "give the question the assigned worker must ask before searching.",
+    )
+
+
+class InitialResearchPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    delegations: list[ResearchDelegation] = Field(min_length=1, max_length=MAX_CONCURRENT_RESEARCHERS)
+
+
+@tool
+class ConductResearch(ResearchDelegation):
+    """委派一个独立任务。研究员可以调用 Tavily 检索或单独等待用户补答。"""
+
 
 @tool
 class ResearchComplete(BaseModel):

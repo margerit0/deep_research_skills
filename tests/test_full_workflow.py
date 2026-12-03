@@ -6,7 +6,7 @@ import json
 import os
 import threading
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
@@ -225,6 +225,94 @@ def test_failed_research_never_calls_writer(harness, failure):
     assert result["research_errors"]
     assert "PRIVATE PROVIDER PAYLOAD" not in json.dumps(result["research_errors"])
     h.writer.assert_not_awaited()
+
+
+@pytest.mark.parametrize("native_result", ["valid", "text", "mixed_stop", "empty_topic", "invalid_json"])
+def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
+    harness, tmp_path, monkeypatch, native_result
+):
+    from deep_research.research_agent_skills import prepare_requirements
+    from deep_research.research_tasks import ResearchTasks, read_tasks
+    from deep_research.structured_output_fallback import StructuredOutputStreamError
+    from deep_research.submission_journal import SubmissionJournal
+
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    record = journal.reserve(
+        "thread", "turn", {"research_id": "study", "text": "A 和 B", "expected_turn_id": None}
+    )
+    state = {
+        "research_brief": "并行分派 A 和 B。A 可直接取证，B 需要用户提供版本。",
+        "supervisor_messages": [HumanMessage(content="A 和 B", id="brief")],
+    }
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: ResearchTasks(journal, "thread", record, state))
+    completion = AIMessage(content="", tool_calls=[
+        {"id": "early-stop", "name": "ResearchComplete", "args": {}}
+    ])
+    question = "内部试点采用哪个版本？"
+    plan = [{"research_topic": "A"}, {"research_topic": "B", "clarification_question": question}]
+    calls = [{"id": f"worker-{args['research_topic']}", "name": "ConductResearch", "args": args}
+             for args in plan]
+    invalid_calls = [{"id": "empty", "name": "ConductResearch", "args": {"research_topic": " "}}]
+    native_calls = {"valid": calls, "text": [], "mixed_stop": [*calls, *completion.tool_calls],
+                    "empty_topic": invalid_calls, "invalid_json": []}
+    harness.planner.side_effect = [AIMessage(content="已分派", tool_calls=native_calls[native_result]), completion]
+
+    def json_plan(model, schema, prompt, *, strategy):
+        assert strategy == "json_object"
+        assert state["research_brief"] in prompt
+        if native_result == "invalid_json":
+            raise StructuredOutputStreamError("schema_validation", finish_reason="stop", done=True)
+        return schema.model_validate({"delegations": plan})
+
+    fallback = Mock(side_effect=json_plan)
+    monkeypatch.setattr(supervisor, "invoke_with_structured_output_fallback", fallback)
+
+    async def worker_result(worker_state):
+        assert {task["topic"] for task in read_tasks(journal, "thread", "study")} == {"A", "B"}
+        if worker_state.get("planned_clarification_question"):
+            result = prepare_requirements(worker_state)
+            assert result.goto == "__end__"
+            return result.update
+        return {"compressed_research": f"{worker_state['research_topic']} 的有效结论 [1]", "sources": [SOURCE]}
+
+    harness.researcher.side_effect = worker_result
+    result = invoke(supervisor.supervisor_agent.ainvoke(state))
+    assert harness.planner.await_count == 1
+    assert fallback.call_count == (native_result != "valid")
+
+    tasks = read_tasks(journal, "thread", "study")
+    if native_result != "invalid_json":
+        assert result["supervisor_status"] == "awaiting_input"
+        assert [(task["topic"], task["status"]) for task in tasks] == [
+            ("A", "completed"), ("B", "awaiting_input")
+        ]
+        assert tasks[1]["question"] == question
+    else:
+        assert result["supervisor_status"] == "failed"
+        assert [error["code"] for error in result["research_errors"]] == ["supervisor_no_delegation"]
+        assert result["notes"] == []
+        assert tasks == []
+    assert harness.researcher.await_count == (0 if native_result == "invalid_json" else 2)
+
+    replay = invoke(supervisor.supervisor_agent.ainvoke(state))
+    assert replay["supervisor_status"] == result["supervisor_status"]
+    assert read_tasks(journal, "thread", "study") == tasks
+    assert harness.planner.await_count == 1
+    assert fallback.call_count == (native_result != "valid")
+    assert harness.researcher.await_count == (0 if native_result == "invalid_json" else 2)
+    if native_result != "invalid_json":
+        record = journal.reserve("thread", "answer", {
+            "research_id": "study", "text": "3.14", "task_id": tasks[1]["id"], "expected_turn_id": "turn",
+        })
+        ResearchTasks(journal, "thread", record, state).accept_answer()
+        resumed = invoke(supervisor.supervisor_agent.ainvoke(state))
+        assert resumed["supervisor_status"] == "completed"
+        assert harness.researcher.await_count == 3
+        worker_state = harness.researcher.await_args.args[0]
+        assert worker_state["research_topic"] == "B"
+        assert [m.content for m in worker_state["researcher_messages"]] == ["B", question, "3.14"]
+        assert "planned_clarification_question" not in worker_state
+        assert fallback.call_count == (native_result != "valid")
 
 
 @pytest.mark.parametrize("summary_interrupted", [False, True])

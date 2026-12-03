@@ -12,10 +12,12 @@
 
 import asyncio
 import logging
+from uuid import uuid4
 
 from typing_extensions import Literal
 
 from langchain_core.messages import (
+    AIMessage,
     HumanMessage,
     BaseMessage,
     SystemMessage,
@@ -25,6 +27,7 @@ from langchain_core.messages import (
 from langchain_core.messages import messages_from_dict
 from langgraph.graph import StateGraph, START, END
 from langgraph.types import Command
+from pydantic import ValidationError
 
 from deep_research.model_config import get_chat_model
 from deep_research.model_transport import ainvoke_with_stream_retry
@@ -36,9 +39,14 @@ from deep_research.research_events import emit_research_event, researcher_task
 from deep_research.research_tasks import current_tasks
 from deep_research.research_agent_skills import researcher_agent_skills as researcher_agent
 from deep_research.state_multi_agent_supervisor import (
+    MAX_CONCURRENT_RESEARCHERS,
     SupervisorState,
     ConductResearch,
+    InitialResearchPlan,
     ResearchComplete
+)
+from deep_research.structured_output_fallback import (
+    StructuredOutputStreamError, invoke_with_structured_output_fallback,
 )
 from deep_research.utils import get_today_str, think_tool
 from deep_research.workflow_contract import is_research_note, merge_sources, message_text, research_error, log_node_failure
@@ -62,7 +70,7 @@ def get_notes_from_tool_calls(messages: list[BaseMessage]) -> list[str]:
     return [
         message_text(m.content)
         for m in filter_messages(messages, include_types="tool")
-        if m.name == "ConductResearch" and is_research_note(m.content)
+        if m.name == "ConductResearch" and m.status != "error" and is_research_note(m.content)
     ]
 
 
@@ -91,7 +99,44 @@ max_researcher_iterations = 6 # think_tool 与 ConductResearch 的调用次数�
 
 # 监督者可同时启动的研究智能体的最大并发数量
 # 该值会传入 lead_researcher_prompt，用于限制并行研究任务的数量
-max_concurrent_researchers = 3
+INITIAL_DELEGATION_FAILED = "atlas_initial_delegation_failed"
+
+
+def validated_first_delegations(response):
+    calls = response.tool_calls
+    ids = {call.get("id") for call in calls}
+    if (response.invalid_tool_calls or len(ids) != len(calls) or not all(ids)
+            or any(call["name"] != "ConductResearch" for call in calls)):
+        return None
+    try:
+        return InitialResearchPlan.model_validate({"delegations": [call["args"] for call in calls]})
+    except ValidationError:
+        return None
+
+
+async def initial_delegation_fallback(state):
+    model = selected_model("SUPERVISOR", supervisor_model)
+    prompt = (
+        "为已明确范围的研究提交实际执行计划。每个独立范围对应一个 delegations 条目。"
+        "可直接查证的任务立即派发。只有确实缺少用户独有信息的任务才填写 clarification_question，"
+        "由该任务的研究员先提问再检索，其他任务照常开始。"
+        "为每项写明要核实的事实、检索要求和限定来源。不要回答研究问题，不要声称已经执行。"
+        + requirements_context(state)
+    )
+    try:
+        plan = await asyncio.to_thread(
+            invoke_with_structured_output_fallback, model, InitialResearchPlan, prompt, strategy="json_object",
+        )
+    except StructuredOutputStreamError as exc:
+        if exc.diagnostics["reason"] != "schema_validation":
+            raise
+        log_node_failure(logger, "initial_delegation", exc)
+        return AIMessage(content="", name=INITIAL_DELEGATION_FAILED)
+    return AIMessage(content="", response_metadata={"delegation_plan": "json_object"}, tool_calls=[
+        {"name": "ConductResearch", "id": f"call_{uuid4().hex}",
+         "args": delegation.model_dump(exclude_none=True)}
+        for delegation in plan.delegations
+    ])
 
 # ===== 监督者节点 (SUPERVISOR NODES) =====
 
@@ -114,20 +159,39 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
     # 准备包含当前日期与约束条件的系统消息
     system_message = lead_researcher_prompt.format(
         date=get_today_str(), 
-        max_concurrent_research_units=max_concurrent_researchers,
+        max_concurrent_research_units=MAX_CONCURRENT_RESEARCHERS,
         max_researcher_iterations=max_researcher_iterations
     )
+    tasks = current_tasks()
+    iteration = state.get("research_iterations", 0) + 1
+    if tasks is not None:
+        system_message += (
+            "\n本次研究启用任务级澄清。请用 ConductResearch 委派所有独立范围。"
+            "当某个范围缺少用户独有的信息时，在该委派的 clarification_question 填写待确认的问题，"
+            "让接到任务的研究员使用 request_user_input 并等待回答，之后再做该任务的检索。"
+            "能立即取证的其他范围可与它在同一轮并行委派。"
+        )
+        if iteration == 1:
+            system_message += "首轮只返回 ConductResearch 工具调用，所有可独立执行的范围在这一轮一并委派。"
     messages = [SystemMessage(content=system_message)] + supervisor_messages
     messages[0].content += requirements_context(state)
 
     # 对下一步研究行动做出决策
-    tasks = current_tasks()
-    iteration = state.get("research_iterations", 0) + 1
     response = tasks.decision(iteration) if tasks else None
     if response is None:
         try:
             selected = selected_model("SUPERVISOR", supervisor_model_with_tools, tools=supervisor_tool_definitions)
             response = await ainvoke_with_stream_retry(selected, messages)
+            if tasks and iteration == 1:
+                plan = validated_first_delegations(response)
+                if plan is None:
+                    logger.info("Supervisor first decision needs a validated JSON delegation plan")
+                    response = await initial_delegation_fallback(state)
+                else:
+                    response = response.model_copy(update={"tool_calls": [
+                        {**call, "args": delegation.model_dump(exclude_none=True)}
+                        for call, delegation in zip(response.tool_calls, plan.delegations)
+                    ]})
         except Exception as exc:
             log_node_failure(logger, "supervisor", exc)
             errors = [*state.get("research_errors", []), research_error(
@@ -157,8 +221,13 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
     most_recent_message = supervisor_messages[-1]
     calls = most_recent_message.tool_calls
     errors = list(state.get("research_errors", []))
+    if most_recent_message.name == INITIAL_DELEGATION_FAILED:
+        errors.append(research_error(
+            "supervisor_no_delegation", "研究协调器未返回可执行的委派计划。", "supervisor_subgraph"
+        ))
     completed = any(call["name"] == "ResearchComplete" for call in calls)
-    exceeded = state.get("research_iterations", 0) >= max_researcher_iterations
+    iteration = state.get("research_iterations", 0)
+    exceeded = iteration >= max_researcher_iterations
     if completed or not calls or exceeded:
         if exceeded and not completed:
             errors.append(research_error(
@@ -207,7 +276,8 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         all_raw_notes.extend(result.get("raw_notes", []))
         errors.extend(result.get("research_errors", []))
         content = result.get("compressed_research") if status == "completed" else None
-        if not content:
+        valid = bool(content)
+        if not valid:
             missing = status == "receipt_unknown"
             unknown_receipt |= missing
             reason = "任务回执未知，已保留其他研究结果。" if missing else "一个研究任务未获得有效结果，研究覆盖可能不完整。"
@@ -216,7 +286,10 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
                 reason, "supervisor_subgraph"
             ))
             content = f"## 研究未完成\n{reason}"
-        tool_messages.append(ToolMessage(content=content, name="ConductResearch", tool_call_id=call["id"]))
+        tool_messages.append(ToolMessage(
+            content=content, name="ConductResearch", tool_call_id=call["id"],
+            status="success" if valid else "error",
+        ))
 
     update = {
         "supervisor_messages": tool_messages,
@@ -244,6 +317,7 @@ async def investigate(state, call, tasks):
         return status, saved
 
     messages = [HumanMessage(content=topic)]
+    planned_question = call["args"].get("clarification_question")
     continuation = saved.get("continuation", {})
     if answer and continuation:
         messages = messages_from_dict(continuation["messages"])
@@ -255,6 +329,8 @@ async def investigate(state, call, tasks):
                 content=answer if requested["id"] == question_call["id"] else "此次调用在澄清前暂停，按需重新调用。",
             ))
     elif answer:
+        if planned_question:
+            messages.append(AIMessage(content=planned_question))
         messages.append(HumanMessage(content=answer))
     with researcher_task(call["id"], topic, iteration, task_id=task_id):
         try:
@@ -264,6 +340,8 @@ async def investigate(state, call, tasks):
                 "user_requirements": state.get("user_requirements", ""),
                 "research_constraints": constraints_for(state),
                 "allow_task_clarification": tasks is not None,
+                **({"planned_clarification_question": planned_question}
+                   if tasks and not answer and planned_question else {}),
                 **({
                     "loaded_required_skills": continuation["loaded_required_skills"],
                     "source_evidence": saved.get("source_evidence", []),

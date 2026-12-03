@@ -145,6 +145,11 @@ def prepare_requirements(state: ResearcherState) -> Command:
     These are runtime tool invocations, not invented LLM tool-call messages.
     Auto-selected optional Skills continue to use the ordinary model loop.
     """
+    if state.get("allow_task_clarification") and (question := state.get("planned_clarification_question")):
+        emit_research_event("tool_started", tool=request_user_input.name)
+        question = request_user_input.invoke({"question": question})
+        emit_research_event("tool_finished", tool=request_user_input.name)
+        return Command(goto=END, update={"clarification_question": question})
     constraints = constraints_for(state)
     loaded, bodies = list(state.get("loaded_required_skills", [])), []
     for name in constraints["required_skills"]:

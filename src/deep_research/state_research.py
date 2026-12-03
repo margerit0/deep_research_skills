@@ -38,6 +38,7 @@ class ResearcherState(TypedDict):
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
     allow_task_clarification: bool
+    planned_clarification_question: str
     clarification_question: str
     continuation: dict
 
