@@ -31,3 +31,30 @@ uv run --locked --extra dev pytest tests/test_full_workflow.py tests/test_submis
 ```
 
 交付时附上实际测试命令与结果、A 和 B 的调用记录、重启后读回的任务状态、最终报告的来源对应关系。注明哪些结果来自固定替身，哪些经过真实网关验证，以及仍未验证的边界。
+
+### 固定 A/B 样本
+
+[验收样本](../tests/fixtures/super-agent-acceptance.json) 固定初始问题、B 的唯一补答和两份公开来源。受控工作台测试把摘录作为搜索替身的响应，验证 A 先交付、B 先问后搜、重启不重跑 A、用户补答和网页出处分别归因。源文摘录的偏移以测试替身存储的文本为准。
+
+从 `frontend` 运行以下三项。输出包括实际 Worker 和搜索计数、重启前后回执、报告和审核：
+
+```powershell
+$env:ATLAS_SUBMISSION_API = '1'
+$env:ATLAS_SUBMISSION_PORT = '2078'
+$env:ATLAS_BACKEND_URL = 'http://127.0.0.1:2078'
+$env:ATLAS_TEST_PORT = '5278'
+node ./node_modules/@playwright/test/cli.js test tests/submission-api.spec.ts --grep 'super agent:' --workers=1
+```
+
+旧版对照使用 `git archive` 把 `3f9ac1d` 的 `src` 提取到单独目录，将 `ATLAS_SUBMISSION_BACKEND_ROOT` 设为该目录的绝对路径，用相同命令把筛选条件缩小为 `--grep 'super agent: persist A'`。测试预期失败，仍会重启并保存两次读回的回执。跑完用 `Remove-Item Env:ATLAS_SUBMISSION_BACKEND_ROOT` 恢复默认后端。
+
+### 真实运行评分
+
+在新的运行目录中启动工作台、设置调用上限，并保留现有真实运行器的阶段快照、`plan.json`、`attempt.json` 和 `calls.jsonl`。本次本地运行器和首次失败保存在 `.local/super-agent-p0-acceptance-20261203`。在同一台机器复跑时，将该目录的 `run.mjs`、`server.py`、`grok_retry.py` 和 `plan.json` 复制到新的同级目录，更新计划中的提交，沿用本地后端配置并通过进程环境传入 `ATLAS_ACCEPTANCE_GROK_KEY`，再运行新目录中的 `node run.mjs`。历史快照和调用账本继续保留在原目录。
+
+```powershell
+$runDir = '.local/super-agent-p0-acceptance-20261203'
+uv run --locked python scripts/score_super_agent_acceptance.py $runDir --output "$runDir/score-recheck.json"
+```
+
+评分分别输出交付检查和内容检查，非零退出保留结果。内容评分校验报告与断言摘要、公开来源的原文范围、B 的受理补答，再检查这道题要求的触发条件和限定。缺少报告或有效审核时记录缺失反馈。调用账本单列首次网关异常、各步骤模型请求和按子任务归属的 Worker 与搜索次数。

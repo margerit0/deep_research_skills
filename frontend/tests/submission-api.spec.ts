@@ -5,6 +5,7 @@ import type { ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
+import sample from '../../tests/fixtures/super-agent-acceptance.json' with { type: 'json' }
 import type {
   BackendConfig,
   LiveThread,
@@ -136,14 +137,14 @@ async function fixture(
     request.post(`${base}${path}`, { data, timeout: 25000, maxRetries: 0 })
   const get = (path: string) => request.get(`${base}${path}`)
   const counts = async (): Promise<Record<string, number>> => (await identity()).calls
-  const newSubmission = async () => {
+  const newSubmission = async (text = '比较 Python 3.13 free-threaded 与默认构建。') => {
     const thread = crypto.randomUUID(),
       turn = crypto.randomUUID()
     expect((await post('/threads', { thread_id: thread, if_exists: 'do_nothing' })).ok()).toBe(true)
     const path = `/atlas/threads/${thread}/submissions/${turn}`
     const body = {
       research_id: crypto.randomUUID(),
-      text: '比较 Python 3.13 free-threaded 与默认构建。',
+      text,
       expected_turn_id: null,
     }
     return { thread, turn, path, body }
@@ -224,29 +225,30 @@ test('super agent: persist A while B is in flight and never replay either after 
   request,
 }, info) => {
   const f = await fixture(request, info, false, false, true)
+  const observations: Record<string, unknown> = {}
   try {
-    const { path, body, thread } = await f.newSubmission()
+    const { path, body, thread } = await f.newSubmission(sample.prompt)
     expect((await f.post(path, body)).ok()).toBe(true)
     await f.entered('worker-B')
     await expect.poll(async () => (await f.counts())['worker-A']).toBe(1)
     const read = async () => await (await f.get(path)).json()
-    await expect
+    await expect.soft
       .poll(async () => (await read()).tasks?.map((t: { status: string }) => t.status), {
         timeout: 5000,
       })
       .toEqual(['completed', 'running'])
     const before = await read()
+    observations.before = { receipt: before, calls: await f.counts() }
     await f.stop()
     await f.start()
     const after = await read()
-    expect(after.tasks.map((t: { status: string }) => t.status)).toEqual([
+    observations.afterRestart = { receipt: after, calls: await f.counts() }
+    expect(after.tasks?.map((t: { status: string }) => t.status)).toEqual([
       'completed',
       'receipt_unknown',
     ])
     expect(after.tasks[0]).toEqual(before.tasks[0])
-    expect(after.tasks[0].source_evidence).toMatchObject([
-      { url: 'https://example.test/a', text: expect.stringContaining('仅适用于室温 20°C') },
-    ])
+    expect(after.tasks[0].source_evidence).toMatchObject([sample.sources.A])
     expect(after.recovery).toMatchObject({
       allowed: true,
       reason: 'continue_without_unknown_tasks',
@@ -263,26 +265,13 @@ test('super agent: persist A while B is in flight and never replay either after 
     const state = (await (await f.get(`/threads/${thread}/state`)).json()).values
     expect(state.research_status).toBe('partial')
     expect(state.notes).toHaveLength(1)
-    expect(state.final_report).toContain('仅适用于室温 20°C')
+    expect(state.final_report).toContain(sample.claims.condition)
     expect(await f.counts()).toMatchObject({ 'worker-A': 1, 'worker-B': 1, writer: 1 })
-    const evidence = info.outputPath('super-agent-crash.json')
-    await writeFile(
-      evidence,
-      JSON.stringify(
-        {
-          before: before.tasks,
-          after: after.tasks,
-          final: state.research_status,
-          notes: state.notes,
-          report: state.final_report,
-          calls: await f.counts(),
-        },
-        null,
-        2,
-      ),
-    )
-    await info.attach('super-agent-crash', { contentType: 'application/json', path: evidence })
+    observations.final = { state, calls: await f.counts() }
   } finally {
+    const evidence = info.outputPath('super-agent-crash.json')
+    await writeFile(evidence, JSON.stringify(observations, null, 2))
+    await info.attach('super-agent-crash', { contentType: 'application/json', path: evidence })
     await f.finish()
   }
 })
@@ -299,8 +288,8 @@ test('super agent: refresh and restart preserve B question, then only B receives
     const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
     const send = page.getByRole('button', { name: '发送消息' })
     const tasks = page.getByTestId('research-task')
-    const question = 'B 需要确认样品的颜色是什么？'
-    await input.fill('比较 Python 3.13 free-threaded 与默认构建。')
+    const question = sample.question
+    await input.fill(sample.prompt)
     await expect(send).toBeEnabled({ timeout: 15000 })
     await send.click()
     await f.entered('worker-B')
@@ -316,6 +305,7 @@ test('super agent: refresh and restart preserve B question, then only B receives
     const original = `${submission}/${research.turns.at(-1)!.id}`
     const before = await f.completed(original)
     expect(before.tasks?.map((t) => t.status)).toEqual(['completed', 'awaiting_input'])
+    const beforeCalls = await f.counts()
 
     await page.reload()
     await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(question)
@@ -323,12 +313,14 @@ test('super agent: refresh and restart preserve B question, then only B receives
     await f.start()
     const after = await f.completed(original)
     expect(after.tasks).toEqual(before.tasks)
-    expect(await f.counts()).toMatchObject({
+    const restartCalls = await f.counts()
+    expect(restartCalls).toEqual(beforeCalls)
+    expect(restartCalls).toMatchObject({
       'worker-A': 1,
       'worker-B': 1,
       'search-A': 1,
-      'search-B': 1,
     })
+    expect(restartCalls['search-B'] ?? 0).toBe(0)
     // Drop cached receipts to ensure the restarted workbench reads both tasks
     // from the backend, while keeping only the local conversation identity.
     await page.evaluate(() => {
@@ -345,7 +337,7 @@ test('super agent: refresh and restart preserve B question, then only B receives
     await done.getByText('查看研究结论').click()
     await expect(done.getByText(/A 受控结论/)).toBeVisible()
     await done.getByText('查看来源原文').click()
-    await expect(done.getByText('仅适用于室温 20°C，测量值为 42。', { exact: true })).toBeVisible()
+    await expect(done.getByText(sample.sources.A.text, { exact: true })).toBeVisible()
     await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(question)
     const target = before.tasks![1].id
     await expect(page.locator('[data-flow-node="clarify"]')).toHaveAttribute(
@@ -356,14 +348,14 @@ test('super agent: refresh and restart preserve B question, then only B receives
       'data-status',
       'waiting',
     )
-    const body = { research_id: research.id, text: '蓝色', expected_turn_id: before.turn_id }
+    const body = { research_id: research.id, text: sample.answer, expected_turn_id: before.turn_id }
     const invalid = `${submission}/${crypto.randomUUID()}`
     expect((await f.post(invalid, body)).status()).toBe(409)
     expect((await f.post(invalid, { ...body, task_id: before.tasks![0].id })).status()).toBe(409)
     const answer = page.waitForRequest(
       (req) => req.method() === 'POST' && req.url().includes('/submissions/'),
     )
-    await input.fill('蓝色')
+    await input.fill(sample.answer)
     await expect(send).toBeEnabled()
     await send.click()
     const sent = await answer
@@ -376,37 +368,39 @@ test('super agent: refresh and restart preserve B question, then only B receives
       receipt.checkpoint_id,
     )
     expect(
-      (await (await f.post(answerPath, { ...sent.postDataJSON(), text: '红色' })).json()).reason,
+      (await (await f.post(answerPath, { ...sent.postDataJSON(), text: 'CPython 3.15' })).json())
+        .reason,
     ).toBe('submission_payload_conflict')
     expect((await f.completed(original)).tasks).toEqual(before.tasks)
     const report = page.getByTestId('live-report')
-    await expect(report).toContainText('仅适用于室温 20°C', { timeout: 15000 })
-    await expect(report).toContainText('样品蓝色')
+    await expect(report).toContainText(sample.claims.condition, { timeout: 15000 })
+    await expect(report).toContainText(sample.claims.publicB)
+    await expect(report).toContainText(sample.claims.userB)
     await expect(report.getByRole('link', { name: '来源 1', exact: true })).toBeVisible()
     await expect(report.getByRole('link', { name: '来源 2', exact: true })).toBeVisible()
     await expect(report.locator('[data-source-index="1"] a')).toHaveAttribute(
       'href',
-      'https://example.test/a',
+      sample.sources.A.url,
     )
     await expect(report.locator('[data-source-index="2"] a')).toHaveAttribute(
       'href',
-      'https://example.test/b',
+      sample.sources.B.url,
     )
     const verifiedA = report.getByRole('link', { name: '核对来源 · A', exact: true })
     const verifiedB = report.getByRole('link', { name: '核对来源 · B', exact: true })
-    await expect(verifiedA).toHaveAttribute('href', 'https://example.test/a')
-    await expect(verifiedB).toHaveAttribute('href', 'https://example.test/b')
+    await expect(verifiedA).toHaveAttribute('href', sample.sources.A.url)
+    await expect(verifiedB).toHaveAttribute('href', sample.sources.B.url)
     await expect(report.locator('[data-reviewed="user"]')).toHaveText('来自用户补答')
     await expect(report.locator('[data-reviewed="user"]')).not.toHaveAttribute('href')
     await page
       .context()
-      .route('https://example.test/a', (route) =>
+      .route(sample.sources.A.url, (route) =>
         route.fulfill({ contentType: 'text/plain; charset=utf-8', body: '已打开 A 的出处' }),
       )
     const openedSource = page.waitForEvent('popup')
     await verifiedA.click()
     const sourceTab = await openedSource
-    await expect(sourceTab).toHaveURL('https://example.test/a')
+    await expect(sourceTab).toHaveURL(sample.sources.A.url)
     await expect(sourceTab.locator('body')).toContainText('已打开 A 的出处')
     await sourceTab.close()
     await page.reload()
@@ -425,15 +419,15 @@ test('super agent: refresh and restart preserve B question, then only B receives
           claim_id: 1,
           evidence: [
             {
-              url: 'https://example.test/a',
+              url: sample.sources.A.url,
               start: 0,
-              end: '仅适用于室温 20°C，测量值为 42。'.length,
+              end: sample.sources.A.text.length,
             },
           ],
         },
         {
           claim_id: 2,
-          evidence: [{ url: 'https://example.test/b', start: 0, end: '样品蓝色。'.length }],
+          evidence: [{ url: sample.sources.B.url, start: 0, end: sample.sources.B.text.length }],
         },
         {
           claim_id: 3,
@@ -443,7 +437,8 @@ test('super agent: refresh and restart preserve B question, then only B receives
       ],
       condition_coverage: [{ condition_id: 1, claim_ids: [1] }],
     })
-    expect(await f.counts()).toMatchObject({
+    const finalCalls = await f.counts()
+    expect(finalCalls).toMatchObject({
       'worker-A': 1,
       'worker-B': 2,
       'search-A': 1,
@@ -469,7 +464,7 @@ test('super agent: refresh and restart preserve B question, then only B receives
           final: receipt.tasks,
           report: state.final_report,
           reviews: state.report_reviews,
-          calls: await f.counts(),
+          calls: { beforeRestart: beforeCalls, afterRestart: restartCalls, final: finalCalls },
         },
         null,
         2,
@@ -501,7 +496,7 @@ test('super agent: task answer resumes a pinned published workflow', async ({ re
     expect(published.ok()).toBe(true)
     const revision = await published.json()
     const workflow_ref = { workflow_id: revision.workflow_id, revision_id: revision.revision_id }
-    const s = await f.newSubmission()
+    const s = await f.newSubmission(sample.prompt)
     const submit = await f.post(s.path, { ...s.body, workflow_ref })
     expect(submit.ok()).toBe(true)
     await f.entered('worker-B')
@@ -515,7 +510,7 @@ test('super agent: task answer resumes a pinned published workflow', async ({ re
     const path = `/atlas/threads/${s.thread}/submissions/${crypto.randomUUID()}`
     const answer = {
       ...s.body,
-      text: '蓝色',
+      text: sample.answer,
       task_id: initial.tasks![1].id,
       expected_turn_id: s.turn,
     }

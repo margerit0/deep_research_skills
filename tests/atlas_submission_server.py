@@ -18,6 +18,9 @@ def main():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", args.port))
     root = Path(__file__).resolve().parents[1]
+    source = Path(os.environ.get("ATLAS_SUBMISSION_BACKEND_ROOT", root)).resolve()
+    if not (source / "src/deep_research/submission_api.py").is_file():
+        parser.error("ATLAS_SUBMISSION_BACKEND_ROOT must contain the backend source")
     parent = root / ".local" / "atlas-submission-api"
     parent.mkdir(parents=True, exist_ok=True)
     directory = (
@@ -47,7 +50,7 @@ def main():
         "ATLAS_SUBMISSION_FIXTURE_ID": args.fixture_id,
     }
     os.environ.update(environment)
-    sys.path[:0] = [str(root), str(root / "src")]
+    sys.path[:0] = [str(root), str(source / "src")]
     os.chdir(directory)
     from langgraph_api.cli import run_server
 

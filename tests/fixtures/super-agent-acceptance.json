@@ -1,0 +1,20 @@
+{
+  "prompt": "这是工作台验收任务。整体范围已经确认，请立即并行分派 A 和 B。A 不依赖我提供任何信息。A 只用 Tavily 查一次 site:docs.python.org/3.13/howto/free-threading-python.html extension GIL，阅读 https://docs.python.org/3.13/howto/free-threading-python.html ，核实 CPython 3.13 自由线程构建导入未明确声明支持的 C-API 扩展时，GIL 是否可能自动恢复。B 启动后必须先由自己的 Worker 通过 request_user_input 询问团队内部试点选用的准确 CPython 版本。这是 B 的专属补答，B 收到答复后只用 Tavily 查一次该版本的官方自由线程发布定位。请立即启动 A，入口无需补充信息。两项都完成之后写 A、B 两段中文报告。只回答 A 的触发条件、B 的内部版本和该版本的官方定位。明确写内部版本是用户提供，公开技术断言另起一句引用官方来源。无需性能数字、构建步骤、运行开关或试用建议。",
+  "question": "团队内部试点选用的准确 CPython 版本是什么？",
+  "answer": "我们内部试点选用 CPython 3.14，试点实际选择来自我的说明。请只由 B 用 Tavily 查询 site:peps.python.org/pep-0779 free-threaded supported optional，目标官方页 https://peps.python.org/pep-0779/，确认 free-threading 属于正式支持阶段，仍是可选构建。",
+  "claims": {
+    "condition": "导入未明确标记为支持自由线程的 C-API 扩展时，GIL 可能自动启用",
+    "publicB": "CPython 3.14 的自由线程构建正式受支持，仍为可选",
+    "userB": "用户补答说明内部试点选用 CPython 3.14"
+  },
+  "sources": {
+    "A": {
+      "url": "https://docs.python.org/3.13/howto/free-threading-python.html",
+      "text": "The GIL may also automatically be enabled when importing a C-API extension module that is not explicitly marked as supporting free threading."
+    },
+    "B": {
+      "url": "https://peps.python.org/pep-0779",
+      "text": "Status:\n:   Final\n\nPython-Version:\n:   3.14\n\nPhase II would make the free-threaded build officially supported but still optional, and phase III would make the free-threaded build the default."
+    }
+  }
+}

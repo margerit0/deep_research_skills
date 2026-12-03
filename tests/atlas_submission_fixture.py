@@ -69,7 +69,12 @@ original_compress = fixture.researcher.compress_model.invoke
 original_write = fixture.full.writer_model.ainvoke
 original_create = submission_api.create_native
 original_worker = fixture.supervisor.researcher_agent
-facts = {"A": "仅适用于室温 20°C，测量值为 42。", "B": "样品蓝色。"}
+acceptance = json.loads(
+    (Path(__file__).parent / "fixtures" / "super-agent-acceptance.json").read_text(
+        encoding="utf-8"
+    )
+)
+sources = acceptance["sources"]
 
 
 def structured(model, schema, prompt):
@@ -96,16 +101,17 @@ def research(messages):
     count("researcher")
     if (directory / "parallel-fixture").exists():
         topic = messages[1].content
-        if not any(isinstance(m, ToolMessage) and m.name == "tavily_search" for m in messages):
-            return AIMessage(content="", tool_calls=[
-                {"id": f"search-{topic}", "name": "tavily_search", "args": {"query": topic}}
-            ])
         if topic == "B" and not any(
-            isinstance(m, ToolMessage) and m.name == "request_user_input" and m.content == "蓝色"
+            isinstance(m, ToolMessage) and m.name == "request_user_input"
+            and m.content == acceptance["answer"]
             for m in messages
         ):
             return AIMessage(content="", tool_calls=[
-                {"id": "question-B", "name": "request_user_input", "args": {"question": "B 需要确认样品的颜色是什么？"}}
+                {"id": "question-B", "name": "request_user_input", "args": {"question": acceptance["question"]}}
+            ])
+        if not any(isinstance(m, ToolMessage) and m.name == "tavily_search" for m in messages):
+            return AIMessage(content="", tool_calls=[
+                {"id": f"search-{topic}", "name": "tavily_search", "args": {"query": topic}}
             ])
         return AIMessage(content="整理固定来源。")
     return original_research(messages)
@@ -116,10 +122,10 @@ def search(args):
     pause("search")
     if (directory / "parallel-fixture").exists():
         topic = args["query"]
-        url = f"https://example.test/{topic.lower()}"
+        source = sources[topic]
         count(f"search-{topic}")
-        record_source_evidence(url, {"title": topic, "raw_content": facts[topic]})
-        return fixture.format_search_output({url: {"title": topic, "content": facts[topic]}})
+        record_source_evidence(source["url"], {"title": topic, "raw_content": source["text"]})
+        return fixture.format_search_output({source["url"]: {"title": topic, "content": source["text"]}})
     return original_search(args)
 
 
@@ -127,8 +133,8 @@ def compress(messages):
     count("compression")
     if (directory / "parallel-fixture").exists():
         topic = messages[1].content[-1]
-        url = f"https://example.test/{topic.lower()}"
-        return AIMessage(content=f"{topic} 受控结论：{facts[topic]} [来源]({url})")
+        source = sources[topic]
+        return AIMessage(content=f"{topic} 受控结论：{source['text']} [来源]({source['url']})")
     return original_compress(messages)
 
 
@@ -142,8 +148,10 @@ async def write(messages):
 
 def fixed_report(messages):
     prompt = messages[-1].content
-    has_b = "https://example.test/b" in prompt
+    has_b = sources["B"]["url"] in prompt
+    claims_expected = acceptance["claims"]
     anchor_a = {"source_id": 1, "start_line": 1, "end_line": 1}
+    anchor_b = {"source_id": 2, "start_line": 1, "end_line": len(sources["B"]["text"].splitlines())}
     if "<Claims to check>" in prompt:
         count("review")
         claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>")[0])
@@ -153,7 +161,7 @@ def fixed_report(messages):
             if "用户补答" in claim_text:
                 support.append({"claim_id": claim["claim_id"], "evidence": [], "task_reply_ids": [1]})
             else:
-                anchor = anchor_a if "42" in claim_text else {**anchor_a, "source_id": 2}
+                anchor = anchor_a if "GIL" in claim_text else anchor_b
                 support.append({"claim_id": claim["claim_id"], "evidence": [anchor]})
         return AIMessage(content=json.dumps({
             "passed": True, "issues": [], "support": support,
@@ -162,21 +170,21 @@ def fixed_report(messages):
     if "<Retrieved source evidence>" not in prompt:
         count("condition-selection")
         return AIMessage(content=json.dumps({
-            "prerequisites": [{"condition": "测量值仅适用于室温 20°C", "source": anchor_a}],
+            "prerequisites": [{"condition": claims_expected["condition"], "source": anchor_a}],
             "prerequisites_absent_reason": "",
             "conditions": [],
         }))
     count("writer")
-    assert facts["A"] in prompt and "https://example.test/a" in prompt
-    result = "# 固定来源报告\n\n仅适用于室温 20°C 时，A 的测量值为 42[1]。"
-    sources = "\n\n## Sources\n[1] [A](https://example.test/a)"
+    assert sources["A"]["text"] in prompt and sources["A"]["url"] in prompt
+    result = f"# 固定来源报告\n\nCPython 3.13 自由线程构建中，{claims_expected['condition']}[1]。"
+    citations = f"\n\n## Sources\n[1] [A]({sources['A']['url']})"
     if has_b:
-        assert facts["B"] in prompt
-        result += "\n\nB 记录的样品蓝色[2]。"
+        assert sources["B"]["text"].splitlines()[-1] in prompt
+        result += f"\n\n{claims_expected['publicB']}[2]。"
         if "<Accepted task replies>" in messages[0].content:
-            result += "用户补答中提供的颜色是蓝色。"
-        sources += "\n[2] [B](https://example.test/b)"
-    return AIMessage(content=result + sources)
+            result += f"{claims_expected['userB']}。"
+        citations += f"\n[2] [B]({sources['B']['url']})"
+    return AIMessage(content=result + citations)
 
 
 async def parallel_worker(state):
