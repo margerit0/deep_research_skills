@@ -73,6 +73,54 @@ class CompressResearchFilterTests(unittest.TestCase):
         self.assertEqual(result["compressed_research"], "压缩后摘要")
 
 
+class SearchReuseTests(unittest.TestCase):
+    def test_only_successful_identical_searches_are_reused_within_a_worker(self):
+        from deep_research import research_agent_skills as mod
+        from deep_research.source_evidence import record_source_evidence
+
+        url = "https://example.com/v1"
+        query = {"query": "site:example.com verification"}
+        result = f"--- SOURCE 1: Official ---\nURL: {url}\n\nSUMMARY:\nA useful fact."
+        empty_result = "No valid search results found"
+
+        def search_call(call_id, args):
+            return {"name": "tavily_search", "id": call_id, "args": args}
+
+        def invoke_search(name, args, constraints):
+            if search.call_count == 1:
+                return empty_result
+            record_source_evidence(url, {"raw_content": "A useful fact."})
+            return result
+
+        first = AIMessage(content="", tool_calls=[search_call("first", query)])
+        next_round = AIMessage(content="", tool_calls=[
+            search_call("retry", query), search_call("duplicate", query),
+        ])
+        last_round = AIMessage(content="", tool_calls=[
+            search_call("again", query), search_call("different", {**query, "max_results": 1}),
+        ])
+
+        with patch.object(mod, "_invoke_tool", side_effect=invoke_search) as search:
+            initial = mod.tool_node({"researcher_messages": [first]})
+            self.assertEqual(initial["researcher_messages"][0].content, empty_result)
+            history = [first, *initial["researcher_messages"], next_round]
+            retried = mod.tool_node({**initial, "researcher_messages": history})
+            self.assertEqual(search.call_count, 2)
+            self.assertEqual(len(retried["source_evidence"]), 1)
+
+            history += [*retried["researcher_messages"], last_round]
+            latest = mod.tool_node({**retried, "researcher_messages": history})
+            self.assertEqual(search.call_count, 3)
+            self.assertEqual(len(latest["source_evidence"]), 1)
+            messages = [*retried["researcher_messages"], *latest["researcher_messages"]]
+            self.assertEqual([msg.tool_call_id for msg in messages], ["retry", "duplicate", "again", "different"])
+            self.assertTrue(all(msg.content == result for msg in messages))
+
+            other_worker = mod.tool_node({"researcher_messages": [first]})
+            self.assertEqual(other_worker["researcher_messages"][0].content, result)
+            self.assertEqual(search.call_count, 4)
+
+
 class PromptIntegrationTests(unittest.TestCase):
     def test_prompt_includes_all_skills(self):
         from deep_research.prompts import (

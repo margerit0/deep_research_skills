@@ -37,6 +37,7 @@ class ResearcherState(TypedDict):
     raw_notes: Annotated[List[str], operator.add]
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
+    successful_searches: dict[str, str]
     planned_clarification_question: str
     clarification_question: str
 

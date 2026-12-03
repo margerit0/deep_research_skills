@@ -199,12 +199,17 @@ def test_rejection_needs_no_complete_support_audit():
 @pytest.mark.parametrize("final_line,final_quote,passed", [
     (2, "Formally supported and still optional.", True),
     (1, "Note", False),
-    (1, "Formally supported and still optional.", False),
+    (2, "Not", False),
+    (1, "Formally supported and still optional.", True),
+    (1, "Formally supported and still optional", True),
+    (1, "Mandated and no longer optional.", False),
+    (1, "Repeated heading", False),
+    (1, "", False),
 ])
 def test_excerpt_rejection_uses_one_revision_within_shared_budget(final_line, final_quote, passed):
     with source_evidence.capture_source_evidence() as records:
         source_evidence.record_source_evidence("https://example.com/v1", {
-            "raw_content": "Note\nFormally supported and still optional."
+            "raw_content": "Note\nFormally supported and still optional.\nRepeated heading\nRepeated heading"
         })
     state = {"source_evidence": records, "sources": [{"url": records[0]["url"]}],
              "_report_review_context": ReportReviewContext()}
@@ -245,7 +250,9 @@ def test_excerpt_rejection_uses_one_revision_within_shared_budget(final_line, fi
     assert first["source_conditions"] == second["source_conditions"]
     assert second["passed"] is passed
     if passed:
-        assert source_excerpt(second["source_support"][0]["evidence"][0], {"sources": records}) == final_quote
+        anchor = second["source_support"][0]["evidence"][0]
+        assert source_excerpt(anchor, {"sources": records}).strip() == final_quote
+        assert anchor["start"] == len("Note\n")
     else:
         assert "source_support" not in second
 

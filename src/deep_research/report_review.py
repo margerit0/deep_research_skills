@@ -47,7 +47,7 @@ class SourcePassage(BaseModel):
 
 
 class ClaimPassage(SourcePassage):
-    quote: str = Field(default="", description="所选范围内的完整原文，保留原始文字与换行。")
+    quote: str = Field(default="", description="一段连续的逐字原文，保留原始文字与换行。")
 
 
 class ClaimSupport(BaseModel):
@@ -152,6 +152,13 @@ def indexed_evidence_context(evidence):
             + "\n</Indexed source evidence>")
 
 
+def source_span(source, start, quote):
+    offset = source["start"] + start
+    return {"url": source["url"], "body_sha256": source["body_sha256"],
+            "start": offset, "end": offset + len(quote),
+            "quote_sha256": hashlib.sha256(quote.encode()).hexdigest()}
+
+
 def source_anchor(passage, evidence, raw, finish_reason):
     if passage.source_id > len(evidence["sources"]):
         raise ReportReviewFormatError(raw, finish_reason, ["invalid_source_range"])
@@ -163,9 +170,7 @@ def source_anchor(passage, evidence, raw, finish_reason):
     quote = "".join(lines[passage.start_line - 1:passage.end_line])
     if not quote.strip():
         raise ReportReviewFormatError(raw, finish_reason, ["empty_source_passage"])
-    return {"url": source["url"], "body_sha256": source["body_sha256"],
-            "start": source["start"] + start, "end": source["start"] + start + len(quote),
-            "quote_sha256": hashlib.sha256(quote.encode()).hexdigest()}
+    return source_span(source, start, quote)
 
 
 def source_excerpt(anchor, evidence):
@@ -288,6 +293,7 @@ async def review_source_excerpts(model, claims, support, evidence, context):
         "逐一核对断言中的对象、范围、条件、例外、时间或版本及结论。"
         "来源 URL 可帮助识别文档和版本，不能代替摘录的实质内容。"
         "同一项的多段可合起来支持断言。相邻断言仅用于理解上下文，不借用其证据。"
+        "若断言说某个版本已经达到一个阶段，检查摘录能否证明阶段已生效且适用于该版本。"
         "忠实释义和标明为推论的审慎结论可以通过。短摘录若已经支持完整断言，可以通过。"
         "仅同一主题、标题或定位正确仍可能证据不足。不得补入未圈住的原文或自身知识。"
         "按编号为每项返回一条 checks 记录。支持完整时 issue 为空；否则说明缺哪一部分，"
@@ -300,14 +306,25 @@ async def review_source_excerpts(model, claims, support, evidence, context):
             for check in sorted(decision.checks, key=lambda check: check.claim_id) if check.issue.strip()}
 
 
-def revised_excerpt_issues(decision, support, evidence, rejected_excerpts):
+def bind_revised_excerpts(decision, support, evidence, rejected_excerpts):
     """Bind the final review to literal quotes within the remaining read budget."""
     issues = []
     for item, record in zip(sorted(decision.support, key=lambda item: item.claim_id), support):
-        anchors = record["evidence"]
-        if any(passage.quote.strip() != source_excerpt(anchor, evidence).strip()
-               for passage, anchor in zip(item.evidence, anchors)):
-            issues.append(f"断言 {item.claim_id} 核验的引文与所选原文范围不一致。")
+        anchors = []
+        for passage, anchor in zip(item.evidence, record["evidence"]):
+            quote = passage.quote.strip()
+            if quote and quote == source_excerpt(anchor, evidence).strip():
+                anchors.append(anchor)
+                continue
+            # A mistaken line hint can be corrected only with an unambiguous
+            # literal match inside the very same visible source segment.
+            source = evidence["sources"][passage.source_id - 1]
+            start = source["text"].find(quote) if quote else -1
+            if start < 0 or source["text"].find(quote, start + 1) != -1:
+                issues.append(f"断言 {item.claim_id} 核验的引文无法在所选原文中唯一定位。")
+                break
+            anchors.append(source_span(source, start, quote))
+        if len(anchors) != len(record["evidence"]):
             continue
         rejected = rejected_excerpts.get(record["claim_sha256"], [])
         if anchors and all(
@@ -317,6 +334,7 @@ def revised_excerpt_issues(decision, support, evidence, rejected_excerpts):
             for anchor in anchors
         ):
             issues.append(f"断言 {item.claim_id} 仍仅使用前次核查判定不足的原文摘录。")
+        record["evidence"] = anchors
     return issues
 
 
@@ -453,8 +471,10 @@ async def review_report(model, state, report):
     if context.rejected_excerpts:
         prompt += (
             "\n前稿的独立摘录核查发现了证据缺口。对本稿逐条先摘录再核验。"
-            "每项网页 evidence 必须同时给出完整逐字 quote 和精确行范围。"
+            "每项网页 evidence 必须同时给出完整逐字 quote 和对应行范围。"
+            "每段 quote 从同一来源连续抄录，保留正文和段内换行，不加行号、引号或省略符。"
             "检查每项断言是否由它自己的 quote 共同支持，再决定是否通过。"
+            "若断言说某个版本已经达到一个阶段，摘录须同时证明阶段已生效、适用版本以及该阶段的实际含义。"
             "只有保留在 quote 中的内容可以作为实质依据。不得添加没有证据的限定或结论。"
         )
     # Reuse the shared JSON instructions without adding fallback model calls or
@@ -507,7 +527,7 @@ async def review_report(model, state, report):
                 result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
             if length_issue is None:
                 if context.rejected_excerpts:
-                    issues = revised_excerpt_issues(decision, support, evidence, context.rejected_excerpts)
+                    issues = bind_revised_excerpts(decision, support, evidence, context.rejected_excerpts)
                 else:
                     rejected = await review_source_excerpts(model, claims, support, evidence, context)
                     issues = list(rejected.values())

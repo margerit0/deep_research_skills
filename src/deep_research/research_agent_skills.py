@@ -8,6 +8,8 @@ skills 存放在 ``skills/*.md`` 中，由 ``skills_loader`` 在 import 时扫�
 避免引入 MCP 的子进程 / 异步开销。
 """
 
+import json
+
 from typing_extensions import Literal
 
 from langchain_core.messages import (
@@ -198,6 +200,7 @@ def llm_call(state: ResearcherState):
 def tool_node(state: ResearcherState):
     """执行上一条 LLM 响应中的所有工具调用。"""
     tool_calls = state["researcher_messages"][-1].tool_calls
+    search_results = dict(state.get("successful_searches", {}))
 
     tool_outputs = []
     evidence = []
@@ -214,16 +217,22 @@ def tool_node(state: ResearcherState):
             state.get("loaded_required_skills", [])
         ):
             raise ValueError("Required Skills were not loaded before search")
-        with capture_source_evidence() as captured:
-            observation = _invoke_tool(name, tc["args"], constraints)
-        evidence.extend(captured)
+        key = json.dumps(tc["args"], sort_keys=True) if name == "tavily_search" else None
+        if key in search_results:
+            observation = search_results[key]
+        else:
+            with capture_source_evidence() as captured:
+                observation = _invoke_tool(name, tc["args"], constraints)
+            evidence.extend(captured)
+            if key is not None and extract_search_sources(message_text(observation)):
+                search_results[key] = observation
         tool_outputs.append(ToolMessage(content=observation, name=name, tool_call_id=tc["id"]))
     sources = merge_sources(state.get("sources", []), *[
         extract_search_sources(message_text(message.content))
         for message in tool_outputs if message.name == "tavily_search"
     ])
     sources = allowed_sources(sources, constraints)
-    return {"researcher_messages": tool_outputs, "sources": sources,
+    return {"researcher_messages": tool_outputs, "sources": sources, "successful_searches": search_results,
             "source_evidence": merge_source_evidence(
                 state.get("source_evidence", []), evidence, sources=sources)}
 
