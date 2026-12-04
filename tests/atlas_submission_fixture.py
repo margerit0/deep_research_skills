@@ -7,7 +7,9 @@ from pathlib import Path
 import sqlite3
 import time
 from types import SimpleNamespace
+import httpx
 from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, ToolMessage
+from openai import InternalServerError
 
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse
@@ -166,6 +168,9 @@ def fixed_report(messages):
     excerpt_rejected = directory / "incomplete-excerpt-reviewed"
     if prompt.startswith("<Claim source excerpts>\n"):
         count("excerpt-review")
+        if waiting("fail-excerpt-review"):
+            response = httpx.Response(504, request=httpx.Request("POST", "http://127.0.0.1/fixture"))
+            raise InternalServerError("Fixture gateway timeout", response=response, body=None)
         claims = json.loads(prompt.split("\n", 1)[1].rsplit("\n", 1)[0])
         assert all(claim["excerpts"] and "用户补答" not in claim["text"] for claim in claims)
         checks = []
@@ -173,7 +178,7 @@ def fixed_report(messages):
             if claim["excerpts"] == [{"url": sources["B"]["url"], "text": incomplete_b}]:
                 excerpt_rejected.touch()
             checks.append({"claim_id": claim["claim_id"], "issue": ""})
-        return AIMessage(content=json.dumps({"checks": checks}))
+        return AIMessage(content=json.dumps({"checks": checks}), response_metadata={"finish_reason": "stop"})
     if "<Claims to check>" in prompt:
         count("review")
         claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>")[0])
@@ -199,7 +204,7 @@ def fixed_report(messages):
         return AIMessage(content=json.dumps({
             "passed": True, "issues": [], "support": support,
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
-        }))
+        }), response_metadata={"finish_reason": "stop"})
     if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
         if excerpt_rejected.exists():
             assert "断言 2 的原文摘录缺少适用版本、对 PEP 779 本身的批准决定" in prompt
@@ -212,7 +217,7 @@ def fixed_report(messages):
             "prerequisites": [{"condition": claims_expected["condition"], "source": anchor_a}],
             "prerequisites_absent_reason": "",
             "conditions": [],
-        }))
+        }), response_metadata={"finish_reason": "stop"})
     count("writer")
     assert sources["A"]["text"] in prompt and sources["A"]["url"] in prompt
     result = f"# 固定来源报告\n\nCPython 3.13 自由线程构建中，{claims_expected['condition']}[1]。"

@@ -250,11 +250,13 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                           >
                             {run.turns.at(-1)?.recoveryRequest
                               ? '重试恢复请求'
-                              : run.execution.recovery.node === 'final_report_generation'
-                                ? '继续生成报告'
-                                : run.execution.recovery.reason === 'continue_without_unknown_tasks'
-                                  ? '跳过回执未知的任务并继续'
-                                  : '从检查点继续'}
+                              : run.execution.recovery.reason === 'retry_report_review'
+                                ? '重试审核'
+                                : run.execution.recovery.node === 'final_report_generation'
+                                  ? '继续生成报告'
+                                  : run.execution.recovery.reason === 'continue_without_unknown_tasks'
+                                    ? '跳过回执未知的任务并继续'
+                                    : '从检查点继续'}
                           </button>
                         )}
                         <button

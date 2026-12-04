@@ -309,7 +309,7 @@ export const submissionReceiptSchema = z.object({
   tasks: z.array(researchTaskSchema).optional(),
   attempts: z
     .array(
-      z.object({ attempt_id: z.string(), run_id: z.string(), kind: z.enum(['submit', 'resume']) }),
+      z.object({ attempt_id: z.string(), run_id: z.string(), kind: z.enum(['submit', 'resume', 'review']) }),
     )
     .min(1),
   recovery: z.object({

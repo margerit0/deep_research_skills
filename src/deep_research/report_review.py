@@ -121,6 +121,13 @@ class ReportReviewContext:
         self.excerpts_reviewed = False
         self.rejected_excerpts = {}
         self.verified_excerpts = {}
+        self.saved_step = None
+        self.pending_step = None
+
+    def save_step(self):
+        if self.pending_step is not None:
+            self.saved_step(*self.pending_step)
+            self.pending_step = None
 
     def consume_read(self):
         if self.reads >= 4:
@@ -309,6 +316,10 @@ class ReportReviewRequestError(ValueError):
 
 async def read_review_json(model, schema, prompt, content, context):
     prompt = build_json_fallback_prompt(schema, prompt, disable_thinking=False)
+    if context.saved_step:
+        key = hashlib.sha256(json.dumps([schema.__name__, prompt, content], ensure_ascii=False).encode()).hexdigest()
+        if (saved := context.saved_step(key)) is not None:
+            return schema.model_validate(saved), json.dumps(saved, ensure_ascii=False), "stop"
     reviewer = model.bind(response_format={"type": "json_object"}) if streaming_options(model) else model
     started = time.monotonic()
     try:
@@ -332,6 +343,8 @@ async def read_review_json(model, schema, prompt, content, context):
         raise ReportReviewFormatError(raw, finish_reason, sorted({
             error["type"] for error in errors
         }), validation=safe_validation_errors(schema, errors)) from None
+    if context.saved_step and finish_reason == "stop":
+        context.pending_step = (key, decision.model_dump(mode="json"))
     return decision, raw, finish_reason
 
 
@@ -366,6 +379,7 @@ async def review_source_excerpts(model, claims, support, evidence, context):
     ), "<Claim source excerpts>\n" + json.dumps(public, ensure_ascii=False) + "\n</Claim source excerpts>", context)
     if sorted(check.claim_id for check in decision.checks) != [claim["claim_id"] for claim in public]:
         raise ReportReviewFormatError(raw, finish, ["incomplete_excerpt_review"])
+    context.save_step()
     context.excerpts_reviewed = True
     return {check.claim_id: f"断言 {check.claim_id} 的原文摘录不足。{check.issue.strip()}"
             for check in sorted(decision.checks, key=lambda check: check.claim_id) if check.issue.strip()}
@@ -448,6 +462,7 @@ async def select_source_conditions(model, state, evidence, context):
         context.conditions = conditions
         context.prerequisite_count = len(selection.prerequisites)
         context.prerequisites_absent_reason = selection.prerequisites_absent_reason
+        context.save_step()
     return context.conditions
 
 
@@ -608,6 +623,7 @@ async def review_report(model, state, report):
                 result["issues"].extend(release_decision_excerpt_issues(claims, support, evidence).values())
             else:
                 release_issues = release_decision_excerpt_issues(claims, support, evidence, complete=True)
+                context.save_step()
                 rejected = await review_source_excerpts(model, claims, support, evidence, context)
                 for claim_id, issue in release_issues.items():
                     rejected.setdefault(claim_id, issue)
@@ -629,6 +645,7 @@ async def review_report(model, state, report):
     if length_issue:
         result["passed"] = False
         result["issues"].insert(0, length_issue)
+    context.save_step()
     return result
 
 

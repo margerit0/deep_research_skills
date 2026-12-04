@@ -51,6 +51,47 @@ def get_report_journal():
     return EventJournal(path, retention_seconds=days * 86400)
 
 
+def load_report_candidate(identity, attempt_id, review):
+    """Rebuild the exact finished candidate from the server report journal."""
+    journal = get_report_journal()
+    if journal is None or not review.get("writing_attempt_id") or not review.get("report_sha256"):
+        return None
+    after, offset = 0, 0
+    parts = []
+    started = False
+    finished = None
+    while True:
+        page = journal.read(identity, after=after, limit=100)
+        if page["status"] != "ready" or page["gap"] or not page["sealed"]:
+            return None
+        for event in page["events"]:
+            if event["writing_attempt_id"] != review["writing_attempt_id"]:
+                continue
+            if event["attempt_id"] != attempt_id or event["offset"] != offset:
+                return None
+            if event["kind"] == "started" and not started:
+                started = True
+            elif event["kind"] == "delta" and started and finished is None:
+                parts.append(event["text"])
+                offset += len(event["text"].encode())
+                if offset > 4 * MAX_REPORT_CHARS:
+                    return None
+            elif event["kind"] == "finished" and started and finished is None:
+                finished = event["sha256"]
+            elif event["kind"] != "failed" or finished is None:
+                return None
+        if not page["has_more"]:
+            break
+        after = page["next_sequence"]
+    candidate = "".join(parts).strip()
+    if (
+        finished == review["report_sha256"] == hashlib.sha256(candidate.encode()).hexdigest()
+        and is_research_note(candidate)
+    ):
+        return candidate
+    return None
+
+
 def report_text(chunk):
     """Never read reasoning, tool arguments, metadata, or provider payloads."""
     content = getattr(chunk, "content", None)

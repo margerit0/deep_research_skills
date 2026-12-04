@@ -4,6 +4,7 @@ A LangGraph run ending is not proof that research completed. Consumers check
 research_status and the active/report research identifiers before showing a report.
 """
 
+import hashlib
 import logging
 from uuid import uuid4
 
@@ -21,9 +22,13 @@ from deep_research.research_agent_scope import (
     write_research_brief as scope_brief,
 )
 from deep_research.state_scope import AgentInputState, AgentState
-from deep_research.submission_journal import SubmissionConflict, accepted_configuration, guard_execution
+from deep_research.event_journal import EventIdentity
+from deep_research.submission_journal import (
+    SubmissionConflict, accepted_configuration, guard_execution,
+    report_review_source, report_review_step_store,
+)
 from deep_research.run_configuration import configured_node, selected_model
-from deep_research.report_streaming import stream_final_report
+from deep_research.report_streaming import ReportRecorder, load_report_candidate, stream_final_report
 from deep_research.source_evidence import WRITER_LIMIT, merge_source_evidence, writer_evidence_context
 from deep_research.report_review import ReportReviewContext, ReportReviewFormatError, ReportReviewRequestError, decision_claim_checks, review_report, review_record, revision_messages
 from deep_research.research_requirements import (
@@ -270,6 +275,8 @@ async def supervisor_subgraph(state: AgentState) -> Command:
 async def final_report_generation(state: AgentState):
     """Write from valid notes; an empty/failed writer leaves a partial result."""
     guard_execution(state, "final_report_generation")
+    if retry := report_review_source(state):
+        return await retry_report_review(state, *retry)
     notes = [note for note in state.get("notes", []) if is_research_note(note)]
     organized = state.get("organized_notes")
     if organized is not None:
@@ -351,6 +358,8 @@ async def final_report_generation(state: AgentState):
                 + report_length_guidance(state))]
 
         async def check_report(candidate, writing_attempt_id):
+            review_context.saved_step = report_review_step_store(state, candidate)
+            review_context.pending_step = None
             try:
                 decision = await review_report(selected_writer, report_state, candidate)
             except Exception as exc:
@@ -384,6 +393,60 @@ async def final_report_generation(state: AgentState):
                 ),
             ],
         }
+    return complete_report(state, report, report_identity, reviews, errors)
+
+
+async def retry_report_review(state, thread_id, parent):
+    """Audit the saved writing attempt without invoking the writer or workers."""
+    previous = state["report_reviews"][-1]
+    original = EventIdentity(thread_id, parent["run_id"], state["active_research_id"], state["active_turn_id"])
+    candidate = load_report_candidate(original, parent["attempt_id"], previous)
+    if candidate is None:
+        raise SubmissionConflict("report_candidate_unavailable")
+    recorder = ReportRecorder.create(state)
+    recorder.start()
+    published = False
+    reviews = list(state["report_reviews"])
+    context = ReportReviewContext()
+    context.saved_step = report_review_step_store(state, candidate)
+    report_state = {
+        **state,
+        "_report_task_replies": completed_task_replies(state),
+        "_report_review_context": context,
+    }
+    try:
+        recorder.delta(candidate)
+        recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
+        writer = selected_model("FINAL_REPORT", writer_model)
+        decision = await review_report(writer, report_state, candidate)
+        reviews.append(review_record(candidate, recorder.writing_attempt_id, {"status": "completed", **decision}))
+        if decision["passed"] and report_citations_within_sources(candidate, state.get("sources", [])):
+            errors = [
+                error for error in state.get("research_errors", [])
+                if error.get("code") != "report_failed" or error.get("node") != "final_report_generation"
+            ]
+            identity = {
+                "report_run_id": recorder.identity.run_id,
+                "report_turn_id": recorder.identity.turn_id,
+                "report_attempt_id": recorder.attempt_id,
+                "report_writing_attempt_id": recorder.writing_attempt_id,
+            }
+            published = True
+            return complete_report(state, candidate, identity, reviews, errors)
+    except Exception as exc:
+        log_node_failure(logger, "final_report_generation", exc)
+        reviews.append(review_record(candidate, recorder.writing_attempt_id, {
+            "status": "unavailable", "error_type": type(exc).__name__,
+            **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewFormatError, ReportReviewRequestError)) else {}),
+        }))
+    finally:
+        if not published:
+            recorder.emit("failed")
+        recorder.close()
+    return {"research_status": "partial", "research_phase": "writing", "report_reviews": reviews}
+
+
+def complete_report(state, report, report_identity, reviews, errors):
     return {
         "final_report": report,
         "report_reviews": reviews,

@@ -211,7 +211,8 @@ export function useLiveResearch(
     return (
       research.config.report_events_version === 1 ||
       !!savedReportStream(thread.live!, research)?.events.length ||
-      (research.execution?.attempts.at(-1)?.kind === 'resume' &&
+      (!!research.execution &&
+        research.execution.attempts.at(-1)?.kind !== 'submit' &&
         capabilities.current.get(thread.live!.serverUrl)?.report_events_version === 1)
     )
   }

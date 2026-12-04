@@ -33,6 +33,15 @@ class SubmissionConflict(ValueError):
     """A key or predecessor does not describe the already accepted operation."""
 
 
+def review_candidate_attempt(record):
+    """Find the run that owns the candidate for a review-only retry."""
+    attempts = {item["run_id"]: item for item in record["attempts"]}
+    attempt = record["attempts"][-1]
+    while attempt["kind"] == "resume":
+        attempt = attempts[attempt["parent_run_id"]]
+    return attempts[attempt["parent_run_id"]] if attempt["kind"] == "review" else None
+
+
 def digest(payload) -> str:
     return hashlib.sha256(
         json.dumps(
@@ -180,6 +189,14 @@ class SubmissionJournal:
                         FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id)
                     )
                 """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS report_review_steps (
+                        thread_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                        step_hash TEXT NOT NULL, decision TEXT NOT NULL,
+                        PRIMARY KEY(thread_id, turn_id, step_hash),
+                        FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id)
+                    )
+                """)
                 yield db
         finally:
             db.close()
@@ -232,6 +249,20 @@ class SubmissionJournal:
             ).fetchone()
         return self.get(thread_id, row[0]) if row else None
 
+    def report_review_step(self, thread_id, turn_id, step_hash, decision=None):
+        with self.connection() as db:
+            if decision is not None:
+                db.execute(
+                    "INSERT OR IGNORE INTO report_review_steps VALUES (?, ?, ?, ?)",
+                    (thread_id, turn_id, step_hash, json.dumps(decision, ensure_ascii=False)),
+                )
+                return None
+            row = db.execute(
+                "SELECT decision FROM report_review_steps WHERE thread_id=? AND turn_id=? AND step_hash=?",
+                (thread_id, turn_id, step_hash),
+            ).fetchone()
+            return json.loads(row[0]) if row else None
+
     def reserve(self, thread_id, turn_id, payload, configuration=None):
         with self.connection() as db:
             self.reserve_in_connection(db, thread_id, turn_id, payload, configuration)
@@ -274,7 +305,7 @@ class SubmissionJournal:
                 ),
             )
 
-    def reserve_recovery(self, record, attempt_id, parent_run_id, checkpoint_id, node):
+    def reserve_recovery(self, record, attempt_id, parent_run_id, checkpoint_id, node, *, kind="resume"):
         with self.connection() as db:
             if record.get("workflow_binding"):
                 from deep_research.workflow_store import WorkflowStore
@@ -291,7 +322,7 @@ class SubmissionJournal:
             ).fetchone()
             if prior:
                 if (
-                    prior["kind"] != "resume"
+                    prior["kind"] != kind
                     or prior["parent_run_id"] != parent_run_id
                     or prior["checkpoint_id"] != checkpoint_id
                 ):
@@ -304,12 +335,13 @@ class SubmissionJournal:
                 if latest[0] != parent_run_id:
                     raise SubmissionConflict("recovery_attempt_conflict")
                 db.execute(
-                    "INSERT INTO attempts (thread_id, turn_id, attempt_id, run_id, kind, checkpoint_id, checkpoint_node, parent_run_id, created) VALUES (?, ?, ?, ?, 'resume', ?, ?, ?, ?)",
+                    "INSERT INTO attempts (thread_id, turn_id, attempt_id, run_id, kind, checkpoint_id, checkpoint_node, parent_run_id, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         record["thread_id"],
                         record["turn_id"],
                         attempt_id,
                         str(uuid4()),
+                        kind,
                         checkpoint_id,
                         node,
                         parent_run_id,
@@ -344,7 +376,7 @@ class SubmissionJournal:
                 or row["owner_id"] not in (None, INSTANCE_ID)
             ):
                 raise SubmissionConflict("execution_requires_recovery")
-            if row["kind"] == "resume" and row["owner_id"] is None:
+            if row["kind"] in {"resume", "review"} and row["owner_id"] is None:
                 if (
                     node != row["checkpoint_node"]
                     or state.get("active_research_id") != row["research_id"]
@@ -397,6 +429,46 @@ def guard_execution(state, node):
     # The claim commits first; a crash before this barrier cannot allow a second
     # process to execute the same attempt. No provider calls occur before both.
     flush_native(checkpoints=True)
+
+
+def atlas_run_config():
+    from langgraph.config import get_config
+
+    try:
+        config = get_config()
+    except RuntimeError:
+        return None
+    return config if config.get("metadata", {}).get("atlas_submission_version") == 1 else None
+
+
+def report_review_step_store(state, candidate):
+    """Scope validated review progress to the accepted turn, draft and model."""
+    config = atlas_run_config()
+    if not config:
+        return None
+    journal = get_submission_journal()
+    thread_id = str(config["configurable"]["thread_id"])
+    turn_id = state["active_turn_id"]
+    scope = digest([state.get("effective_config"), candidate])
+
+    def step(key, decision=None):
+        return journal.report_review_step(thread_id, turn_id, digest([scope, key]), decision)
+
+    return step
+
+
+def report_review_source(state):
+    config = atlas_run_config()
+    if not config or not config["metadata"].get("atlas_report_review_retry"):
+        return None
+    ids = config["configurable"]
+    journal = get_submission_journal()
+    thread_id = str(ids["thread_id"])
+    record = journal.get(thread_id, state["active_turn_id"])
+    if record and record["attempts"][-1]["run_id"] == str(ids["run_id"]):
+        if parent := review_candidate_attempt(record):
+            return thread_id, parent
+    raise SubmissionConflict("recovery_checkpoint_changed")
 
 
 def accepted_configuration():

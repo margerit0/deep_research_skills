@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import sqlite3
 from json import JSONDecodeError
 from uuid import UUID
 
@@ -15,8 +16,9 @@ from deep_research.atlas_runtime import (
     native_modules,
     workflow_graph_registered,
 )
-from deep_research.event_journal import INSTANCE_ID
+from deep_research.event_journal import INSTANCE_ID, EventIdentity
 from deep_research.research_tasks import can_recover, read_tasks
+from deep_research.report_streaming import load_report_candidate
 from deep_research.run_configuration import (
     ConfigurationError,
     Selection,
@@ -30,6 +32,7 @@ from deep_research.submission_journal import (
     SubmissionConflict,
     digest,
     get_submission_journal,
+    review_candidate_attempt,
     state_digest,
 )
 from deep_research.workflow_contract import is_research_note
@@ -188,6 +191,39 @@ def recovery_boundary(record, snapshot):
     }
 
 
+def report_review_boundary(record, attempt, snapshot, tasks):
+    values = snapshot.values
+    reviews = values.get("report_reviews") or []
+    if (
+        not completed_state(record, attempt, snapshot)
+        or values.get("research_status") != "partial"
+        or values.get("research_phase") != "writing"
+        or values.get("supervisor_status") != "completed"
+        or any(task["status"] != "completed" for task in tasks)
+        or record.get("workflow_binding")
+        or not reviews
+        or reviews[-1].get("status") != "unavailable"
+        or reviews[-1].get("error_type") != "ReportReviewRequestError"
+    ):
+        return None
+    if values.get("effective_config") != record.get("configuration"):
+        return None
+    identity = EventIdentity(record["thread_id"], attempt["run_id"], record["research_id"], record["turn_id"])
+    try:
+        candidate = load_report_candidate(identity, attempt["attempt_id"], reviews[-1])
+    except (OSError, sqlite3.Error, KeyError, ValueError) as exc:
+        logger.warning("Saved report unavailable (%s)", type(exc).__name__)
+        return None
+    if not candidate:
+        return None
+    return {
+        "allowed": True,
+        "checkpoint_id": str(snapshot.config["configurable"]["checkpoint_id"]),
+        "node": "final_report_generation",
+        "reason": "retry_report_review",
+    }
+
+
 async def receipt(conn, record):
     thread_id = record["thread_id"]
     attempt = record["attempts"][-1]
@@ -302,7 +338,8 @@ async def receipt(conn, record):
             "status": "completed",
             "checkpoint_id": requested_checkpoint,
             "reason": "checkpoint_completed",
-            "recovery": {"allowed": False, "reason": "already_completed"},
+            "recovery": report_review_boundary(record, attempt, snapshot, tasks)
+            or {"allowed": False, "reason": "already_completed"},
         }
     if pinned:
         return {**payload, "status": "blocked", "reason": "checkpoint_unavailable"}
@@ -357,7 +394,14 @@ async def dispatch(conn, journal, record, headers):
         raise SubmissionConflict("run_identity_mismatch")
     if run is not None and run["status"] in ("pending", "running"):
         return
-    if attempt["kind"] == "resume":
+    if attempt["kind"] == "review":
+        snapshot = await read_snapshot(conn, record["thread_id"])
+        parent = review_candidate_attempt(record)
+        tasks = read_tasks(journal, record["thread_id"], record["research_id"])
+        boundary = report_review_boundary(record, parent, snapshot, tasks)
+        if not boundary or boundary["checkpoint_id"] != attempt["checkpoint_id"]:
+            raise SubmissionConflict("recovery_checkpoint_changed")
+    elif attempt["kind"] == "resume":
         snapshot = await read_snapshot(conn, record["thread_id"])
         if (
             not matching_state(record, snapshot)
@@ -402,7 +446,7 @@ async def dispatch(conn, journal, record, headers):
         payload = {
             "assistant_id": GRAPH_ID if workflow else "research_agent_full",
             "input": None
-            if attempt["kind"] == "resume"
+            if attempt["kind"] in {"resume", "review"}
             else {
                 "research_id": record["research_id"],
                 "turn_id": record["turn_id"],
@@ -434,6 +478,13 @@ async def dispatch(conn, journal, record, headers):
             "stream_mode": ["custom"],
             "stream_resumable": True,
         }
+        if review_candidate_attempt(record):
+            payload["metadata"]["atlas_report_review_retry"] = True
+        if attempt["kind"] == "review":
+            payload["command"] = {
+                "goto": "final_report_generation",
+                "update": {"research_status": "running"},
+            }
         if attempt["checkpoint_id"]:
             payload["checkpoint_id"] = attempt["checkpoint_id"]
         await create_native(
@@ -654,7 +705,7 @@ async def handle(request, operation):
                 )
                 if prior:
                     if (
-                        prior["kind"] != "resume"
+                        prior["kind"] not in {"resume", "review"}
                         or prior["parent_run_id"] != body["parent_run_id"]
                         or prior["checkpoint_id"] != body["checkpoint_id"]
                     ):
@@ -664,24 +715,33 @@ async def handle(request, operation):
                     return response(await receipt(conn, record))
                 current = await receipt(conn, record)
                 boundary = current["recovery"]
-                if current["status"] != "interrupted" or not boundary["allowed"]:
+                review_retry = (
+                    current["status"] == "completed" and boundary["reason"] == "retry_report_review"
+                )
+                if not boundary["allowed"] or (current["status"] != "interrupted" and not review_retry):
                     raise SubmissionConflict("recovery_not_available")
                 if (
                     current["run_id"] != body["parent_run_id"]
                     or boundary["checkpoint_id"] != body["checkpoint_id"]
                 ):
                     raise SubmissionConflict("recovery_checkpoint_changed")
+                if review_retry:
+                    snapshot = await read_snapshot(conn, thread_id)
+                    if not snapshot.config or str(snapshot.config["configurable"]["checkpoint_id"]) != body["checkpoint_id"]:
+                        raise SubmissionConflict("recovery_checkpoint_changed")
                 record = journal.reserve_recovery(
                     record,
                     attempt_id,
                     body["parent_run_id"],
                     body["checkpoint_id"],
                     boundary["node"],
+                    kind="review" if review_retry else "resume",
                 )
                 # Only a verified recovery request retires an orphaned running run.
-                await native_modules()[2].set_status(
-                    conn, UUID(body["parent_run_id"]), "interrupted"
-                )
+                if not review_retry:
+                    await native_modules()[2].set_status(
+                        conn, UUID(body["parent_run_id"]), "interrupted"
+                    )
                 flush_native()
                 await dispatch(conn, journal, record, request.headers)
             return response(await receipt(conn, journal.get(thread_id, turn_id)))

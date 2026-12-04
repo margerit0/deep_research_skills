@@ -606,6 +606,77 @@ test('super agent: task answer resumes a pinned published workflow', async ({ re
   }
 })
 
+test('report native: resume a timed-out review without rewriting or researching', async ({ page }, info) => {
+  const f = await fixture(page.request, info, false, false, true)
+  try {
+    await f.pause('fail-excerpt-review')
+    await f.release('worker-B')
+    await page.goto('/')
+    expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(f.id)
+    const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
+    const send = page.getByRole('button', { name: '发送消息' })
+    await input.fill(sample.prompt)
+    await send.click()
+    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input')
+    const sent = page.waitForRequest(
+      (request) => request.method() === 'POST' && request.url().includes('/submissions/'),
+    )
+    await input.fill(sample.answer)
+    await send.click()
+    const path = new URL((await sent).url()).pathname.replace(/^\/api/, '')
+    const original = await f.completed(path)
+    const live = await cache(page)
+    const originalState = (
+      await (await f.get(`/threads/${live.threadId}/state/${original.checkpoint_id}`)).json()
+    ).values
+    expect(originalState.research_status).toBe('partial')
+    expect(originalState.report_reviews.at(-1)).toMatchObject({
+      status: 'unavailable',
+      error_type: 'ReportReviewRequestError',
+      diagnostics: { http_status: 504 },
+    })
+    expect(original.tasks?.map((task) => task.status)).toEqual(['completed', 'completed'])
+    expect(original.recovery.reason).toBe('retry_report_review')
+    const before = await f.counts()
+    await f.stop()
+    await f.start()
+    await f.release('fail-excerpt-review')
+    await page.reload()
+    await expect(page.getByTestId('live-report')).toHaveCount(0)
+    const retry = page.waitForRequest(
+      (request) => request.method() === 'POST' && request.url().includes('/recoveries/'),
+    )
+    await page.getByRole('button', { name: '重试审核', exact: true }).click()
+    const request = await retry
+    await expect(page.getByTestId('live-report')).toContainText(sample.claims.publicB)
+    const result = await f.completed(path)
+    const state = (
+      await (await f.get(`/threads/${live.threadId}/state/${result.checkpoint_id}`)).json()
+    ).values
+    expect(state.research_status).toBe('succeeded')
+    expect(state.report_run_id).toBe(result.run_id)
+    expect(state.report_reviews.at(-1)).toMatchObject({
+      passed: true,
+      report_sha256: originalState.report_reviews.at(-1).report_sha256,
+      review_model_reads: 1,
+    })
+    expect(state.source_evidence).toEqual(originalState.source_evidence)
+    expect(result.tasks).toEqual(original.tasks)
+    expect(result.event_run_id).toBe(original.event_run_id)
+    expect(result.attempts.at(-1)?.kind).toBe('review')
+    expect(await f.counts()).toEqual({
+      ...before,
+      'native-created': before['native-created'] + 1,
+      'excerpt-review': before['excerpt-review'] + 1,
+    })
+    const replay = await f.post(new URL(request.url()).pathname.replace(/^\/api/, ''), request.postDataJSON())
+    expect((await replay.json()).run_id).toBe(result.run_id)
+    expect(await f.runs(live.threadId)).toHaveLength(3)
+  } finally {
+    await f.finish()
+  }
+})
+
 test('report native: persisted partial stream survives restart and writer-only recovery', async ({
   page,
 }, info) => {
