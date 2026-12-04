@@ -120,6 +120,7 @@ class ReportReviewContext:
         self.prerequisites_absent_reason = ""
         self.excerpts_reviewed = False
         self.rejected_excerpts = {}
+        self.verified_excerpts = {}
 
     def consume_read(self):
         if self.reads >= 4:
@@ -194,12 +195,12 @@ def source_excerpt(anchor, evidence):
     raise ValueError("Source condition excerpt is outside the visible evidence or has changed")
 
 
-def release_decision_excerpt_issues(claims, support, evidence, *, already_rejected=()):
-    """Require the approval and version when a versioned proposal is the sole proof."""
+def release_decision_excerpt_issues(claims, support, evidence, *, complete=False):
+    """Check release proof and, before semantic review, add visible proposal fields."""
     issues = {}
     for claim, item in zip(claims, support):
         claim_id, text = claim["claim_id"], claim["text"]
-        if (claim_id in already_rejected or item.get("task_replies")
+        if (item.get("task_replies")
                 or not _OFFICIAL_SUPPORT.search(text) or _TENTATIVE_SUPPORT.search(text)):
             continue
         identities = {(anchor["url"], anchor["body_sha256"]) for anchor in item["evidence"]}
@@ -214,22 +215,33 @@ def release_decision_excerpt_issues(claims, support, evidence, *, already_reject
             if not (title and status and version):
                 continue
             proposal = re.escape(title[1])
-            approval = re.compile(rf"\b(?:accepts|approves)\s+{proposal}\b", re.I)
-            quotes = [source_excerpt(anchor, evidence) for anchor in item["evidence"]]
-            missing = [
-                description
+            approval = re.compile(rf"^[^\r\n]*\b(?:accepts|approves)\s+{proposal}\b[^\r\n]*", re.I | re.M)
+            anchors = item["evidence"]
+            quotes = [source_excerpt(anchor, evidence) for anchor in anchors]
+            missing = {
+                pattern: description
                 for pattern, description in (
                     (re.compile(rf"^{re.escape(status[0].rstrip())}[ \t]*\r?$", re.M), "正式状态"),
                     (re.compile(rf"^{re.escape(version[0].rstrip())}[ \t]*\r?$", re.M), "适用版本"),
                     (approval, f"对 {title[1]} 本身的批准决定"),
                 )
                 if not any(pattern.search(quote) for quote in quotes)
-            ]
-            if status[1].casefold() not in {"accepted", "active", "final", "approved"}:
-                missing.append("已获批准的状态")
-            if missing:
+            }
+            approved = status[1].casefold() in {"accepted", "active", "final", "approved"}
+            if (complete and missing and approved and len(anchors) + len(missing) <= 4
+                    and any(_OFFICIAL_SUPPORT.search(quote) for quote in quotes)):
+                # The excerpt audit must see the selected phase and the added
+                # fields together. A heading alone cannot supply the phase.
+                matches = [pattern.search(source["text"]) for pattern in missing]
+                if all(matches):
+                    anchors.extend(source_span(source, match.start(), match[0]) for match in matches)
+                    missing.clear()
+            details = list(missing.values())
+            if not approved:
+                details.append("已获批准的状态")
+            if details:
                 issues[claim_id] = (
-                    f"断言 {claim_id} 的原文摘录缺少{'、'.join(missing)}。"
+                    f"断言 {claim_id} 的原文摘录缺少{'、'.join(details)}。"
                     "请补齐同一来源内相应原文，或按已能证实的发布状态改写。"
                 )
             break
@@ -359,11 +371,15 @@ async def review_source_excerpts(model, claims, support, evidence, context):
             for check in sorted(decision.checks, key=lambda check: check.claim_id) if check.issue.strip()}
 
 
-def bind_revised_excerpts(decision, support, evidence, rejected_excerpts):
+def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, verified_excerpts=None):
     """Bind the final review to literal quotes within the remaining read budget."""
     issues = []
     for item, record in zip(sorted(decision.support, key=lambda item: item.claim_id), support):
         if record.get("task_replies"):
+            continue
+        claim_hash = record["claim_sha256"]
+        if verified_excerpts and claim_hash in verified_excerpts:
+            record["evidence"] = verified_excerpts[claim_hash]
             continue
         anchors = []
         for passage, anchor in zip(item.evidence, record["evidence"]):
@@ -381,7 +397,7 @@ def bind_revised_excerpts(decision, support, evidence, rejected_excerpts):
             anchors.append(source_span(source, start, quote))
         if len(anchors) != len(record["evidence"]):
             continue
-        rejected = rejected_excerpts.get(record["claim_sha256"], [])
+        rejected = rejected_excerpts.get(claim_hash, [])
         if anchors and all(
             any(anchor["url"] == previous["url"] and anchor["body_sha256"] == previous["body_sha256"]
                 and previous["start"] <= anchor["start"] and anchor["end"] <= previous["end"]
@@ -587,11 +603,18 @@ async def review_report(model, state, report):
             if context.excerpts_reviewed:
                 result["issues"].extend(bind_revised_excerpts(
                     decision, support, evidence, context.rejected_excerpts,
+                    verified_excerpts=context.verified_excerpts,
                 ))
                 result["issues"].extend(release_decision_excerpt_issues(claims, support, evidence).values())
             else:
+                release_issues = release_decision_excerpt_issues(claims, support, evidence, complete=True)
                 rejected = await review_source_excerpts(model, claims, support, evidence, context)
-                rejected.update(release_decision_excerpt_issues(claims, support, evidence, already_rejected=rejected))
+                for claim_id, issue in release_issues.items():
+                    rejected.setdefault(claim_id, issue)
+                context.verified_excerpts = {
+                    item["claim_sha256"]: item["evidence"] for item in support
+                    if item["evidence"] and not item.get("task_replies") and item["claim_id"] not in rejected
+                }
                 result["issues"].extend(rejected.values())
                 if rejected:
                     result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]

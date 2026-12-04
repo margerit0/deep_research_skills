@@ -259,6 +259,101 @@ def test_rejection_needs_no_complete_support_audit():
     assert result["passed"] is False and "source_support" not in result
 
 
+@pytest.mark.parametrize("selected_line,semantic_issue,passed", [
+    (7, "", True),
+    (7, "The selected phase does not establish this claim's scope.", False),
+    (8, "", False),
+])
+def test_release_metadata_is_added_to_supported_phase_before_excerpt_review(
+    selected_line, semantic_issue, passed,
+):
+    lines = [
+        "# PEP 2468 – Example proposal",
+        "Status:",
+        ":   Final",
+        "Python-Version:",
+        ":   3.14",
+        "The Steering Council accepts PEP 2468 with requirements.",
+        "Phase II would make the feature officially supported but still optional.",
+        "Note",
+    ]
+    with source_evidence.capture_source_evidence() as records:
+        source_evidence.record_source_evidence("https://peps.python.org/pep-2468", {
+            "raw_content": "\n".join(lines),
+        })
+    state = {"source_evidence": records, "sources": [{"url": records[0]["url"]}]}
+    report = "CPython 3.14 的该功能已正式支持，仍为可选。"
+    selection = {
+        "prerequisites": [],
+        "conditions": [{"condition": "The feature is optional.", "source": passage(7, 7)}],
+        "prerequisites_absent_reason": "No separate prerequisites.",
+    }
+    decision = {"passed": True, "issues": [],
+                "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+                "support": [{"claim_id": 1, "evidence": [passage(selected_line, selected_line)]}]}
+    invoke = AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection)),
+        AIMessage(content=json.dumps(decision)),
+        excerpt_checks(1, issues={1: semantic_issue}),
+    ])
+    review = asyncio.run(review_report(SimpleNamespace(ainvoke=invoke), state, report))
+
+    content = invoke.call_args.args[0][-1].content
+    (claim,) = json.loads(content.split("\n", 1)[1].rsplit("\n", 1)[0])
+    audited = [excerpt["text"].strip() for excerpt in claim["excerpts"]]
+    if selected_line == 7:
+        assert audited == [lines[6], "\n".join(lines[1:3]), "\n".join(lines[3:5]), lines[5]]
+    else:
+        assert audited == [lines[7]]
+    assert review["passed"] is passed and review["review_model_reads"] == 3
+    if passed:
+        assert [source_excerpt(anchor, {"sources": records}).strip()
+                for anchor in review["source_support"][0]["evidence"]] == audited
+    else:
+        assert "source_support" not in review
+
+
+@pytest.mark.parametrize("change_claim", [False, True])
+def test_revision_reuses_verified_excerpt_only_for_unchanged_claim(change_claim):
+    state = {**review_state(), "_report_review_context": ReportReviewContext()}
+    draft = "仅盐水中测得增益。[1] 内部密封可能需要检查。[1]"
+    revised = draft.replace("增益", "4% 增益") if change_claim else draft
+    initial = {"passed": True, "issues": [],
+               "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+               "support": [
+                   {"claim_id": 1, "evidence": [passage()]},
+                   {"claim_id": 2, "evidence": [passage(1, 1)]},
+               ]}
+    final = {**initial, "support": [
+        {"claim_id": 1, "evidence": [{**passage(1, 1), "quote": "Measured gain was 4%."}]},
+        {"claim_id": 2, "evidence": [
+            {**passage(3, 3), "quote": "Internal seals may require inspection."},
+        ]},
+    ]}
+    invoke = AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())),
+        AIMessage(content=json.dumps(initial)),
+        excerpt_checks(1, 2, issues={2: "The excerpt does not mention seals."}),
+        AIMessage(content=json.dumps(final)),
+    ])
+    model = SimpleNamespace(ainvoke=invoke)
+
+    async def review_both():
+        return await review_report(model, state, draft), await review_report(model, state, revised)
+
+    first, second = asyncio.run(review_both())
+    assert not first["passed"]
+    assert second["review_model_reads"] == 4
+    assert second["passed"] is not change_claim
+    if second["passed"]:
+        saved = second["source_support"][0]["evidence"][0]
+        assert source_excerpt(saved, {"sources": state["source_evidence"]}) == (
+            "Measured gain was 3%\nonly in saline water.\n"
+        )
+    else:
+        assert second["issues"] == ["断言 1 核验的引文无法在所选原文中唯一定位。"]
+
+
 @pytest.mark.parametrize("final_line,final_quote,passed", [
     (2, "Formally supported and still optional.", True),
     (1, "Note", False),
