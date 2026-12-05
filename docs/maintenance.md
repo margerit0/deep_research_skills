@@ -56,6 +56,8 @@ uv run --locked python -m deep_research.research_worker
 
 独立 Worker 通过 SQLite 事务领取任务，续租期间占用配额。进程退出且租约过期后，已提交的结果仍可读回，已领取但没有回执的任务标为回执未知。后端继续负责原生 run、检查点与报告流程。
 
+P0 / P1 的受控回归、线上对照和独立 Worker 中断复现见[合并验收记录](super-agent-verification.md)。
+
 `langgraph.json` 从项目根目录读取 `.env`。自行编写 Python 入口时，必须在导入任何研究图模块之前调用 `load_dotenv()`，因为模型会在模块导入阶段实例化：
 
 ```python
