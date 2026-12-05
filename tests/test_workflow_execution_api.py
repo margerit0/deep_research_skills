@@ -268,17 +268,17 @@ def test_native_acceptance_faults_and_lost_response_never_duplicate_runs(native,
 
 
 @pytest.mark.parametrize(
-    "point,safe",
+    "point,reason",
     [
-        ("clarify", True),
-        ("brief", True),
-        ("writer", True),
-        ("optimize_plan", False),
-        ("organize_notes", False),
-        ("search", False),
+        ("clarify", "model_call_may_repeat"),
+        ("brief", "model_call_may_repeat"),
+        ("writer", "model_call_may_repeat"),
+        ("optimize_plan", "research_node_not_resumable"),
+        ("organize_notes", "research_node_not_resumable"),
+        ("search", "continue_without_unknown_tasks"),
     ],
 )
-def test_native_restart_recovers_only_safe_bound_checkpoints(native, point, safe):
+def test_native_restart_recovers_only_safe_bound_checkpoints(native, point, reason):
     f = native
     revision = f.publish(document())
     f.pause(point)
@@ -292,13 +292,14 @@ def test_native_restart_recovers_only_safe_bound_checkpoints(native, point, safe
     f.start()
     receipt = f.get(submission["path"])
     assert receipt["status"] == "interrupted", receipt
-    assert receipt["recovery"]["allowed"] is safe, receipt
+    assert receipt["recovery"]["reason"] == reason
+    assert receipt["recovery"]["allowed"] is (reason != "research_node_not_resumable")
     events, page = f.events(submission, receipt)
     assert events and page["gap"] and page["unconfirmed_before_sequence"] == len(events)
     assert receipt["workflow_binding"] == accepted["workflow_binding"]
     assert receipt["configuration"] == original["values"]["effective_config"]
     before = f.counts(submission)
-    if safe:
+    if receipt["recovery"]["allowed"]:
         path = submission["path"] + f"/recoveries/{uuid4()}"
         body = {
             "research_id": submission["body"]["research_id"],
@@ -307,9 +308,23 @@ def test_native_restart_recovers_only_safe_bound_checkpoints(native, point, safe
         }
         recovered = f.post(path, body)
         assert f.post(path, body)["run_id"] == recovered["run_id"]
-        values = assert_report(f, submission, revision)
+        if point == "search":
+            assert receipt["recovery"]["node"] == "supervisor_subgraph"
+            original_task, = receipt["tasks"]
+            assert original_task["status"] == "receipt_unknown"
+            final = f.completed(submission)
+            assert final["tasks"] == [original_task]
+            values = f.state(submission)["values"]
+            assert values["research_status"] == "failed" and not values["final_report"]
+            assert {error["code"] for error in values["research_errors"]} == {
+                "researcher_receipt_unknown", "no_findings",
+            }
+            assert before["search"] == before["researcher"] == 1
+            assert f.counts(submission) == before
+        else:
+            values = assert_report(f, submission, revision)
+            assert f.counts(submission)[point] == before[point] + 1
         assert values["effective_config"] == receipt["configuration"]
-        assert f.counts(submission)[point] == before[point] + 1
         if point == "writer":
             assert f.counts(submission)["search"] == before["search"]
             assert f.counts(submission)["organize_notes"] == before["organize_notes"]
@@ -320,7 +335,6 @@ def test_native_restart_recovers_only_safe_bound_checkpoints(native, point, safe
         )
         assert len(f.runs(submission)) == 2
     else:
-        assert receipt["recovery"]["reason"] == "research_node_not_resumable"
         assert len(f.runs(submission)) == 1 and f.counts(submission) == before
 
 
