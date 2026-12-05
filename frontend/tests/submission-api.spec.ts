@@ -608,6 +608,52 @@ test('super agent: task answer resumes a pinned published workflow', async ({ re
   }
 })
 
+test('super agent: inbox restores two native researches and targets the inactive one', async ({ page }, info) => {
+  const f = await fixture(page.request, info, false, false, true)
+  try {
+    await f.release('worker-B')
+    await page.goto('/')
+    const studies = []
+    for (const label of ['收件箱甲', '收件箱乙']) {
+      await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill(`${label}。${sample.prompt}`)
+      const submitted = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/submissions/'))
+      await page.getByRole('button', { name: '发送消息' }).click()
+      const path = new URL((await submitted).url()).pathname.replace(/^\/api/, '')
+      const receipt = await f.completed(path)
+      const task = receipt.tasks?.find((task) => task.status === 'awaiting_input')
+      expect(task).toBeDefined()
+      studies.push({ path, receipt, task: task! })
+      await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input')
+      if (label === '收件箱甲') await page.getByRole('button', { name: '新研究', exact: true }).click()
+    }
+    const [first, second] = studies
+    expect(first.task.id).not.toBe(second.task.id)
+    await page.reload()
+    await page.getByRole('button', { name: '收件箱 2 项待答' }).click()
+    const inbox = page.getByRole('dialog', { name: '任务收件箱' })
+    await expect(inbox.getByRole('link', { name: /B.*收件箱乙.*等你回答/ })).toBeVisible()
+    await inbox.getByRole('link', { name: /B.*收件箱甲.*等你回答/ }).click()
+    const detail = page.getByRole('dialog', { name: '任务详情' })
+    await expect(detail.getByText(sample.question)).toBeVisible()
+    await detail.getByRole('textbox', { name: '给此任务的补答' }).fill(sample.answer)
+    const answer = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/submissions/'))
+    await detail.getByRole('button', { name: '提交补答' }).click()
+    const request = await answer
+    expect(request.postDataJSON()).toMatchObject({
+      task_id: first.task.id, research_id: first.receipt.research_id, expected_turn_id: first.receipt.turn_id,
+    })
+    const result = await f.completed(new URL(request.url()).pathname.replace(/^\/api/, ''))
+    expect(result.tasks?.find((task) => task.id === first.task.id)?.status).toBe('completed')
+    await expect(detail.getByRole('heading', { name: 'B', exact: true })).toBeVisible()
+    await expect(detail.getByText('B 受控结论', { exact: false })).toBeVisible()
+    await expect(detail.getByRole('link', { name: 'B', exact: true })).toHaveAttribute('href', sample.sources.B.url)
+    expect((await f.completed(second.path)).tasks).toEqual(second.receipt.tasks)
+    expect(await f.counts()).toMatchObject({ 'worker-A': 2, 'worker-B': 3, 'search-A': 2, 'search-B': 1 })
+  } finally {
+    await f.finish()
+  }
+})
+
 test('report native: resume a timed-out review without rewriting or researching', async ({ page }, info) => {
   const f = await fixture(page.request, info, false, false, true)
   try {
