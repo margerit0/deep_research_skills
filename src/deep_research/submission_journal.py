@@ -200,6 +200,21 @@ class SubmissionJournal:
                     )
                 """)
                 db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_manager_batches (
+                        thread_id TEXT NOT NULL, research_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                        iteration INTEGER NOT NULL, batch INTEGER NOT NULL, plan TEXT NOT NULL,
+                        PRIMARY KEY(thread_id, research_id, turn_id, iteration, batch),
+                        FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id)
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_task_reassignments (
+                        task_id TEXT PRIMARY KEY, turn_id TEXT NOT NULL, batch INTEGER NOT NULL, approach TEXT NOT NULL,
+                        reason TEXT NOT NULL, previous_attempt TEXT NOT NULL,
+                        FOREIGN KEY(task_id) REFERENCES research_tasks(id)
+                    )
+                """)
+                db.execute("""
                     CREATE TABLE IF NOT EXISTS report_review_steps (
                         thread_id TEXT NOT NULL, turn_id TEXT NOT NULL,
                         step_hash TEXT NOT NULL, decision TEXT NOT NULL,

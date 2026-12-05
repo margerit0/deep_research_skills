@@ -40,6 +40,7 @@ class ResearcherState(TypedDict):
     successful_searches: dict[str, str]
     planned_clarification_question: str
     clarification_question: str
+    evidence_missing: bool
 
 class ResearcherOutputState(TypedDict):
     """
@@ -55,6 +56,7 @@ class ResearcherOutputState(TypedDict):
     source_evidence: list[SourceEvidence]
     research_errors: list[ResearchError]
     clarification_question: str
+    evidence_missing: bool
 
 # ===== 结构化输出模式 (STRUCTURED OUTPUT SCHEMAS) =====
 

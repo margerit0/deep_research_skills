@@ -302,6 +302,64 @@ class ResearchTasks:
             raise SubmissionConflict("research_task_missing")
         return row
 
+    def manager_candidates(self, task_ids):
+        with self.journal.connection() as db:
+            candidates = []
+            for task_id in task_ids:
+                row = self.task(db, task_id)
+                result = json.loads(row["result"]) if row["result"] else {}
+                reassigned = db.execute(
+                    "SELECT 1 FROM research_task_reassignments WHERE task_id=?", (task_id,)
+                ).fetchone()
+                candidates.append({
+                    "task_id": task_id, "topic": row["topic"], "status": row["status"],
+                    "finding": (result.get("compressed_research") or "")[:1200],
+                    "sources": [source["url"] for source in result.get("sources", [])][:5],
+                    "can_reassign": row["status"] == "failed" and bool(result.get("evidence_missing"))
+                    and not reassigned and not row["answer_turn"] and not self.answer_id,
+                })
+            return candidates
+
+    def manager_batch(self, iteration, batch):
+        with self.journal.connection() as db:
+            row = db.execute(
+                """SELECT plan FROM research_manager_batches
+                   WHERE thread_id=? AND research_id=? AND turn_id=? AND iteration=? AND batch=?""",
+                (*self.scope, self.turn_id, iteration, batch),
+            ).fetchone()
+            return json.loads(row["plan"]) if row else None
+
+    def save_manager_batch(self, iteration, batch, plan):
+        with self.journal.connection() as db:
+            for change in plan["reassign"]:
+                task_id = change["task_id"]
+                row = self.task(db, task_id)
+                if row["status"] != "failed" or row["answer_turn"] or not json.loads(row["result"] or "{}").get("evidence_missing"):
+                    raise SubmissionConflict("research_task_reassignment_conflict")
+                db.execute(
+                    "INSERT INTO research_task_reassignments VALUES (?, ?, ?, ?, ?, ?)",
+                    (task_id, self.turn_id, batch, change["approach"], change["reason"],
+                     json.dumps(dict(row), ensure_ascii=False)),
+                )
+                db.execute("UPDATE research_tasks SET status='pending', owner=NULL, result=NULL WHERE id=?", (task_id,))
+            db.execute(
+                "INSERT INTO research_manager_batches VALUES (?, ?, ?, ?, ?, ?)",
+                (*self.scope, self.turn_id, iteration, batch, json.dumps(plan, ensure_ascii=False)),
+            )
+
+    def reassigned_approach(self, task_id):
+        with self.journal.connection() as db:
+            row = db.execute("SELECT approach FROM research_task_reassignments WHERE task_id=?", (task_id,)).fetchone()
+            return row["approach"] if row else None
+
+    def batch_task_ids(self, task_ids, batch):
+        with self.journal.connection() as db:
+            later = {row["task_id"] for row in db.execute(
+                "SELECT task_id FROM research_task_reassignments WHERE turn_id=? AND batch>?",
+                (self.turn_id, batch),
+            )}
+            return [task_id for task_id in task_ids if task_id not in later]
+
     def claim(self, task_id):
         with self.journal.connection() as db:
             row = self.task(db, task_id)

@@ -39,6 +39,7 @@ from deep_research.research_requirements import (
 from deep_research.source_evidence import merge_source_evidence
 from deep_research.prompts import lead_researcher_prompt
 from deep_research.research_events import emit_research_event, researcher_task
+from deep_research.research_manager import ManagerDecision, manage_round, manager_enabled
 from deep_research.research_tasks import current_tasks
 from deep_research.research_agent_skills import researcher_agent_skills as researcher_agent
 from deep_research.state_multi_agent_supervisor import (
@@ -141,6 +142,13 @@ async def initial_delegation_fallback(state):
          "args": delegation.model_dump(exclude_none=True)}
         for delegation in plan.delegations
     ])
+
+
+async def manager_decision(prompt):
+    return await asyncio.to_thread(
+        invoke_with_structured_output_fallback, selected_model("SUPERVISOR", supervisor_model),
+        ManagerDecision, prompt, strategy="json_object",
+    )
 
 # ===== 监督者节点 (SUPERVISOR NODES) =====
 
@@ -261,9 +269,15 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         return _finish(state, supervisor_messages, errors)
 
     tasks = current_tasks()
-    results = await asyncio.gather(
-        *[investigate(state, call, tasks) for call in research_calls], return_exceptions=True
-    )
+    if tasks and research_calls and manager_enabled():
+        results = await manage_round(
+            tasks, iteration, research_calls, get_notes_from_tool_calls(supervisor_messages)[-3:],
+            lambda call: investigate(state, call, tasks), manager_decision,
+        )
+    else:
+        results = await asyncio.gather(
+            *[investigate(state, call, tasks) for call in research_calls], return_exceptions=True
+        )
     waiting = False
     unknown_receipt = False
     for call, delivery in zip(research_calls, results):
@@ -344,6 +358,8 @@ async def investigate(state, call, tasks):
         if planned_question:
             messages.append(AIMessage(content=planned_question))
         messages.append(HumanMessage(content=answer))
+    if tasks and (approach := tasks.reassigned_approach(task_id)):
+        messages.append(HumanMessage(content="保持原任务及来源约束，采用以下补充取证办法。\n" + approach))
     constraints = constraints_for(state)
     if tasks:
         task_urls = resolve_constraints([topic, answer or ""])["allowed_source_urls"]
@@ -390,6 +406,8 @@ async def investigate(state, call, tasks):
         else:
             status = "completed" if is_research_note(content) else "failed"
             output["compressed_research"] = content
+            if result.get("evidence_missing") and not sources:
+                output["evidence_missing"] = True
         if tasks:
             tasks.finish(task_id, status, output)
         if status != "awaiting_input":

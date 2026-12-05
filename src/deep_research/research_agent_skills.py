@@ -268,6 +268,7 @@ def compress_research(state: ResearcherState) -> dict:
             "raw_notes": ["\n".join(raw_notes)],
             "sources": sources,
             "source_evidence": [],
+            "evidence_missing": True,
         }
 
     system_message = compress_research_system_prompt.format(date=get_today_str()) + requirements_context(state)

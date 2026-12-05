@@ -446,6 +446,77 @@ def test_workers_share_exact_page_reads(harness, tmp_path, monkeypatch, scenario
             assert producers == {saved_a["id"]}
 
 
+@pytest.mark.parametrize("mode", ["baseline", "manager", "missing_feedback"])
+def test_manager_orders_pending_work_and_only_reassigns_confirmed_evidence_failure(harness, tmp_path, monkeypatch, mode):
+    from deep_research.research_manager import ManagerDecision
+    from deep_research.research_tasks import ResearchTasks, read_tasks
+    from deep_research.submission_journal import SubmissionJournal
+
+    monkeypatch.setenv("ATLAS_RESEARCH_WORKER_CONCURRENCY", "1")
+    monkeypatch.setenv("ATLAS_RESEARCH_MANAGER", "0" if mode == "baseline" else "1")
+    state = {"research_brief": "Check facts A, B and C", "supervisor_messages": [HumanMessage(content="Check A, B and C")]}
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "study", "text": "Check A, B and C"})
+    tasks = ResearchTasks(journal, "thread", record, state)
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: tasks)
+    calls = [{"id": name, "name": "ConductResearch", "args": {"research_topic": name}} for name in "ABC"]
+    harness.planner.side_effect = [AIMessage(content="", tool_calls=calls), AIMessage(content="", tool_calls=[
+        {"id": "stop", "name": "ResearchComplete", "args": {}},
+    ])]
+    ids = {name: tasks.task_id(1, name) for name in "ABC"}
+    invocations = []
+
+    async def research(worker_state):
+        assert len(invocations) < 4  # Same Worker call budget in all variants.
+        topic = worker_state["research_topic"]
+        invocations.append(topic)
+        if topic == "A" and invocations.count("A") == 1:
+            return {"compressed_research": "## 研究未完成\n缺少原始材料", "evidence_missing": True}
+        if topic == "A":
+            assert "Read the appendix" in worker_state["researcher_messages"][-1].content
+        return {"compressed_research": f"Finding {topic}", "sources": [SOURCE], "source_evidence": [{
+            "url": SOURCE["url"], "body_sha256": topic, "text": f"Evidence for {topic}",
+        }]}
+
+    async def decide(prompt):
+        if mode == "missing_feedback":
+            raise RuntimeError("no response")
+        assert "缺少原始材料" in prompt
+        return ManagerDecision.model_validate({
+            "priority": [ids["C"], ids["A"], ids["B"]],
+            "reassign": [{"task_id": ids[name], "approach": "Read the appendix", "reason": "Primary evidence missing"}
+                         for name in "AC"],
+        })
+
+    manager = AsyncMock(side_effect=decide)
+    monkeypatch.setattr(supervisor, "manager_decision", manager)
+    harness.researcher.side_effect = research
+    result = invoke(supervisor.supervisor_agent.ainvoke(state))
+    receipts = read_tasks(journal, "thread", "study")
+    supported = {entry["text"] for entry in result["source_evidence"]}
+    assert [receipt["id"] for receipt in receipts] == list(ids.values())
+    if mode == "manager":
+        assert result["supervisor_status"] == "completed"
+        assert invocations == ["A", "C", "A", "B"]
+        assert supported == {"Evidence for A", "Evidence for B", "Evidence for C"}
+        with journal.connection() as db:
+            row, = db.execute("SELECT * FROM research_task_reassignments").fetchall()
+        assert row["task_id"] == ids["A"] and row["reason"] == "Primary evidence missing"
+        assert json.loads(row["previous_attempt"])["status"] == "failed"
+    else:
+        assert result["supervisor_status"] == "partial"
+        assert invocations == ["A", "B", "C"]
+        assert supported == {"Evidence for B", "Evidence for C"}
+        if mode == "missing_feedback":
+            assert tasks.manager_batch(1, 1)["feedback"] == "unavailable"
+    counts = len(invocations), manager.await_count, harness.planner.await_count
+    assert counts == {"baseline": (3, 0, 2), "manager": (4, 2, 2), "missing_feedback": (3, 3, 2)}[mode]
+
+    replay = invoke(supervisor.supervisor_agent.ainvoke(state))
+    assert replay["source_evidence"] == result["source_evidence"]
+    assert (len(invocations), manager.await_count, harness.planner.await_count) == counts
+
+
 @pytest.mark.parametrize("summary_interrupted", [False, True])
 def test_source_conditions_and_conflicts_reach_writer_through_real_nodes(
     harness, monkeypatch, summary_interrupted
