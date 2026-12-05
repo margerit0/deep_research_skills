@@ -429,12 +429,13 @@ test('super agent: keep external Worker leases across backend restart and skip a
   }
 })
 
-test('super agent: publish from retrieved sources after compression times out', async ({
+test('super agent: recover a saved audit after compression times out and review drops support', async ({
   page,
 }, info) => {
   const f = await fixture(page.request, info, false, false, true)
   try {
     await f.failCompression()
+    await f.pause('omit-claim-support')
     await f.release('worker-B')
     await page.goto('/')
     const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
@@ -457,28 +458,82 @@ test('super agent: publish from retrieved sources after compression times out', 
     const sent = await reply
     const path = new URL(sent.url()).pathname.replace(/^\/api/, '')
     expect(sent.postDataJSON().task_id).toBe(before.tasks![1].id)
-    const delivered = await f.completed(path)
-    expect(delivered.tasks?.map(({ id, status }) => [id, status])).toEqual(
+    const original = await f.completed(path)
+    expect(original.tasks?.map(({ id, status }) => [id, status])).toEqual(
       before.tasks!.map(({ id }) => [id, 'failed']),
     )
-    expect(delivered.tasks?.[1].source_evidence).toMatchObject([sample.sources.B])
+    expect(original.tasks?.[1].source_evidence).toMatchObject([sample.sources.B])
+    const readState = async (receipt: SubmissionReceipt) =>
+      (await (await f.get(`/threads/${live.threadId}/state/${receipt.checkpoint_id}`)).json()).values
+    const draft = await readState(original)
+    expect(draft).toMatchObject({
+      research_status: 'partial', research_phase: 'writing', final_report: '',
+    })
+    expect(draft.report_reviews).toMatchObject([
+      {
+        status: 'unavailable', error_type: 'ReportReviewFormatError',
+        diagnostics: { validation_error_types: ['incomplete_claim_support'] },
+      },
+    ])
+    expect(original.recovery).toMatchObject({ allowed: true, reason: 'retry_report_review' })
     const report = page.getByTestId('live-report')
+    await expect(report).toHaveCount(0)
+    const calls = await f.counts()
+    expect(calls).toMatchObject({
+      'worker-A': 1, 'worker-B': 2, 'search-A': 1, 'search-B': 1,
+      compression: 2, writer: 1, review: 2, 'condition-selection': 1,
+    })
+
+    await f.pause('before-create')
+    const retry = page.waitForRequest(
+      (request) => request.method() === 'POST' && request.url().includes('/recoveries/'),
+    )
+    await page.getByRole('button', { name: '重试审核', exact: true }).click()
+    const request = await retry
+    const recoveryPath = new URL(request.url()).pathname.replace(/^\/api/, '')
+    const body = request.postDataJSON()
+    expect(body).toEqual({
+      research_id: original.research_id,
+      parent_run_id: original.run_id,
+      checkpoint_id: original.checkpoint_id,
+    })
+    await f.entered('before-create')
+    await f.stop()
+    await f.release('before-create')
+    await f.release('omit-claim-support')
+    await f.start()
+    await page.reload()
+    const pending = (await (await f.get(path)).json()) as SubmissionReceipt
+    expect(pending.status).toBe('retryable')
+    expect(pending.attempts.at(-1)).toMatchObject({
+      attempt_id: recoveryPath.split('/').at(-1), kind: 'review',
+    })
+    await expect(report).toHaveCount(0)
+    expect(await f.counts()).toEqual(calls)
+    await page.getByRole('button', { name: '重试同一提交', exact: true }).click()
+    const delivered = await f.completed(path)
+    expect(delivered.run_id).toBe(pending.run_id)
+    expect(delivered.tasks).toEqual(original.tasks)
+    expect(delivered.event_run_id).toBe(original.event_run_id)
     await expect(report).toContainText(sample.claims.condition)
     await expect(report).toContainText(sample.claims.publicB)
     await expect(report).toContainText(sample.claims.userB)
     await expect(report.locator('[data-reviewed="user"]')).toHaveText('来自用户补答')
 
-    const state = (await (await f.get(`/threads/${live.threadId}/state`)).json()).values
+    const state = await readState(delivered)
     expect(state.research_status).toBe('partial')
     expect(state.research_phase).toBe('complete')
     expect(state.notes).toEqual([])
+    expect(state.source_evidence).toEqual(draft.source_evidence)
     expect(state.research_errors.map(({ code }: { code: string }) => code)).toEqual([
       'compression_failed',
       'compression_failed',
     ])
     expect(state.report_reviews).toMatchObject([
+      draft.report_reviews[0],
       {
         passed: true,
+        report_sha256: draft.report_reviews[0].report_sha256,
         source_support: [
           { evidence: [{ url: sample.sources.A.url }] },
           { evidence: [{ url: sample.sources.B.url }] },
@@ -489,14 +544,17 @@ test('super agent: publish from retrieved sources after compression times out', 
         ],
       },
     ])
-    expect(await f.counts()).toMatchObject({
-      'worker-A': 1,
-      'worker-B': 2,
-      'search-A': 1,
-      'search-B': 1,
-      compression: 2,
-      writer: 1,
+    const after = await f.counts()
+    expect(after).toEqual({
+      ...calls, 'native-created': calls['native-created'] + 1, review: calls.review + 1, 'excerpt-review': 1,
     })
+    const replay = await f.post(recoveryPath, body)
+    expect(replay.ok()).toBe(true)
+    expect((await replay.json()).run_id).toBe(delivered.run_id)
+    await page.reload()
+    await expect(report.locator('[data-reviewed="user"]')).toBeVisible()
+    expect(await f.counts()).toEqual(after)
+    expect(await f.runs(live.threadId)).toHaveLength(3)
   } finally {
     await f.finish()
   }

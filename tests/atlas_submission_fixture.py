@@ -205,6 +205,8 @@ def fixed_report(messages):
         return AIMessage(content=json.dumps({"checks": checks}), response_metadata={"finish_reason": "stop"})
     if "<Claims to check>" in prompt:
         count("review")
+        if waiting("omit-claim-support"):
+            return AIMessage(content='{"passed":true,"issues":[]}', response_metadata={"finish_reason": "stop"})
         claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>")[0])
         support = []
         for claim in claims:

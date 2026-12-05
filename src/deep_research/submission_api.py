@@ -216,17 +216,33 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         not completed_state(record, attempt, snapshot)
         or values.get("research_status") != "partial"
         or values.get("research_phase") != "writing"
-        or values.get("supervisor_status") != "completed"
-        or any(task["status"] != "completed" for task in tasks)
         or record.get("workflow_binding")
         or not reviews
     ):
         return None
+    research_completed = values.get("supervisor_status") == "completed" and all(
+        task["status"] == "completed" for task in tasks
+    )
     review = reviews[-1]
-    if review.get("status") == "unavailable" and review.get("error_type") == "ReportReviewRequestError":
+    if review.get("status") == "unavailable" and (
+        review.get("error_type") == "ReportReviewRequestError"
+        or (
+            review.get("error_type") == "ReportReviewFormatError"
+            and (review.get("diagnostics") or {}).get("validation_error_types")
+            == ["incomplete_claim_support"]
+        )
+    ):
+        # A partial report can still use original text from settled Worker tasks.
+        if not research_completed and not (
+            values.get("supervisor_status") == "partial"
+            and tasks
+            and all(task["status"] in {"completed", "failed"} for task in tasks)
+            and has_compression_fallback(values)
+        ):
+            return None
         reason = "retry_report_review"
     elif (
-        review.get("status") == "completed" and review.get("passed") is False
+        research_completed and review.get("status") == "completed" and review.get("passed") is False
         and review.get("rejected_source_support") and report_source_origins()
     ):
         reason = "add_report_evidence"
@@ -423,7 +439,9 @@ async def dispatch(conn, journal, record, headers):
     if attempt["kind"] == "review":
         snapshot = await read_snapshot(conn, record["thread_id"])
         parent = review_candidate_attempt(record)
-        tasks = read_tasks(journal, record["thread_id"], record["research_id"])
+        tasks = read_tasks(
+            journal, record["thread_id"], record["research_id"], turn_id=record["turn_id"],
+        )
         boundary = report_review_boundary(record, parent, snapshot, tasks)
         if not boundary or boundary["checkpoint_id"] != attempt["checkpoint_id"]:
             raise SubmissionConflict("recovery_checkpoint_changed")

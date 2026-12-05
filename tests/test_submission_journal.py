@@ -141,6 +141,56 @@ def test_semantic_review_recovery_requires_missing_proof_and_configured_origin(j
     assert report_review_boundary(record, attempt, snapshot, tasks) is None
 
 
+@pytest.mark.parametrize("issue", [
+    None, "no_tasks", "awaiting_input", "receipt_unknown", "snippet", "invalid_source_range",
+    "candidate_missing", "configuration_changed",
+])
+def test_partial_research_can_retry_incomplete_review_with_saved_sources(journal, monkeypatch, issue):
+    record = reserve(journal)
+    attempt = record["attempts"][0]
+    url = "https://example.com/public"
+    body_field = "content" if issue == "snippet" else "raw_content"
+    with capture_source_evidence() as records:
+        record_source_evidence(url, {body_field: "Retrieved public text."})
+    review = {
+        "status": "unavailable", "error_type": "ReportReviewFormatError",
+        "diagnostics": {"validation_error_types": [
+            "invalid_source_range" if issue == "invalid_source_range" else "incomplete_claim_support"
+        ]},
+    }
+    snapshot = SimpleNamespace(
+        values={
+            "active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
+            "research_status": "partial", "research_phase": "writing", "supervisor_status": "partial",
+            "report_reviews": [review], "sources": [{"url": url}], "source_evidence": records,
+            "research_errors": [{"code": "compression_failed"}],
+        },
+        next=(), config={"configurable": {"checkpoint_id": "checkpoint"}},
+        metadata={"run_id": attempt["run_id"]},
+    )
+    tasks = [] if issue == "no_tasks" else [
+        {"status": "completed"}, {"status": issue if issue in {"awaiting_input", "receipt_unknown"} else "failed"},
+    ]
+    if issue == "configuration_changed":
+        snapshot.values["effective_config"] = {"models": []}
+
+    def candidate(identity, attempt_id, saved_review):
+        assert identity == submission_api.EventIdentity(
+            record["thread_id"], attempt["run_id"], record["research_id"], record["turn_id"],
+        )
+        assert attempt_id == attempt["attempt_id"]
+        assert saved_review is review
+        return None if issue == "candidate_missing" else "Saved draft."
+
+    monkeypatch.setattr(submission_api, "load_report_candidate", candidate)
+    result = report_review_boundary(record, attempt, snapshot, tasks)
+    if issue is None:
+        assert result == {"allowed": True, "checkpoint_id": "checkpoint",
+                          "node": "final_report_generation", "reason": "retry_report_review"}
+    else:
+        assert result is None
+
+
 def test_recovery_entry_cannot_silently_start_a_different_node(journal):
     record = reserve(journal)
     record = journal.reserve_recovery(
