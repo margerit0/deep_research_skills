@@ -738,10 +738,10 @@ export function useLiveResearch(
     }
   }
 
-  async function send(thread: Thread, taskId?: string) {
+  async function send(thread: Thread, taskId?: string, reply?: string) {
     let config = connection.config
     const live = thread.live
-    const prompt = thread.draft.trim()
+    const prompt = (reply ?? thread.draft).trim()
     const last = live?.researches.at(-1)
     if (!config || !live || !prompt || sending.current.has(thread.id) || last?.status === 'running')
       return
@@ -888,7 +888,13 @@ export function useLiveResearch(
     // Durable outbox BEFORE either POST. If storage fails, there is no network write.
     if (
       !commitRef.current(
-        { type: 'live', threadId: thread.id, research, submission: true, clearDraft: thread.draft },
+        {
+          type: 'live',
+          threadId: thread.id,
+          research,
+          submission: true,
+          clearDraft: reply === undefined ? thread.draft : undefined,
+        },
         true,
       )
     ) {
@@ -962,6 +968,18 @@ export function useLiveResearch(
       sending.current.delete(thread.id)
       void refresh(thread.id)
     }
+  }
+
+  function replyToTask(threadId: string, researchId: string, taskId: string, text: string) {
+    const thread = current.current.threads.find((item) => item.id === threadId)
+    const last = thread?.live?.researches.at(-1)
+    if (
+      thread &&
+      last?.id === researchId &&
+      last.status === 'awaiting_input' &&
+      last.execution?.tasks?.some((task) => task.id === taskId && task.status === 'awaiting_input')
+    )
+      return send(thread, taskId, text)
   }
 
   async function retrySubmission(threadId: string) {
@@ -1057,7 +1075,8 @@ export function useLiveResearch(
       const attempted = pending
       const sourceError =
         attempted?.turns.at(-1)?.recoveryRequest?.reportSourceUrl &&
-        error instanceof submissions.SubmissionError && sourceErrors[error.reason]
+        error instanceof submissions.SubmissionError &&
+        sourceErrors[error.reason]
       if (sourceError && attempted) {
         const turns = attempted.turns.map((turn, index) =>
           index === attempted.turns.length - 1 ? { ...turn, recoveryRequest: undefined } : turn,
@@ -1141,6 +1160,7 @@ export function useLiveResearch(
     connection,
     sync,
     send,
+    replyToTask,
     refresh,
     connect,
     eventConnections,

@@ -5,6 +5,7 @@ import { Conversation } from './components/Conversation'
 import { Graph } from './components/Graph'
 import { Icon } from './components/Icon'
 import { DemoPlayer } from './components/DemoPlayer'
+import { ResearchInbox } from './components/ResearchInbox'
 import './apple.css'
 import './app.css'
 import './demo.css'
@@ -133,6 +134,7 @@ export default function App() {
                 </div>
               </div>
               <span className="cw-spacer" />
+              {!demo.active && <ResearchInbox controller={controller} />}
               {!demo.active && !isLive && (
                 <button
                   type="button"

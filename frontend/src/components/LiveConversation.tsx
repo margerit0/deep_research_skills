@@ -17,7 +17,7 @@ import { LiveReportDraft } from './LiveReportDraft'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
 
-function ReportText({ children }: { children: string }) {
+export function ReportText({ children }: { children: string }) {
   return (
     <Suspense fallback={<p className="cw-muted">正在排版报告…</p>}>
       <MarkdownReport>{children}</MarkdownReport>
@@ -198,6 +198,11 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     <strong>
                       {task.topic} · {researchTaskPresentation[task.status].caption}
                     </strong>
+                    {(task.status === 'awaiting_input' || task.status === 'completed') && (
+                      <a className="cw-quiet" href={`#tasks/${thread.id}/${run.id}/${task.id}`}>
+                        打开任务
+                      </a>
+                    )}
                     {task.question && <p>{task.question}</p>}
                     {task.note && (
                       <details>

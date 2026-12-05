@@ -35,6 +35,7 @@ async function managedBackend(page: Page) {
     snapshot?: GraphValues
   }
   const entries = new Map<string, Entry>()
+  const tasks = new Map<string, NonNullable<SubmissionReceipt['tasks']>>()
   const posts: { turn: string; body: unknown }[] = []
   const recoveries: { id: string; body: unknown }[] = []
   const checkpoint = crypto.randomUUID()
@@ -72,6 +73,7 @@ async function managedBackend(page: Page) {
             : 'research_node_not_resumable'
           : 'accepted',
       retry_allowed: false,
+      tasks: tasks.get(entry.turn),
       attempts: entry.attempts,
       recovery:
         control.interrupted && control.recoverable && !missing
@@ -195,7 +197,7 @@ async function managedBackend(page: Page) {
       'running',
     )
   }
-  return { ...fake, control, posts, recoveries, interrupt }
+  return { ...fake, control, posts, recoveries, interrupt, tasks }
 }
 
 const status = (page: Page) => page.getByTestId('live-status').last()
@@ -228,6 +230,78 @@ async function prepared(page: Page) {
   await expect(note(page)).toContainText('已完成的检索不会重跑')
   return fake
 }
+
+test('task inbox restores both researches and answers only the selected task', async ({ page }) => {
+  const fake = await managedBackend(page)
+  const taskA = crypto.randomUUID()
+  const taskB = crypto.randomUUID()
+  await page.goto('/')
+  const composer = page.getByRole('textbox', { name: '研究问题或补充要求' })
+  for (const [index, task] of [taskA, taskB].entries()) {
+    await composer.fill(`研究 ${index + 1}`)
+    await page.getByRole('button', { name: '发送消息' }).click()
+    await expect.poll(() => fake.posts.length).toBe(index + 1)
+    fake.tasks.set(fake.posts[index].turn, [
+      {
+        id: task,
+        topic: `任务 ${index + 1}`,
+        status: 'awaiting_input',
+        question: `问题 ${index + 1}`,
+        note: null,
+        sources: [],
+        source_evidence: [],
+      },
+    ])
+    fake.clarify()
+    await refresh(page)
+    await expect(page.getByTestId('research-task')).toHaveText(new RegExp(`问题 ${index + 1}`))
+    if (index === 0) await page.getByRole('button', { name: '新研究', exact: true }).click()
+  }
+  await page.getByRole('button', { name: '研究 1', exact: true }).click()
+
+  await page.reload()
+  await page.getByRole('button', { name: /收件箱/ }).click()
+  const inbox = page.getByRole('dialog', { name: '任务收件箱' })
+  await expect(inbox.getByRole('link', { name: /任务 1.*研究 1/ })).toBeVisible()
+  await inbox.getByRole('link', { name: /任务 2.*研究 2/ }).click()
+  const detail = page.getByRole('dialog', { name: '任务详情' })
+  await expect(detail.getByText('问题 2')).toBeVisible()
+  await detail.getByRole('textbox', { name: '给此任务的补答' }).fill('只回答第二项')
+  await detail.getByRole('button', { name: '提交补答' }).click()
+  await expect.poll(() => fake.posts.length).toBe(3)
+  expect(fake.posts[2].body).toMatchObject({
+    research_id: (fake.posts[1].body as { research_id: string }).research_id,
+    expected_turn_id: fake.posts[1].turn,
+    task_id: taskB,
+    text: '只回答第二项',
+  })
+  expect(fake.runs.map((run) => run.thread_id)).toEqual([
+    fake.runs[0].thread_id,
+    fake.runs[1].thread_id,
+    fake.runs[1].thread_id,
+  ])
+  const url = 'https://example.com/task-b'
+  fake.tasks.set(fake.posts[2].turn, [
+    {
+      id: taskB,
+      topic: '任务 2',
+      status: 'completed',
+      question: null,
+      note: '第二项的独立结论',
+      sources: [{ title: '第二项来源', url }],
+      source_evidence: [{ url, text: '第二项的来源原文' }],
+    },
+  ])
+  fake.succeed()
+  await expect(detail.getByText('第二项的独立结论')).toBeVisible()
+  await expect(detail.getByRole('link', { name: '第二项来源' })).toHaveAttribute('href', url)
+  await detail.getByText('查看原文').click()
+  await expect(detail.getByText('第二项的来源原文')).toBeVisible()
+  await page.reload()
+  await expect(detail.getByText('第二项的独立结论')).toBeVisible()
+  await detail.getByRole('link', { name: '返回收件箱' }).click()
+  await expect(inbox.getByRole('link', { name: /任务 1.*等你回答/ })).toBeVisible()
+})
 
 async function configurable(page: Page) {
   const fake = await managedBackend(page)

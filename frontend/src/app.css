@@ -49,6 +49,64 @@ button {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+#atlas-conversation-workspace .cw-inbox-entry {
+  white-space: nowrap;
+}
+#atlas-conversation-workspace .cw-inbox-count {
+  min-width: 20px;
+  text-align: center;
+  border-radius: 999px;
+  background: var(--cw-accent-soft);
+  color: var(--cw-accent-text);
+  font-variant-numeric: tabular-nums;
+}
+#atlas-conversation-workspace .cw-inbox {
+  width: min(620px, calc(100% - 24px));
+  max-height: 85dvh;
+  padding: 20px;
+  border: 1px solid var(--cw-line);
+  border-radius: var(--cw-radius);
+  color: var(--cw-text);
+  background: var(--cw-solid);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#atlas-conversation-workspace .cw-inbox::backdrop {
+  background: #10101566;
+}
+#atlas-conversation-workspace .cw-inbox a {
+  color: var(--cw-accent-text);
+}
+#atlas-conversation-workspace .cw-inbox-list {
+  list-style: none;
+  margin: 12px 0 0;
+  padding: 0;
+}
+#atlas-conversation-workspace .cw-inbox-list a {
+  display: grid;
+  gap: 2px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--cw-line);
+  text-decoration: none;
+}
+#atlas-conversation-workspace .cw-inbox-list a:hover > :first-child {
+  text-decoration: underline;
+}
+#atlas-conversation-workspace .cw-inbox-detail {
+  display: grid;
+  gap: 10px;
+  margin-top: 16px;
+}
+#atlas-conversation-workspace .cw-inbox-detail textarea {
+  display: block;
+  width: 100%;
+  min-height: 90px;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--cw-edge);
+  border-radius: 6px;
+  background: var(--cw-input);
+}
 #atlas-conversation-workspace .cw-sidebar {
   min-height: 0;
 }
