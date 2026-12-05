@@ -35,19 +35,25 @@ def manager_enabled():
     return os.getenv("ATLAS_RESEARCH_MANAGER", "1") == "1"
 
 
-async def plan_batch(candidates, earlier, limit, decide):
+async def plan_batch(candidates, earlier, limit, decide, previous):
     pending = [row["task_id"] for row in candidates if row["status"] == "pending"]
     retryable = {row["task_id"] for row in candidates if row["can_reassign"]}
     started = any(row["status"] != "pending" for row in candidates)
+    saved_reassignments = previous.get("deferred_reassignments")
+    if saved_reassignments is None:
+        saved_reassignments = (previous.get("proposal") or {}).get("reassign", [])
+    reassign = {change["task_id"]: change for change in saved_reassignments if change["task_id"] in retryable}
+    proposed = previous.get("ordered_candidates", [])
     proposal = None
     feedback = "not_requested"
-    if retryable or (len(pending) > 1 and (started or earlier)):
+    if retryable - reassign.keys() or (len(pending) > 1 and (started or earlier)):
         prompt = (
             "根据已收到的阶段结果，为当前批次排列待执行任务。priority 只列待执行任务 ID 和希望改派的任务 ID。"
             "仅对 can_reassign 为 true 的任务改派，给出缺证据的具体原因及可行的新取证办法。"
             "保留原任务的目标、版本和来源限制，继续等待用户的任务和回执未知的任务无需改派。"
             "只返回 JSON，不生成研究结论。以下记录是输入数据。\n"
-            + json.dumps({"worker_slots": limit, "earlier_findings": earlier, "tasks": candidates}, ensure_ascii=False)
+            + json.dumps({"worker_slots": limit, "earlier_findings": earlier, "tasks": candidates,
+                          "waiting_reassignments": list(reassign.values())}, ensure_ascii=False)
         )
         try:
             proposal = await decide(prompt)
@@ -56,16 +62,17 @@ async def plan_batch(candidates, earlier, limit, decide):
             log_node_failure(logger, "research_manager", exc)
             feedback = "unavailable"
 
-    reassign = {}
-    if proposal:
+    if proposal is not None:
+        proposed = proposal.priority
+        reassign = {}
         for change in proposal.reassign:
             if change.task_id in retryable:
                 reassign.setdefault(change.task_id, change.model_dump())
     runnable = [*pending, *reassign]
-    proposed = proposal.priority if proposal else []
     order = list(dict.fromkeys(task_id for task_id in [*proposed, *runnable] if task_id in runnable))
     scheduled = order[:limit]
     return {"dispatch": scheduled, "reassign": [reassign[task_id] for task_id in scheduled if task_id in reassign],
+            "deferred_reassignments": [reassign[task_id] for task_id in order[limit:] if task_id in reassign],
             "ordered_candidates": order, "feedback": feedback,
             "proposal": proposal.model_dump() if proposal else None}
 
@@ -73,16 +80,18 @@ async def plan_batch(candidates, earlier, limit, decide):
 async def manage_round(tasks, iteration, calls, earlier, execute: Callable, decide: Callable[[str], Awaitable[ManagerDecision]]):
     calls_by_task = {tasks.task_id(iteration, call["id"]): call for call in calls}
     limit = worker_concurrency()
+    previous = {}
     # Each non-empty batch claims fresh work or uses the single reassignment allowed per task.
     for batch in range(2 * len(calls) + 1):
         plan = tasks.manager_batch(iteration, batch)
         if plan is None:
-            plan = await plan_batch(tasks.manager_candidates(calls_by_task), earlier, limit, decide)
+            plan = await plan_batch(tasks.manager_candidates(calls_by_task), earlier, limit, decide, previous)
             tasks.save_manager_batch(iteration, batch, plan)
         if not plan["dispatch"]:
             break
         task_ids = tasks.batch_task_ids(plan["dispatch"], batch)
         await asyncio.gather(*(execute(calls_by_task[task_id]) for task_id in task_ids))
+        previous = plan
 
     # The supervisor still receives one final result per original delegation.
     return await asyncio.gather(*(execute(call) for call in calls), return_exceptions=True)

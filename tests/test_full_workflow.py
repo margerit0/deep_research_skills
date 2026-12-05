@@ -511,11 +511,31 @@ def test_manager_orders_pending_work_and_only_reassigns_confirmed_evidence_failu
         if mode == "missing_feedback":
             assert tasks.manager_batch(1, 1)["feedback"] == "unavailable"
     counts = len(invocations), manager.await_count, harness.planner.await_count
-    assert counts == {"baseline": (3, 0, 2), "manager": (4, 2, 2), "missing_feedback": (3, 3, 2)}[mode]
+    assert counts == {"baseline": (3, 0, 2), "manager": (4, 1, 2), "missing_feedback": (3, 3, 2)}[mode]
 
     replay = invoke(supervisor.supervisor_agent.ainvoke(state))
     assert replay["source_evidence"] == result["source_evidence"]
     assert (len(invocations), manager.await_count, harness.planner.await_count) == counts
+
+
+def test_manager_keeps_approved_reassignment_when_later_feedback_is_missing():
+    from deep_research.research_manager import ManagerDecision, plan_batch
+
+    ready = [{"task_id": "A", "status": "failed", "can_reassign": True},
+             *[{"task_id": name, "status": "pending", "can_reassign": False} for name in "BCD"]]
+    reassignment = {"task_id": "A", "approach": "Read appendix A", "reason": "Primary evidence missing"}
+    decide = AsyncMock(side_effect=[
+        ManagerDecision.model_validate({"priority": ["B", "A"], "reassign": [reassignment]}),
+        RuntimeError("no response"),
+    ])
+    first = invoke(plan_batch(ready, [], 1, decide, {}))
+    assert first["dispatch"] == ["B"]
+    assert first["deferred_reassignments"] == [reassignment]
+    # The next wave uses the durable proposal even though the next provider call failed.
+    ready[1]["status"] = "completed"
+    second = invoke(plan_batch(ready, [], 1, decide, json.loads(json.dumps(first))))
+    assert second["feedback"] == "unavailable"
+    assert second["dispatch"] == ["A"] and second["reassign"] == [reassignment]
 
 
 def test_supervisor_waits_for_durable_background_worker_results(harness, tmp_path, monkeypatch):
