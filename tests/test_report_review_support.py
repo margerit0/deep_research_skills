@@ -195,18 +195,28 @@ def test_revision_reuses_successful_excerpt_audit_after_attribution_rejection():
     assert "完整逐字 quote" in invoke.await_args.args[0][0].content
 
 
-@pytest.mark.parametrize("reply_ids,error", [
-    ([], "empty_claim_support"), ([2], "invalid_task_reply_reference"),
-    ([1, 1], "invalid_task_reply_reference"),
-])
-def test_missing_or_invalid_user_provenance_cannot_pass(reply_ids, error):
+def test_empty_claim_support_requests_a_revision():
+    state = review_state()
+    result = run_review(state, "仅盐水中测得增益。[1] 试点使用 B 型号。", {
+        "passed": True, "issues": [],
+        "support": [{"claim_id": 1, "evidence": [passage()]},
+                    {"claim_id": 2, "evidence": []}],
+    })
+    assert result["passed"] is False
+    assert "断言 2 缺少网页原文或已受理的用户补答支持" in result["issues"][0]
+    assert "source_support" not in result
+    assert result["review_model_reads"] == 2
+
+
+@pytest.mark.parametrize("reply_ids", [[2], [1, 1]])
+def test_invalid_user_provenance_cannot_pass(reply_ids):
     state = {**review_state(), "_report_task_replies": [
         {"task_id": "task-b", "topic": "内部试点", "turn_id": "reply-b", "text": "试点使用 B 型号。"},
     ]}
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(state, "用户说明试点使用 B 型号。", {"passed": True, "issues": [],
             "support": [{"claim_id": 1, "evidence": [], "task_reply_ids": reply_ids}]})
-    assert caught.value.diagnostics["validation_error_types"] == [error]
+    assert caught.value.diagnostics["validation_error_types"] == ["invalid_task_reply_reference"]
 
 
 @pytest.mark.parametrize("support", [[],

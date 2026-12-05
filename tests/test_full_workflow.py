@@ -700,6 +700,46 @@ def test_review_outcome_is_checkpointed_and_duplicate_turn_never_rewrites(harnes
     assert full.review_report.await_count == h.writer.await_count == 2
 
 
+def test_empty_claim_support_revises_draft_before_publication(harness):
+    from deep_research.report_review import review_report
+    from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+
+    h = harness
+    body = "Measured only under condition A."
+    with capture_source_evidence() as records:
+        record_source_evidence(SOURCE["url"], {"raw_content": body})
+    h.researcher.return_value["source_evidence"] = records
+    full.review_report.side_effect = review_report
+    citation = f"\n\n### 来源\n[1] {SOURCE['url']}"
+    supported = "测量仅在条件 A 下进行。[1]"
+    unsupported = "也支持条件 B。"
+    span = {"source_id": 1, "start_line": 1, "end_line": 1}
+    accepted_claim = {"claim_id": 1, "evidence": [span]}
+    grounding = {"passed": True, "issues": [],
+                 "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}]}
+    h.writer.side_effect = [
+        AIMessage(content=supported + " " + unsupported + citation),
+        AIMessage(content=json.dumps({"prerequisites": [{"condition": body, "source": span}], "conditions": []})),
+        AIMessage(content=json.dumps({**grounding, "support": [
+            accepted_claim, {"claim_id": 2, "evidence": []},
+        ]})),
+        AIMessage(content=supported + citation),
+        AIMessage(content=json.dumps({**grounding, "support": [accepted_claim]})),
+        AIMessage(content=json.dumps({"checks": [{"claim_id": 1, "issue": ""}]})),
+    ]
+
+    result = invoke(h.graph.ainvoke(request("Check the measured condition", "review", "turn"), h.config))
+
+    assert result["research_status"] == "succeeded", result["report_reviews"]
+    assert result["final_report"] == supported + citation
+    first, revised = result["report_reviews"]
+    assert first["passed"] is False and "断言 2 缺少网页原文" in first["issues"][0]
+    assert revised["passed"] is True and len(revised["source_support"]) == 1
+    assert "断言 2 缺少网页原文" in h.writer.await_args_list[3].args[0][-1].content
+    assert h.writer.await_count == 6
+    h.researcher.assert_awaited_once()
+
+
 def test_invalid_review_persists_safe_diagnostics_without_committing_or_regenerating(harness):
     from deep_research.report_review import ReportReviewFormatError
     from deep_research.source_evidence import capture_source_evidence, record_source_evidence

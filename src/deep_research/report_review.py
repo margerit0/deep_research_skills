@@ -267,8 +267,6 @@ def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_rep
         if (len(set(reply_ids)) != len(reply_ids)
                 or any(not 1 <= index <= len(task_replies) for index in reply_ids)):
             raise ReportReviewFormatError(raw, finish_reason, ["invalid_task_reply_reference"])
-        if not anchors and not reply_ids:
-            raise ReportReviewFormatError(raw, finish_reason, ["empty_claim_support"])
         replies = [task_replies[index - 1] for index in reply_ids]
         records.append({"claim_id": item.claim_id,
                         "claim_sha256": hashlib.sha256(claims[item.claim_id - 1]["text"].encode()).hexdigest(),
@@ -599,6 +597,16 @@ async def review_report(model, state, report):
         support = anchored_support(
             decision, claims, evidence, raw, finish_reason, task_replies=task_replies,
         )
+        unsupported = [
+            str(item["claim_id"]) for item in support if not item["evidence"] and not item.get("task_replies")
+        ]
+        if unsupported:
+            result["passed"] = False
+            result["issues"].append(
+                f"断言 {'、'.join(unsupported)} 缺少网页原文或已受理的用户补答支持。"
+                "请使用可核对的依据改写，或删去无依据的断言并明确仍缺少的信息。"
+            )
+    if grounded and result["passed"]:
         mixed = [
             str(item["claim_id"])
             for item, claim in zip(support, claims)
