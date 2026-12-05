@@ -32,7 +32,7 @@ decision_claim_checks = (
     "即使没有写‘全部’或‘所有’，也不能把某项配置变化推论为该类收益不存在。"
 )
 
-_OFFICIAL_SUPPORT = re.compile(r"正式(?:受|获(?:得)?)?支持|\bofficially supported\b", re.I)
+_OFFICIAL_SUPPORT = re.compile(r"(?:正式(?:受|获(?:得)?)?|官方)支持|\bofficially supported\b", re.I)
 _TENTATIVE_SUPPORT = re.compile(r"提议|拟议|建议|预计|计划|\b(?:proposes?|would|could)\b", re.I)
 _PROPOSAL_TITLE = re.compile(r"^#+[ \t]+([A-Z]+[ \t]+\d+)\b", re.M)
 _PROPOSAL_STATUS = re.compile(r"^Status:\s*:?\s*(\w+)[ \t]*\r?$", re.M)
@@ -254,6 +254,24 @@ def release_decision_excerpt_issues(claims, support, evidence, *, complete=False
                 )
             break
     return issues
+
+
+def can_complete_release_excerpts(report, state, rejected):
+    """Allow the saved draft to be rechecked when its source can fill an omitted release field."""
+    claims = report_claims(report)
+    evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
+    for item in rejected:
+        claim_id = item["claim_id"]
+        if not 1 <= claim_id <= len(claims):
+            continue
+        claim = claims[claim_id - 1]
+        if hashlib.sha256(claim["text"].encode()).hexdigest() != item["claim_sha256"]:
+            continue
+        anchors = list(item["evidence"])
+        issues = release_decision_excerpt_issues([claim], [{**item, "evidence": anchors}], evidence, complete=True)
+        if not issues and len(anchors) > len(item["evidence"]):
+            return True
+    return False
 
 
 def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_replies=()):

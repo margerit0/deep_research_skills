@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import sqlite3
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from deep_research import submission_journal as module
 from deep_research import research_tasks
 from deep_research.atlas_runtime import submissions_enabled
 from deep_research import submission_api
+from deep_research.report_review import source_span
 from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 from deep_research.submission_api import recovery_boundary, report_review_boundary
 from deep_research.submission_journal import (
@@ -189,6 +191,43 @@ def test_partial_research_can_retry_incomplete_review_with_saved_sources(journal
                           "node": "final_report_generation", "reason": "retry_report_review"}
     else:
         assert result is None
+
+
+def test_partial_research_can_fill_saved_excerpt_then_request_new_evidence(journal, monkeypatch):
+    record = reserve(journal)
+    attempt = record["attempts"][0]
+    url = "https://docs.example.com/proposals/202"
+    claim = "Python 3.14 的该功能处于官方支持阶段，仍为可选。"
+    phase = "Phase II would make the feature officially supported but still optional."
+    body = "# PEP 202\nStatus:\n:   Final\nPython-Version:\n:   3.14\nCouncil accepts PEP 202.\n" + phase
+    with capture_source_evidence() as records:
+        record_source_evidence(url, {"raw_content": body})
+    review = {
+        "status": "completed", "passed": False, "rejected_source_support": [{
+            "claim_id": 1, "claim_sha256": hashlib.sha256(claim.encode()).hexdigest(),
+            "evidence": [source_span(records[0], body.index(phase), phase)],
+        }],
+    }
+    snapshot = SimpleNamespace(
+        values={
+            "active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
+            "research_status": "partial", "research_phase": "writing", "supervisor_status": "partial",
+            "report_reviews": [review], "sources": [{"url": url}], "source_evidence": records,
+            "research_errors": [{"code": "compression_failed"}],
+        },
+        next=(), config={"configurable": {"checkpoint_id": "checkpoint"}},
+        metadata={"run_id": attempt["run_id"]},
+    )
+    tasks = [{"status": "completed"}, {"status": "failed"}]
+    monkeypatch.setattr(submission_api, "load_report_candidate", lambda *_: claim)
+    monkeypatch.delenv("ATLAS_REPORT_SOURCE_ORIGINS", raising=False)
+    assert report_review_boundary(record, attempt, snapshot, tasks)["reason"] == "retry_report_review"
+    assert len(review["rejected_source_support"][0]["evidence"]) == 1
+    review["rejected_source_support"][0]["evidence"].append(source_span(records[0], 0, body))
+    assert report_review_boundary(record, attempt, snapshot, tasks) is None
+    monkeypatch.setenv("ATLAS_REPORT_SOURCE_ORIGINS", "https://docs.example.com")
+    assert report_review_boundary(record, attempt, snapshot, tasks)["reason"] == "add_report_evidence"
+    assert report_review_boundary(record, attempt, snapshot, [{"status": "pending"}]) is None
 
 
 def test_recovery_entry_cannot_silently_start_a_different_node(journal):

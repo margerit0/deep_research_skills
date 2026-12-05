@@ -297,13 +297,14 @@ def test_rejection_needs_no_complete_support_audit():
     assert result["passed"] is False and "source_support" not in result
 
 
+@pytest.mark.parametrize("support_verb", ["正式支持", "官方支持"])
 @pytest.mark.parametrize("selected_line,semantic_issue,passed", [
     (7, "", True),
     (7, "The selected phase does not establish this claim's scope.", False),
     (8, "", False),
 ])
 def test_release_metadata_is_added_to_supported_phase_before_excerpt_review(
-    selected_line, semantic_issue, passed,
+    selected_line, semantic_issue, passed, support_verb,
 ):
     lines = [
         "# PEP 2468 – Example proposal",
@@ -320,7 +321,7 @@ def test_release_metadata_is_added_to_supported_phase_before_excerpt_review(
             "raw_content": "\n".join(lines),
         })
     state = {"source_evidence": records, "sources": [{"url": records[0]["url"]}]}
-    report = "CPython 3.14 的该功能已正式支持，仍为可选。"
+    report = f"CPython 3.14 的该功能已{support_verb}，仍为可选。"
     selection = {
         "prerequisites": [],
         "conditions": [{"condition": "The feature is optional.", "source": passage(7, 7)}],

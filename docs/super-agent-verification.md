@@ -52,6 +52,23 @@ P1 的共享范围由研究、turn、具体 URL 和来源约束确定。网页�
 
 真实 CPython 候选稿在原线程重审，候选稿哈希和任务记录一致。第一次重试被验收脚本的出站规则拦截，未到达网关。修正规则以支持流式审核请求后，原生重试复用条件选择，逐断言审核和摘录审核各发出 1 次 Grok HTTP 请求，两次均返回 200。摘录审核仅收到阶段说明和提案状态，未获得证明 Python 3.14 已进入该阶段的摘录，因此拒绝第 3 条断言。研究保持 `partial/writing`，报告未发布，新增 Worker、Tavily、直接来源请求和写作均为 0。原生回执和审核诊断位于 `.local/super-agent-p1-recovery-live-20261205-184012/native-review-final/`。
 
+继续复核后，审核可以识别「官方支持」，并在同一份已保存正文内补齐适用版本和批准决定。补齐后的摘录审核仍认为 PEP 描述的阶段安排不足以证明 3.14 已经进入该阶段。通过原工作台补入 Python 3.14 官方发布说明的对应章节后，审核核准原稿，研究以 `partial/complete` 发布。报告哈希保持 `632e867bd98cf14a5408b40da012dd3582fdcd809a770282cf87903e2f77cf6b`。从补齐 PEP 摘录到发布共使用 4 次审核 HTTP 和 1 次官方网页请求，Worker、Tavily、压缩及写作均未重跑。刷新后可回读报告及 B 的定向补答归因，两条公开断言均复算原文正文及摘录哈希。记录位于 `.local/super-agent-p1-recovery-live-20261205-184012/native-review-supplemented/`。
+
+## Manager 确认缺证后的开关对照
+
+两组使用同一份三任务输入、同一批资料和单个独立 Worker，运行原生受理、调度及发布。每组限 4 次 Worker 执行、4 次固定资料读取、4 次 Manager HTTP 请求和 360 秒。除 Manager 使用实际 Grok 4.7 外，范围确认、Supervisor、Worker 的查证、写作和审核输出均受控。A 第一次读索引，索引明确缺少阈值，附录 A 保留该值。
+
+| 指标 | Manager 关闭 | Manager 开启 |
+|---|---:|---:|
+| 报告交付 | 部分完成 | 完成 |
+| 通过审核且原文哈希可复算的断言 | 2 | 3 |
+| Worker 执行顺序及资料读取 | A、B、C | A、B、C、A |
+| 对原 A 任务的改派 | 0 | 1 |
+| Manager 网关请求 | 0 | 1（HTTP 200，网关报告 2,830 tokens） |
+| 提交至确认完成 | 3.62 秒 | 51.65 秒 |
+
+开启组将 A 改派到附录，保留原任务 ID 和失败回执。这个受控样本多执行了一次 Worker、多查证一条结论，完成耗时也更长。它只测量了这次补证据的影响，实际跨研究的时延和调用分布仍未测量。原生回执、报告、台账和预算位于 `.local/super-agent-manager-controlled-20261205/`。
+
 ## 启动与恢复
 
 后端设置 `ATLAS_RESEARCH_WORKERS=external` 并启动原生工作台服务。每个独立 Worker 使用相同的受理库路径、工作目录和后端模型配置。所有 Worker 共同使用 `ATLAS_RESEARCH_WORKER_CONCURRENCY` 配额，默认值为 3。

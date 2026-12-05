@@ -18,6 +18,7 @@ from deep_research.atlas_runtime import (
 )
 from deep_research.event_journal import INSTANCE_ID, EventIdentity
 from deep_research.research_tasks import can_recover, read_tasks
+from deep_research.report_review import can_complete_release_excerpts
 from deep_research.report_streaming import load_report_candidate
 from deep_research.source_evidence import (
     allowed_report_source_url,
@@ -223,40 +224,45 @@ def report_review_boundary(record, attempt, snapshot, tasks):
     research_completed = values.get("supervisor_status") == "completed" and all(
         task["status"] == "completed" for task in tasks
     )
+    # A partial report can still use original text from settled Worker tasks.
+    if not research_completed and not (
+        values.get("supervisor_status") == "partial"
+        and tasks
+        and all(task["status"] in {"completed", "failed"} for task in tasks)
+        and has_compression_fallback(values)
+    ):
+        return None
     review = reviews[-1]
-    if review.get("status") == "unavailable" and (
+    unavailable = review.get("status") == "unavailable" and (
         review.get("error_type") == "ReportReviewRequestError"
         or (
             review.get("error_type") == "ReportReviewFormatError"
             and (review.get("diagnostics") or {}).get("validation_error_types")
             == ["incomplete_claim_support"]
         )
-    ):
-        # A partial report can still use original text from settled Worker tasks.
-        if not research_completed and not (
-            values.get("supervisor_status") == "partial"
-            and tasks
-            and all(task["status"] in {"completed", "failed"} for task in tasks)
-            and has_compression_fallback(values)
-        ):
-            return None
-        reason = "retry_report_review"
-    elif (
-        research_completed and review.get("status") == "completed" and review.get("passed") is False
-        and review.get("rejected_source_support") and report_source_origins()
-    ):
-        reason = "add_report_evidence"
-    else:
+    )
+    rejected = (
+        review.get("rejected_source_support")
+        if review.get("status") == "completed" and review.get("passed") is False
+        else None
+    )
+    if not unavailable and not rejected:
         return None
     if values.get("effective_config") != record.get("configuration"):
         return None
     identity = EventIdentity(record["thread_id"], attempt["run_id"], record["research_id"], record["turn_id"])
     try:
         candidate = load_report_candidate(identity, attempt["attempt_id"], review)
+        if not candidate:
+            return None
+        if unavailable or can_complete_release_excerpts(candidate, values, rejected):
+            reason = "retry_report_review"
+        elif report_source_origins():
+            reason = "add_report_evidence"
+        else:
+            return None
     except (OSError, sqlite3.Error, KeyError, ValueError) as exc:
         logger.warning("Saved report unavailable (%s)", type(exc).__name__)
-        return None
-    if not candidate:
         return None
     return {
         "allowed": True,
