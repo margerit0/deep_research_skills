@@ -236,6 +236,14 @@ class SubmissionJournal:
                     ON research_worker_jobs(task_id) WHERE status IN ('queued', 'running')
                 """)
                 db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_source_claims (
+                        thread_id TEXT NOT NULL, research_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                        scope_hash TEXT NOT NULL, url TEXT NOT NULL, job_id INTEGER NOT NULL,
+                        PRIMARY KEY(thread_id, research_id, turn_id, scope_hash, url),
+                        FOREIGN KEY(job_id) REFERENCES research_worker_jobs(id)
+                    )
+                """)
+                db.execute("""
                     CREATE TABLE IF NOT EXISTS report_review_steps (
                         thread_id TEXT NOT NULL, turn_id TEXT NOT NULL,
                         step_hash TEXT NOT NULL, decision TEXT NOT NULL,

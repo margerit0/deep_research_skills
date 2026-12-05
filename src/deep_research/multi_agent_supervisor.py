@@ -398,7 +398,7 @@ async def investigate(state, call, tasks, *, job=None):
             constraints = {**constraints, "allowed_source_urls": [
                 url for url in task_urls if global_urls is None or url in global_urls
             ]}
-    reader = partial(tasks.read_shared_source, task_id) if tasks else None
+    reader = partial(tasks.read_shared_source, task_id, job_id=job["id"] if job else None) if tasks else None
     with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader):
         try:
             result = await researcher_agent.ainvoke({

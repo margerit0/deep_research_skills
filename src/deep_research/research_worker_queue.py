@@ -47,6 +47,7 @@ def enqueue(tasks, task_id, payload, capacity):
 
 def _mark_unknown(db, job):
     db.execute("UPDATE research_worker_jobs SET status='receipt_unknown' WHERE id=?", (job["id"],))
+    db.execute("DELETE FROM research_source_claims WHERE job_id=?", (job["id"],))
     db.execute(
         """UPDATE research_tasks SET status='receipt_unknown'
            WHERE id=? AND status='running' AND owner=?""",

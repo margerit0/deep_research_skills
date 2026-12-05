@@ -3,6 +3,7 @@ import subprocess
 import sys
 import time
 
+import pytest
 from langchain_core.messages import AIMessage
 
 from deep_research.research_tasks import ResearchTasks, read_tasks
@@ -14,9 +15,11 @@ WORKER = """
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 from deep_research import research_worker_queue
+from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 from deep_research.research_worker import run_one
 from deep_research.submission_journal import SubmissionJournal
 
@@ -27,13 +30,35 @@ async def execute(state, call, tasks, *, job):
     (directory / (name + '.started')).write_text(call['id'])
     if mode == 'crash':
         os._exit(17)
+    if mode.startswith('share'):
+        url = 'https://example.com/manual?version=1'
+
+        def read():
+            (directory / (name + '.read')).touch()
+            if mode == 'share-crash':
+                os._exit(17)
+            while not (directory / 'release').exists():
+                time.sleep(0.02)
+            return {'title': 'Manual', 'raw_content': 'Shared facts', 'retrieval': 'specified_url'}, 'accepted', 200
+
+        (directory / (name + '.before-read')).touch()
+        while len(list(directory.glob('*.before-read'))) != 2:
+            await asyncio.sleep(0.02)
+        if mode == 'share-follow':
+            while not (directory / 'first.read').exists():
+                await asyncio.sleep(0.02)
+        result, _, _ = await asyncio.to_thread(tasks.read_shared_source, job['task_id'], url, [url], read, job_id=job['id'])
+        with capture_source_evidence() as records:
+            record_source_evidence(url, result)
+        tasks.finish(job['task_id'], 'completed', {'source_evidence': records}, job_id=job['id'])
+        return
     while not (directory / 'release').exists():
         await asyncio.sleep(0.02)
     tasks.finish(job['task_id'], 'completed', {'compressed_research': 'Confirmed evidence'}, job_id=job['id'])
 
 async def main():
-    if mode == 'crash':
-        research_worker_queue.LEASE_SECONDS = 1
+    if mode in {'crash', 'share-crash'}:
+        research_worker_queue.LEASE_SECONDS = 2 if mode == 'share-crash' else 1
     (directory / (name + '.ready')).touch()
     while not (directory / 'start').exists():
         await asyncio.sleep(0.02)
@@ -104,6 +129,49 @@ def test_processes_compete_under_one_quota_and_preserve_receipts(tmp_path):
         with journal.connection() as db:
             recorded = db.execute("SELECT payload FROM research_worker_jobs ORDER BY id").fetchall()
         assert [json.loads(row["payload"])["call"]["id"] for row in recorded] == ["A", "B"]
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=10)
+
+
+@pytest.mark.parametrize("reader_exits", [False, True])
+def test_processes_share_a_page_read_and_recover_if_reader_exits(tmp_path, reader_exits):
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    state = {"research_brief": "Get two facts from one manual", "research_iterations": 1}
+    record = journal.reserve("thread", "turn", {"research_id": "study", "text": state["research_brief"]})
+    tasks = ResearchTasks(journal, "thread", record, state)
+    calls = [{"id": name, "name": "ConductResearch", "args": {"research_topic": name}} for name in "AB"]
+    tasks.save_decision(1, AIMessage(content="", tool_calls=calls), calls)
+    jobs = {tasks.task_id(1, call["id"]): enqueue(
+        tasks, tasks.task_id(1, call["id"]), {"call": call, "state": state}, 2,
+    ) for call in calls}
+
+    children = []
+    try:
+        modes = ("share-crash", "share-follow") if reader_exits else ("share", "share")
+        for name, mode in zip(("first", "second"), modes):
+            children.append(subprocess.Popen([sys.executable, "-c", WORKER, str(tmp_path), name, mode]))
+        wait_until(lambda: len(list(tmp_path.glob("*.ready"))) == 2)
+        (tmp_path / "start").touch()
+        wait_until(lambda: len(list(tmp_path.glob("*.before-read"))) == 2 and bool(list(tmp_path.glob("*.read"))))
+        # Both processes have entered the read path while the actual page is still blocked.
+        time.sleep(0.4)
+        (tmp_path / "release").touch()
+        assert [child.wait(timeout=15) for child in children] == [17 if reader_exits else 0, 0]
+        if reader_exits:
+            failed = tasks.task_id(1, (tmp_path / "first.started").read_text())
+            assert delivery(journal, jobs[failed]) == ("receipt_unknown", {})
+            assert len(list(tmp_path.glob("*.read"))) == 2
+            assert {task["status"] for task in read_tasks(journal, "thread", "study")} == {"completed", "receipt_unknown"}
+            return
+        assert len(list(tmp_path.glob("*.read"))) == 1
+        a, b = read_tasks(journal, "thread", "study")
+        assert a["status"] == b["status"] == "completed"
+        assert a["source_evidence"][0]["body_sha256"] == b["source_evidence"][0]["body_sha256"]
+        reused, = [evidence["task_uses"][0] for task in (a, b) for evidence in task["source_evidence"] if evidence.get("task_uses")]
+        assert {reused["producer_task_id"], reused["consumer_task_id"]} == {a["id"], b["id"]}
     finally:
         for child in children:
             if child.poll() is None:

@@ -21,6 +21,7 @@ from deep_research.submission_journal import (
 
 
 _active = ContextVar("research_tasks", default=None)
+_SOURCE_KEY = "thread_id=? AND research_id=? AND turn_id=? AND scope_hash=? AND url=?"
 
 
 def current_tasks():
@@ -225,32 +226,71 @@ class ResearchTasks:
             "consumer_task_id": consumer, "consumer_turn_id": self.turn_id,
         }
 
-    def read_shared_source(self, task_id, url, allowed_urls, read=None):
+    def read_shared_source(self, task_id, url, allowed_urls, read=None, *, job_id=None):
         """Share successful exact-page reads under the same redirect policy and turn."""
         key = (*self.scope, self.turn_id, digest(allowed_urls), url)
         with self._source_locks_guard:
             lock = self._source_locks.setdefault(key, Lock())
         with lock:
-            with self.journal.connection() as db:
-                row = db.execute(
-                    """SELECT producer_task_id, result FROM research_source_reads
-                       WHERE thread_id=? AND research_id=? AND turn_id=? AND scope_hash=? AND url=?""",
-                    key,
-                ).fetchone()
-            if row:
-                result = json.loads(row["result"])
-                result["task_uses"] = [self.evidence_use(task_id, row["producer_task_id"])]
-                return result, "accepted", 200
-            if read is None:
-                return None, None, None
-            result, reason, status = read()
-            if result and len(result["raw_content"]) <= SOURCE_LIMIT:
+            while True:
                 with self.journal.connection() as db:
-                    db.execute(
-                        "INSERT OR IGNORE INTO research_source_reads VALUES (?, ?, ?, ?, ?, ?, ?)",
-                        (*key, task_id, json.dumps(result, ensure_ascii=False)),
-                    )
-            return result, reason, status
+                    row = db.execute(
+                        f"SELECT producer_task_id, result FROM research_source_reads WHERE {_SOURCE_KEY}", key,
+                    ).fetchone()
+                    if row:
+                        result = json.loads(row["result"])
+                        result["task_uses"] = [self.evidence_use(task_id, row["producer_task_id"])]
+                        return result, "accepted", 200
+                    if read is None:
+                        return None, None, None
+                    if job_id is None or self._claim_source(db, key, job_id):
+                        break
+                time.sleep(0.1)
+
+            result = None
+            try:
+                result, reason, status = read()
+                return result, reason, status
+            finally:
+                self._finish_source_read(key, task_id, result, job_id)
+
+    @staticmethod
+    def _owns_live_job(db, job_id, now):
+        return db.execute(
+            "SELECT 1 FROM research_worker_jobs WHERE id=? AND status='running' AND owner=? AND lease_until>?",
+            (job_id, INSTANCE_ID, now),
+        ).fetchone() is not None
+
+    def _claim_source(self, db, key, job_id):
+        now = time.time()
+        if not self._owns_live_job(db, job_id, now):
+            raise SubmissionConflict("research_worker_lease_lost")
+        if db.execute(
+            f"""SELECT 1 FROM research_source_claims WHERE {_SOURCE_KEY}
+                AND EXISTS (SELECT 1 FROM research_worker_jobs
+                            WHERE id=research_source_claims.job_id AND status='running' AND lease_until>?)""",
+            (*key, now),
+        ).fetchone():
+            return False
+        db.execute("INSERT OR REPLACE INTO research_source_claims VALUES (?, ?, ?, ?, ?, ?)", (*key, job_id))
+        return True
+
+    def _finish_source_read(self, key, task_id, result, job_id):
+        cacheable = result and len(result["raw_content"]) <= SOURCE_LIMIT
+        if job_id is None and not cacheable:
+            return
+        with self.journal.connection() as db:
+            if job_id is not None:
+                released = db.execute(
+                    f"DELETE FROM research_source_claims WHERE {_SOURCE_KEY} AND job_id=?", (*key, job_id),
+                )
+                if released.rowcount != 1 or not self._owns_live_job(db, job_id, time.time()):
+                    return
+            if cacheable:
+                db.execute(
+                    "INSERT OR IGNORE INTO research_source_reads VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (*key, task_id, json.dumps(result, ensure_ascii=False)),
+                )
 
     def accept_answer(self):
         if not self.answer_id:
