@@ -37,6 +37,7 @@ _TENTATIVE_SUPPORT = re.compile(r"提议|拟议|建议|预计|计划|\b(?:propos
 _PROPOSAL_TITLE = re.compile(r"^#+[ \t]+([A-Z]+[ \t]+\d+)\b", re.M)
 _PROPOSAL_STATUS = re.compile(r"^Status:\s*:?\s*(\w+)[ \t]*\r?$", re.M)
 _PROPOSAL_VERSION = re.compile(r"^[A-Za-z]+-Version:\s*:?\s*\d[^\r\n]*", re.M)
+MAX_REVIEW_MODEL_READS = 4
 
 
 class ReviewDecision(BaseModel):
@@ -130,7 +131,7 @@ class ReportReviewContext:
             self.pending_step = None
 
     def consume_read(self):
-        if self.reads >= 4:
+        if self.reads >= MAX_REVIEW_MODEL_READS:
             raise ReportReviewBudgetError("Report review model-read budget exhausted")
         self.reads += 1
 
@@ -513,7 +514,7 @@ async def review_report(model, state, report):
         "按整篇上下文判断建议是否已标注、限定是否清楚，不要求每句话重复标签；"
         "但独立重述的数量、保证或适用条件不能与前文限定矛盾。"
         + decision_claim_checks
-        + "只返回符合下方 schema 的 JSON，包含 passed 和 issues。"
+        + "只返回符合下方 schema 的完整 JSON。"
         "有任何实质问题必须 passed=false；通过时 issues 必须为空。不要重写报告，不输出推理。"
         + evidence_fidelity_instructions + report_requirements_context(state)
     )
@@ -568,13 +569,26 @@ async def review_report(model, state, report):
         )
     # Reuse the shared JSON instructions without adding fallback model calls or
     # forced tools, which conflict with some providers' thinking modes.
-    decision, raw, finish_reason = await read_review_json(model, schema, prompt,
+    review_input = (
         indexed_evidence_context(evidence)
         + "\n<Candidate report>\n" + report + "\n</Candidate report>"
         + ("\n<Claims to check>\n" + json.dumps(claims, ensure_ascii=False)
            + "\n</Claims to check>\n<Source decision conditions>\n"
            + json.dumps(condition_locations, ensure_ascii=False)
-           + "\n</Source decision conditions>" if grounded else ""), context)
+           + "\n</Source decision conditions>" if grounded else "")
+    )
+    decision, raw, finish_reason = await read_review_json(model, schema, prompt, review_input, context)
+    excerpt_read = int(public_grounded and not context.excerpts_reviewed)
+    if (claims and decision.passed and not decision.issues and not decision.support
+            and context.reads < MAX_REVIEW_MODEL_READS - excerpt_read):
+        context.pending_step = None
+        decision, raw, finish_reason = await read_review_json(
+            model, schema,
+            "上一次仅声明通过，未提供任何 support。重新审核同一候选稿。"
+            "通过时逐个填齐 claim_id 的依据和适用条件的覆盖。"
+            "存在无依据的断言时，返回 passed=false 并在 issues 中指出。\n\n"
+            + prompt, review_input, context,
+        )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
     result = decision.model_dump(exclude={"support", "condition_coverage"})

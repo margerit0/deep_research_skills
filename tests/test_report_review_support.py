@@ -219,7 +219,35 @@ def test_invalid_user_provenance_cannot_pass(reply_ids):
     assert caught.value.diagnostics["validation_error_types"] == ["invalid_task_reply_reference"]
 
 
-@pytest.mark.parametrize("support", [[],
+@pytest.mark.parametrize("retry_has_support", [True, False])
+def test_missing_support_rechecks_the_same_draft_once(retry_has_support):
+    report = "仅盐水中测得增益。[1]"
+    incomplete = AIMessage(content=json.dumps({"passed": True, "issues": []}))
+    retry = AIMessage(content=json.dumps({
+        "passed": True, "issues": [],
+        "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+        "support": [{"claim_id": 1, "evidence": [passage()]}],
+    })) if retry_has_support else incomplete
+    invoke = AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())), incomplete, retry, excerpt_checks(1),
+    ])
+    model = SimpleNamespace(ainvoke=invoke)
+    if retry_has_support:
+        result = asyncio.run(review_report(model, review_state(), report))
+        assert result["passed"] and len(result["source_support"]) == 1
+        assert result["review_model_reads"] == invoke.await_count == 4
+    else:
+        with pytest.raises(ReportReviewFormatError) as caught:
+            asyncio.run(review_report(model, review_state(), report))
+        assert caught.value.diagnostics["validation_error_types"] == ["incomplete_claim_support"]
+        assert invoke.await_count == 3
+    original_messages = invoke.await_args_list[1].args[0]
+    corrected_messages = invoke.await_args_list[2].args[0]
+    assert original_messages[-1].content == corrected_messages[-1].content
+    assert "未提供任何 support" in corrected_messages[0].content
+
+
+@pytest.mark.parametrize("support", [
     [{"claim_id": 1, "evidence": [passage()]}],
     [{"claim_id": 1, "evidence": [passage()]}, {"claim_id": 1, "evidence": [passage()]}],
     [{"claim_id": 1, "evidence": [passage()]}, {"claim_id": 3, "evidence": [passage()]}],
