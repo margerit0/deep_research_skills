@@ -46,6 +46,16 @@ uv run --locked --extra dev langgraph dev --no-browser --allow-blocking
 
 首次配置使用根目录 [.env.example](../.env.example) 创建本地 `.env`，填写模型角色和凭据。已有本地配置可以沿用。不要搬运旧虚拟环境；用当前项目的锁文件同步依赖。
 
+### 独立研究 Worker
+
+工作台后端设置 `ATLAS_RESEARCH_WORKERS=external` 后，研究任务写入受理库并在回执中显示排队状态。`ATLAS_RESEARCH_WORKER_CONCURRENCY` 设置同一个受理库的执行配额，默认 3。每个独立 Worker 进程同时执行一项任务。用同一工作目录、`ATLAS_SUBMISSION_DB` 路径和后端模型配置启动一个或多个 Worker。
+
+```powershell
+uv run --locked python -m deep_research.research_worker
+```
+
+独立 Worker 通过 SQLite 事务领取任务，续租期间占用配额。进程退出且租约过期后，已提交的结果仍可读回，已领取但没有回执的任务标为回执未知。后端继续负责原生 run、检查点与报告流程。
+
 `langgraph.json` 从项目根目录读取 `.env`。自行编写 Python 入口时，必须在导入任何研究图模块之前调用 `load_dotenv()`，因为模型会在模块导入阶段实例化：
 
 ```python

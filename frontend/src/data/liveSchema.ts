@@ -289,6 +289,7 @@ const researchTaskSchema = z.object({
   ]),
   question: z.string().nullable(),
   note: z.string().nullable(),
+  queue_status: z.enum(['queued', 'waiting_for_quota']).optional(),
   sources: z.array(sourceSchema),
   source_evidence: z.array(z.object({ url: z.string(), text: z.string() })),
 })

@@ -215,6 +215,27 @@ class SubmissionJournal:
                     )
                 """)
                 db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_worker_queue (
+                        id INTEGER PRIMARY KEY CHECK(id=1), capacity INTEGER NOT NULL CHECK(capacity>0)
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_worker_jobs (
+                        id INTEGER PRIMARY KEY, task_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                        generation INTEGER NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL,
+                        owner TEXT, lease_until REAL, delivery TEXT,
+                        UNIQUE(task_id, turn_id, generation),
+                        FOREIGN KEY(task_id) REFERENCES research_tasks(id)
+                    )
+                """)
+                db.execute("""
+                    CREATE INDEX IF NOT EXISTS research_worker_jobs_status ON research_worker_jobs(status, id)
+                """)
+                db.execute("""
+                    CREATE UNIQUE INDEX IF NOT EXISTS research_worker_jobs_active
+                    ON research_worker_jobs(task_id) WHERE status IN ('queued', 'running')
+                """)
+                db.execute("""
                     CREATE TABLE IF NOT EXISTS report_review_steps (
                         thread_id TEXT NOT NULL, turn_id TEXT NOT NULL,
                         step_hash TEXT NOT NULL, decision TEXT NOT NULL,

@@ -385,7 +385,8 @@ def test_workers_share_exact_page_reads(harness, tmp_path, monkeypatch, scenario
     harness.planner.side_effect = [*(AIMessage(content="", tool_calls=batch) for batch in batches), stop]
     journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
     record = journal.reserve("thread", "turn", {"research_id": "study", "text": "Check both facts"})
-    state = {"research_brief": "Check two different facts", "supervisor_messages": [HumanMessage(content="Check both facts")]}
+    state = {"research_brief": "Check two different facts", "supervisor_messages": [HumanMessage(content="Check both facts")],
+             "research_constraints": {"required_skills": [], "allowed_source_urls": [v1, v2]}}
     monkeypatch.setattr(supervisor, "current_tasks", lambda: ResearchTasks(journal, "thread", record, state))
     monkeypatch.setattr(supervisor, "researcher_agent", worker.researcher_agent_skills)
     if scenario == "without_pool":
@@ -515,6 +516,40 @@ def test_manager_orders_pending_work_and_only_reassigns_confirmed_evidence_failu
     replay = invoke(supervisor.supervisor_agent.ainvoke(state))
     assert replay["source_evidence"] == result["source_evidence"]
     assert (len(invocations), manager.await_count, harness.planner.await_count) == counts
+
+
+def test_supervisor_waits_for_durable_background_worker_results(harness, tmp_path, monkeypatch):
+    from deep_research.research_tasks import ResearchTasks, read_tasks
+    from deep_research.research_worker import run_one
+    from deep_research.submission_journal import SubmissionJournal
+
+    monkeypatch.setenv("ATLAS_RESEARCH_WORKERS", "external")
+    monkeypatch.setenv("ATLAS_RESEARCH_MANAGER", "1")
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "study", "text": "Check A"})
+    state = {"research_brief": "Check A", "supervisor_messages": [HumanMessage(content="Check A")]}
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: ResearchTasks(journal, "thread", record, state))
+
+    async def execute():
+        async with asyncio.TaskGroup() as group:
+            workflow = group.create_task(supervisor.supervisor_agent.ainvoke(state))
+            async with asyncio.timeout(10):
+                while True:
+                    tasks = read_tasks(journal, "thread", "study")
+                    if tasks and tasks[0].get("queue_status") == "queued":
+                        break
+                    await asyncio.sleep(0.01)
+            harness.researcher.assert_not_awaited()
+            assert await run_one(journal, supervisor.investigate)
+        return workflow.result()
+
+    result = invoke(execute())
+    assert result["supervisor_status"] == "completed"
+    assert result["sources"] == [SOURCE]
+    assert result["notes"] == ["Valid finding [1]"]
+    assert read_tasks(journal, "thread", "study")[0]["status"] == "completed"
+    assert invoke(supervisor.supervisor_agent.ainvoke(state))["notes"] == result["notes"]
+    harness.researcher.assert_awaited_once()
 
 
 @pytest.mark.parametrize("summary_interrupted", [False, True])

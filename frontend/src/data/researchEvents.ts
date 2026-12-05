@@ -1,4 +1,4 @@
-import type { LiveResearch, ResearchEvent } from './liveSchema'
+import type { LiveResearch, ResearchEvent, SubmissionReceipt } from './liveSchema'
 import type { NodeDetail, NodeStatus } from './schema'
 
 const labels: Record<ResearchEvent['kind'], string> = {
@@ -29,6 +29,12 @@ export const researchTaskPresentation = {
   failed: { status: 'failed', caption: '未完成' },
   receipt_unknown: { status: 'partial', caption: '回执未知' },
 } as const satisfies Record<string, { status: NodeStatus; caption: string }>
+
+export function taskStatusCaption(task: NonNullable<SubmissionReceipt['tasks']>[number]) {
+  if (task.queue_status === 'waiting_for_quota') return '已排队，等待 Worker 配额'
+  if (task.queue_status === 'queued') return '已排队，等待 Worker 领取'
+  return researchTaskPresentation[task.status].caption
+}
 
 export function mergeResearchEvents(run: LiveResearch, incoming: ResearchEvent[]): ResearchEvent[] {
   const turnId = run.turns.at(-1)!.id

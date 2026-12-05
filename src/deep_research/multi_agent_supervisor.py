@@ -39,8 +39,9 @@ from deep_research.research_requirements import (
 from deep_research.source_evidence import merge_source_evidence
 from deep_research.prompts import lead_researcher_prompt
 from deep_research.research_events import emit_research_event, researcher_task
-from deep_research.research_manager import ManagerDecision, manage_round, manager_enabled
+from deep_research.research_manager import ManagerDecision, manage_round, manager_enabled, worker_concurrency
 from deep_research.research_tasks import current_tasks
+from deep_research.research_worker_queue import background_workers_enabled, enqueue, wait_for_delivery
 from deep_research.research_agent_skills import researcher_agent_skills as researcher_agent
 from deep_research.state_multi_agent_supervisor import (
     MAX_CONCURRENT_RESEARCHERS,
@@ -272,11 +273,11 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
     if tasks and research_calls and manager_enabled():
         results = await manage_round(
             tasks, iteration, research_calls, get_notes_from_tool_calls(supervisor_messages)[-3:],
-            lambda call: investigate(state, call, tasks), manager_decision,
+            lambda call: execute_research(state, call, tasks), manager_decision,
         )
     else:
         results = await asyncio.gather(
-            *[investigate(state, call, tasks) for call in research_calls], return_exceptions=True
+            *[execute_research(state, call, tasks) for call in research_calls], return_exceptions=True
         )
     waiting = False
     unknown_receipt = False
@@ -326,11 +327,35 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
     return Command(goto=END if waiting else "supervisor", update=update)
 
 
-async def investigate(state, call, tasks):
+async def execute_research(state, call, tasks):
+    if tasks:
+        iteration = state.get("research_iterations", 1)
+        job_id = enqueue(
+            tasks, tasks.task_id(iteration, call["id"]),
+            {"call": call, "state": {
+                "research_iterations": iteration,
+                "research_brief": state.get("research_brief", ""),
+                "user_requirements": state.get("user_requirements", ""),
+                "research_constraints": constraints_for(state),
+                "effective_config": tasks.worker_configuration,
+            }},
+            worker_concurrency() if background_workers_enabled() else None,
+        )
+        if job_id is not None:
+            return await wait_for_delivery(tasks.journal, job_id)
+    return await investigate(state, call, tasks)
+
+
+async def investigate(state, call, tasks, *, job=None):
     topic = call["args"]["research_topic"]
     iteration = state.get("research_iterations", 1)
     task_id = tasks.task_id(iteration, call["id"]) if tasks else None
-    status, saved, answer = tasks.claim(task_id) if tasks else ("running", {}, None)
+    if job is not None:
+        if job["task_id"] != task_id:
+            raise ValueError("Research Worker job does not match the stored task")
+        status, saved, answer = "running", job["saved"], job["answer"]
+    else:
+        status, saved, answer = tasks.claim(task_id) if tasks else ("running", {}, None)
     if status != "running":
         return status, saved
 
@@ -362,9 +387,14 @@ async def investigate(state, call, tasks):
         messages.append(HumanMessage(content="保持原任务及来源约束，采用以下补充取证办法。\n" + approach))
     constraints = constraints_for(state)
     if tasks:
-        task_urls = resolve_constraints([topic, answer or ""])["allowed_source_urls"]
+        global_urls = constraints["allowed_source_urls"]
+        reply_urls = resolve_constraints([answer or ""])["allowed_source_urls"]
+        # A model-written topic may narrow the user's scope. Explicitly adding
+        # a page for direct retrieval requires user input.
+        task_urls = reply_urls
+        if task_urls is None and global_urls is not None:
+            task_urls = resolve_constraints([topic])["allowed_source_urls"]
         if task_urls is not None:
-            global_urls = constraints["allowed_source_urls"]
             constraints = {**constraints, "allowed_source_urls": [
                 url for url in task_urls if global_urls is None or url in global_urls
             ]}
@@ -409,7 +439,7 @@ async def investigate(state, call, tasks):
             if result.get("evidence_missing") and not sources:
                 output["evidence_missing"] = True
         if tasks:
-            tasks.finish(task_id, status, output)
+            tasks.finish(task_id, status, output, job_id=job["id"] if job else None)
         if status != "awaiting_input":
             emit_research_event(
                 status, sources=sources, output=content if status == "completed" else "该任务未返回有效的研究笔记。"

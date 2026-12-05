@@ -9,7 +9,7 @@ import {
   roleLabels,
 } from '../data/live'
 import { executionMessage } from '../data/executionRecovery'
-import { researchTaskPresentation } from '../data/researchEvents'
+import { taskStatusCaption } from '../data/researchEvents'
 import { Composer } from './Composer'
 import { Icon } from './Icon'
 import { LazyReportCard } from './LazyReportCard'
@@ -196,7 +196,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     data-status={task.status}
                   >
                     <strong>
-                      {task.topic} · {researchTaskPresentation[task.status].caption}
+                      {task.topic} · {taskStatusCaption(task)}
                     </strong>
                     {(task.status === 'awaiting_input' || task.status === 'completed') && (
                       <a className="cw-quiet" href={`#tasks/${thread.id}/${run.id}/${task.id}`}>

@@ -3,7 +3,7 @@ import type { LiveResearch, SubmissionReceipt } from '../data/liveSchema'
 import type { Thread } from '../data/schema'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { safeHttpUrl } from '../data/live'
-import { researchTaskPresentation } from '../data/researchEvents'
+import { taskStatusCaption } from '../data/researchEvents'
 import { Icon } from './Icon'
 import { ReportText } from './LiveConversation'
 
@@ -27,7 +27,7 @@ function TaskDetail({ entry, controller }: { entry: Entry; controller: Workspace
   return (
     <article className="cw-inbox-detail">
       <p className="cw-muted">
-        {research.prompt} · {researchTaskPresentation[task.status].caption}
+        {research.prompt} · {taskStatusCaption(task)}
       </p>
       <h3>{task.topic}</h3>
       {task.question && <p>{task.question}</p>}
@@ -184,7 +184,7 @@ export function ResearchInbox({ controller }: { controller: WorkspaceController 
                   <a href={href}>
                     <span>{task.topic}</span>
                     <span className="cw-muted">
-                      {research.prompt} · {researchTaskPresentation[task.status].caption}
+                      {research.prompt} · {taskStatusCaption(task)}
                     </span>
                   </a>
                 </li>

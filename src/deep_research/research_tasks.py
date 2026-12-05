@@ -1,6 +1,7 @@
 """Durable supervisor decisions and per-delegation receipts for Atlas runs."""
 
 import json
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
@@ -122,13 +123,24 @@ def completed_task_replies(state):
 
 def _public_tasks(db, scope):
     tasks = []
+    now = time.time()
+    quota = db.execute(
+        """SELECT capacity <= (SELECT count(*) FROM research_worker_jobs
+                                WHERE status='running' AND lease_until>?) AS full
+           FROM research_worker_queue WHERE id=1""",
+        (now,),
+    ).fetchone()
     for row in db.execute(
-        "SELECT * FROM research_tasks WHERE thread_id=? AND research_id=? ORDER BY rowid",
+        """SELECT t.*, j.status AS job_status, j.lease_until
+           FROM research_tasks t LEFT JOIN research_worker_jobs j
+               ON j.task_id=t.id AND j.status IN ('queued', 'running')
+           WHERE t.thread_id=? AND t.research_id=? ORDER BY t.rowid""",
         scope,
     ):
         output = json.loads(row["result"]) if row["result"] else {}
         status = row["status"]
-        if status == "running" and row["owner"] != INSTANCE_ID:
+        interrupted = (row["lease_until"] <= now) if row["job_status"] == "running" else row["owner"] != INSTANCE_ID
+        if status == "running" and interrupted:
             status = "receipt_unknown"
         tasks.append(
             {
@@ -143,6 +155,8 @@ def _public_tasks(db, scope):
                 else None,
                 "sources": output.get("sources", []),
                 "source_evidence": output.get("source_evidence", []),
+                **({"queue_status": "waiting_for_quota" if quota and quota["full"] else "queued"}
+                   if row["job_status"] == "queued" else {}),
             }
         )
     return tasks
@@ -199,6 +213,7 @@ class ResearchTasks:
         self.scope = thread_id, record["research_id"]
         self.turn_id = record["turn_id"]
         self.input_hash = input_digest(state)
+        self.worker_configuration = record.get("configuration") or state.get("effective_config")
         self.answer_id = record["payload"].get("task_id")
         self.answer = record["payload"]["text"] if self.answer_id else None
         self._source_locks = {}
@@ -381,8 +396,16 @@ class ResearchTasks:
             )
             return "running", result, row["answer"]
 
-    def finish(self, task_id, status, result):
+    def finish(self, task_id, status, result, *, job_id=None):
         with self.journal.connection() as db:
+            if job_id is not None:
+                job = db.execute(
+                    """UPDATE research_worker_jobs SET status='finished', lease_until=NULL, delivery=?
+                       WHERE id=? AND task_id=? AND status='running' AND owner=? AND lease_until>?""",
+                    (json.dumps([status, result], ensure_ascii=False), job_id, task_id, INSTANCE_ID, time.time()),
+                )
+                if job.rowcount != 1:
+                    raise SubmissionConflict("research_worker_lease_lost")
             updated = db.execute(
                 """UPDATE research_tasks SET status=?, result=?
                    WHERE id=? AND status='running' AND owner=?""",
