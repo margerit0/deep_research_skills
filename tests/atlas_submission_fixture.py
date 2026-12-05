@@ -79,6 +79,7 @@ acceptance = json.loads(
 sources = acceptance["sources"]
 SUPPLEMENT_URL = "https://peps.python.org/pep-0779/#decision"
 probe_supplement = (directory / "report-supplement-fixture").exists()
+external_worker_port = directory / "external-worker-search-port"
 
 
 async def fetch_report_source(url):
@@ -109,7 +110,8 @@ async def plan(messages):
         return AIMessage(content="", tool_calls=[
             {"id": topic, "name": "ConductResearch", "args": {
                 "research_topic": topic,
-                **({"clarification_question": acceptance["question"]} if topic == "B" else {}),
+                **({"clarification_question": acceptance["question"]}
+                   if topic == "B" and not external_worker_port.exists() else {}),
             }}
             for topic in ("A", "B")
         ])
@@ -120,7 +122,7 @@ def research(messages):
     count("researcher")
     if (directory / "parallel-fixture").exists():
         topic = messages[1].content
-        if topic == "B":
+        if topic == "B" and not external_worker_port.exists():
             assert any(isinstance(m, HumanMessage) and m.content == acceptance["answer"] for m in messages)
         if not any(isinstance(m, ToolMessage) and m.name == "tavily_search" for m in messages):
             return AIMessage(content="", tool_calls=[
@@ -148,6 +150,12 @@ def search(args):
         topic = args["query"]
         source = sources[topic]
         count(f"search-{topic}")
+        if topic == "B" and external_worker_port.exists():
+            port = int(external_worker_port.read_text(encoding="utf-8"))
+            response = httpx.get(
+                f"http://127.0.0.1:{port}/search", params={"pid": os.getpid()}, timeout=45, trust_env=False,
+            )
+            response.raise_for_status()
         record_source_evidence(source["url"], {"title": topic, "raw_content": source["text"]})
         return fixture.format_search_output({source["url"]: {"title": topic, "content": source["text"]}})
     return original_search(args)

@@ -3,6 +3,7 @@ import type { APIRequestContext, Page, TestInfo } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import sample from '../../tests/fixtures/super-agent-acceptance.json' with { type: 'json' }
@@ -29,6 +30,7 @@ async function fixture(
   streaming = false,
   parallel = false,
   supplement = false,
+  externalWorkerSearchPort?: number,
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
@@ -44,10 +46,18 @@ async function fixture(
     await writeFile(join(directory, 'parallel-fixture'), '1')
     await writeFile(join(directory, 'pause-worker-B'), '1')
   }
+  if (externalWorkerSearchPort !== undefined) {
+    await writeFile(join(directory, 'parallel-fixture'), '1')
+    await writeFile(
+      join(directory, 'external-worker-search-port'),
+      String(externalWorkerSearchPort),
+    )
+  }
   let child: ChildProcess | undefined
   let logs = ''
   let instance = ''
   const instances: string[] = []
+  const workers: ChildProcess[] = []
   const observedRuns = new Map<string, { run_id: string; status: string }[]>()
   const free = () =>
     new Promise<boolean>((accept) => {
@@ -57,9 +67,8 @@ async function fixture(
     })
   const identity = async () =>
     (await request.get(`${base}/atlas-fixture/identity`, { timeout: 2000 })).json()
-  const start = async () => {
-    expect(await free(), 'Never reuse another backend or fixture.').toBe(true)
-    child = spawn(
+  const launch = (args: string[] = []) => {
+    const processHandle = spawn(
       join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'),
       [
         join(root, 'tests/atlas_submission_server.py'),
@@ -69,6 +78,7 @@ async function fixture(
         directory,
         '--fixture-id',
         id,
+        ...args,
       ],
       {
         cwd: root,
@@ -77,12 +87,17 @@ async function fixture(
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     )
-    child.stdout?.on('data', (bytes) => {
+    processHandle.stdout?.on('data', (bytes) => {
       logs += bytes.toString()
     })
-    child.stderr?.on('data', (bytes) => {
+    processHandle.stderr?.on('data', (bytes) => {
       logs += bytes.toString()
     })
+    return processHandle
+  }
+  const start = async () => {
+    expect(await free(), 'Never reuse another backend or fixture.').toBe(true)
+    child = launch()
     await expect
       .poll(
         async () => {
@@ -104,20 +119,42 @@ async function fixture(
     expect(instances).not.toContain(instance)
     instances.push(instance)
   }
-  const stop = async () => {
-    const process = child
-    child = undefined
-    if (process && process.exitCode === null) {
+  const stopProcess = async (handle?: ChildProcess) => {
+    if (handle && handle.exitCode === null && handle.signalCode === null) {
       await new Promise<void>((accept, reject) => {
         const timeout = setTimeout(() => reject(new Error('Fixture did not exit')), 10000)
-        process.once('exit', () => {
+        handle.once('exit', () => {
           clearTimeout(timeout)
           accept()
         })
-        process.kill('SIGKILL')
+        handle.kill('SIGKILL')
       })
     }
+  }
+  const stop = async () => {
+    const handle = child
+    child = undefined
+    await stopProcess(handle)
     await expect.poll(free, { timeout: 10000 }).toBe(true)
+  }
+  const startWorker = async () => {
+    const workerId = crypto.randomUUID()
+    const handle = launch(['--worker', workerId])
+    workers.push(handle)
+    let pid = 0
+    await expect
+      .poll(
+        async () => {
+          if (handle.exitCode !== null) throw new Error(logs.slice(-6000))
+          pid = Number(
+            await readFile(join(directory, `worker-${workerId}-ready`), 'utf8').catch(() => ''),
+          )
+          return pid
+        },
+        { timeout: 30000 },
+      )
+      .toBeGreaterThan(0)
+    return { handle, pid }
   }
   const pause = (point: string) => writeFile(join(directory, `pause-${point}`), 'fixture')
   const release = (point: string) => writeFile(join(directory, `release-${point}`), 'fixture')
@@ -167,7 +204,7 @@ async function fixture(
   }
   const finish = async () => {
     const finalCounts = child?.exitCode === null ? await counts().catch(() => ({})) : {}
-    await stop()
+    await Promise.all([stop(), ...workers.map(stopProcess)])
     const evidence = info.outputPath('native-evidence.json')
     const log = info.outputPath('native-fixture.log')
     await writeFile(
@@ -202,6 +239,8 @@ async function fixture(
     id,
     start,
     stop,
+    startWorker,
+    stopWorker: stopProcess,
     pause,
     release,
     entered,
@@ -278,6 +317,114 @@ test('super agent: persist A while B is in flight and never replay either after 
     await writeFile(evidence, JSON.stringify(observations, null, 2))
     await info.attach('super-agent-crash', { contentType: 'application/json', path: evidence })
     await f.finish()
+  }
+})
+
+test('super agent: keep external Worker leases across backend restart and skip an unconfirmed search', async ({
+  page,
+}, info) => {
+  const searchRequests: number[] = []
+  const search = createHttpServer((request, response) => {
+    const url = new URL(request.url ?? '/', 'http://127.0.0.1')
+    if (url.pathname !== '/search') {
+      response.writeHead(404).end()
+      return
+    }
+    searchRequests.push(Number(url.searchParams.get('pid')))
+    // Leave the connection open after the search service receives the request.
+  })
+  await new Promise<void>((ready, reject) => {
+    search.once('error', reject)
+    search.listen(0, '127.0.0.1', ready)
+  })
+  const address = search.address()
+  expect(typeof address).toBe('object')
+  if (!address || typeof address === 'string') throw new Error('Search fixture must use TCP')
+  const observations: Record<string, unknown> = {}
+  let f: Awaited<ReturnType<typeof fixture>> | undefined
+  try {
+    const backend = await fixture(page.request, info, false, false, false, false, address.port)
+    f = backend
+    await backend.pause('worker-A')
+    await page.goto('/')
+    await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill(sample.prompt)
+    const submitted = page.waitForRequest(
+      (request) => request.method() === 'POST' && /\/submissions\/[^/]+$/.test(request.url()),
+    )
+    await page.getByRole('button', { name: '发送消息' }).click()
+    const submission = new URL((await submitted).url()).pathname.replace(/^\/api/, '')
+    const read = async (): Promise<SubmissionReceipt> => (await backend.get(submission)).json()
+    const thread = (await cache(page)).threadId
+    const tasks = page.getByTestId('research-task')
+    await expect(tasks.filter({ hasText: 'A · 已排队，等待 Worker 领取' })).toBeVisible()
+    const workers = [await backend.startWorker(), await backend.startWorker()]
+    await expect(tasks.filter({ hasText: 'A · 进行中' })).toBeVisible()
+    await expect(tasks.filter({ hasText: 'B · 已排队，等待 Worker 配额' })).toBeVisible()
+    const before = await read()
+    expect(before.tasks?.map(({ status, queue_status }) => [status, queue_status])).toEqual([
+      ['running', undefined],
+      ['pending', 'waiting_for_quota'],
+    ])
+    observations.beforeRestart = before
+
+    await backend.stop()
+    await backend.start()
+    expect(
+      workers.every(({ handle }) => handle.exitCode === null && handle.signalCode === null),
+    ).toBe(true)
+    const restarted = await read()
+    observations.afterRestart = restarted
+    expect(restarted.tasks).toEqual(before.tasks)
+    expect(restarted.recovery).toMatchObject({ allowed: true, reason: 'resume_research_tasks' })
+    expect(await backend.counts()).toMatchObject({ 'worker-A': 1 })
+    await page.reload()
+    await expect(tasks.filter({ hasText: 'A · 进行中' })).toBeVisible()
+    await expect(tasks.filter({ hasText: 'B · 已排队，等待 Worker 配额' })).toBeVisible()
+    await page.getByRole('button', { name: '从检查点继续' }).click()
+    await backend.release('worker-A')
+    await expect.poll(() => searchRequests.length, { timeout: 20000 }).toBe(1)
+    await expect(tasks.filter({ hasText: 'A · 已完成' })).toBeVisible()
+    await expect(tasks.filter({ hasText: 'B · 进行中' })).toBeVisible()
+    const working = await read()
+    observations.afterSearchSend = working
+    const crashed = workers.find((worker) => worker.pid === searchRequests[0])
+    expect(crashed).toBeDefined()
+    await backend.stopWorker(crashed?.handle)
+    await backend.startWorker()
+    await expect(tasks.filter({ hasText: 'B · 回执未知' })).toBeVisible({ timeout: 20000 })
+
+    const final = await backend.completed(submission)
+    const state = (await (await backend.get(`/threads/${thread}/state`)).json()).values
+    const counts = await backend.counts()
+    observations.final = { final, state, counts, searchRequests }
+    expect(final.tasks?.map(({ id, status }) => [id, status])).toEqual([
+      [before.tasks?.[0].id, 'completed'],
+      [before.tasks?.[1].id, 'receipt_unknown'],
+    ])
+    expect(final.tasks?.[0]).toEqual(working.tasks?.[0])
+    expect(final.tasks?.[0].source_evidence).toMatchObject([sample.sources.A])
+    expect(state.research_status).toBe('partial')
+    expect(state.final_report).toContain(sample.claims.condition)
+    await expect(page.getByTestId('live-report')).toContainText(sample.claims.condition)
+    expect(searchRequests).toEqual([crashed?.pid])
+    expect(counts).toMatchObject({
+      'worker-A': 1,
+      'worker-B': 1,
+      'search-A': 1,
+      'search-B': 1,
+      writer: 1,
+    })
+    expect(await backend.runs(thread)).toHaveLength(2)
+  } finally {
+    search.closeAllConnections()
+    await new Promise<void>((closed) => search.close(() => closed()))
+    const evidence = info.outputPath('external-worker-recovery.json')
+    await writeFile(evidence, JSON.stringify({ ...observations, searchRequests }, null, 2))
+    await info.attach('external-worker-recovery', {
+      contentType: 'application/json',
+      path: evidence,
+    })
+    await f?.finish()
   }
 })
 
