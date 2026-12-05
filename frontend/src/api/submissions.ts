@@ -11,7 +11,7 @@ export class SubmissionError extends ApiError {
   }
 }
 
-async function request(thread: LiveThread, research: LiveResearch, suffix = '', body?: unknown) {
+async function request(thread: LiveThread, research: LiveResearch, suffix = '', body?: unknown, timeout = 15000) {
   const turn = research.turns.at(-1)!
   const response = await fetch(
     `${thread.serverUrl}/atlas/threads/${thread.threadId}/submissions/${turn.id}${suffix}`,
@@ -19,13 +19,12 @@ async function request(thread: LiveThread, research: LiveResearch, suffix = '', 
       method: body === undefined ? 'GET' : 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeout),
       cache: 'no-store',
     },
   )
   if (!response.ok) {
-    // Only two machine-readable 404 reasons affect retry eligibility. Never
-    // retain or display arbitrary backend, gateway, or provider response bodies.
+    // Keep only recognized machine-readable reasons from the submission API.
     const error = await response.json().catch(() => ({}))
     const reason = [
       'submission_unknown',
@@ -37,6 +36,10 @@ async function request(thread: LiveThread, research: LiveResearch, suffix = '', 
       'node_implementation_unavailable',
       'workflow_archived',
       'workflow_revision_not_found',
+      'report_source_already_present',
+      'report_source_origin_not_allowed',
+      'report_source_unavailable',
+      'invalid_submission',
     ].includes(error.reason)
       ? error.reason
       : 'request_failed'
@@ -95,5 +98,6 @@ export const resumeResearch = (thread: LiveThread, research: LiveResearch) => {
     research_id: research.id,
     parent_run_id: recovery.parentRunId,
     checkpoint_id: recovery.checkpointId,
-  })
+    ...(recovery.reportSourceUrl ? { report_source_url: recovery.reportSourceUrl } : {}),
+  }, recovery.reportSourceUrl ? 45000 : 15000)
 }

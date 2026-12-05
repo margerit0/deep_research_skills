@@ -3,13 +3,18 @@
 These records prove provenance and coverage, not semantic completeness. Only
 retrieval code can populate them; model prose and Skills are never collected.
 """
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
 import json
+import os
 from typing import TypedDict
+from urllib.parse import unquote, urlsplit
 
-from deep_research.research_requirements import normalized_url
+import httpx
+
+from deep_research.research_requirements import _PageText, normalized_url
 
 SOURCE_LIMIT = 24000
 WRITER_LIMIT = 48000
@@ -88,6 +93,68 @@ def merge_source_evidence(*groups, sources: list[dict]) -> list[SourceEvidence]:
                 continue
             records.setdefault((item["url"], item["body_sha256"]), item)
     return [records[key] for key in sorted(records)]
+
+
+def report_source_origins():
+    return {
+        origin.strip().lower().rstrip("/")
+        for origin in os.getenv("ATLAS_REPORT_SOURCE_ORIGINS", "").split(",")
+        if origin.strip()
+    }
+
+
+def normalized_report_source_url(url):
+    normalized = normalized_url(url)
+    if normalized is None or urlsplit(normalized).scheme != "https":
+        return None
+    fragment = urlsplit(url).fragment
+    return f"{normalized}#{fragment}" if fragment else normalized
+
+
+def allowed_report_source_url(url):
+    normalized = normalized_report_source_url(url)
+    if normalized and f"https://{urlsplit(normalized).netloc}" in report_source_origins():
+        return normalized
+    return None
+
+
+async def fetch_report_source(url) -> SourceEvidence | None:
+    """Fetch one explicitly supplied source from an operator-approved HTTPS origin."""
+    if allowed_report_source_url(url) != url:
+        return None
+    try:
+        async with asyncio.timeout(30), httpx.AsyncClient(
+            proxy=os.getenv("TAVILY_HTTPS_PROXY") or None, timeout=httpx.Timeout(25, connect=10),
+            trust_env=False, follow_redirects=False,
+        ) as client:
+            async with client.stream("GET", normalized_url(url)) as response:
+                if response.status_code != 200:
+                    return None
+                mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                if mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
+                    return None
+                content = bytearray()
+                async for chunk in response.aiter_bytes(chunk_size=16384):
+                    content.extend(chunk)
+                    if len(content) > 1_000_000:
+                        return None
+                body = content.decode(response.encoding or "utf-8", errors="replace")
+    except (httpx.HTTPError, LookupError, TimeoutError):
+        return None
+    fragment = unquote(urlsplit(url).fragment) or None
+    if mime == "text/plain":
+        if fragment:
+            return None
+        title = url
+    else:
+        page = _PageText(section_id=fragment)
+        page.feed(body)
+        page.close()
+        body = "\n".join(line.strip() for line in "".join(page.parts).splitlines() if line.strip())
+        title = "".join(page.title).strip() or url
+    with capture_source_evidence() as records:
+        record_source_evidence(url, {"title": title, "raw_content": body, "retrieval": "specified_url"})
+    return records[0] if records else None
 
 
 def writer_evidence_payload(records, sources) -> dict:

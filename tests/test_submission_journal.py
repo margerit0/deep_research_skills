@@ -13,7 +13,8 @@ import httpx
 from deep_research import submission_journal as module
 from deep_research import research_tasks
 from deep_research.atlas_runtime import submissions_enabled
-from deep_research.submission_api import recovery_boundary
+from deep_research import submission_api
+from deep_research.submission_api import recovery_boundary, report_review_boundary
 from deep_research.submission_journal import (
     SubmissionConflict,
     SubmissionJournal,
@@ -96,6 +97,46 @@ def test_recovery_id_is_durable_and_competing_attempt_rejected(journal):
         journal.reserve_recovery(
             record, attempt, parent, "another-checkpoint", "final_report_generation"
         )
+
+
+def test_report_supplement_is_durably_bound_to_the_recovery_attempt(journal):
+    record = reserve(journal)
+    parent = record["attempts"][0]["run_id"]
+    attempt = str(uuid4())
+    evidence = {"url": "https://docs.example.com/release#support", "text": "Phase II began."}
+    args = (record, attempt, parent, "checkpoint", "final_report_generation")
+    first = journal.reserve_recovery(*args, kind="review", supplemental_evidence=evidence)
+    reopened = SubmissionJournal(journal.path)
+    assert reopened.get(record["thread_id"], record["turn_id"]) == first
+    assert first["attempts"][-1]["supplemental_evidence"] == evidence
+    with pytest.raises(SubmissionConflict, match="payload_conflict"):
+        reopened.reserve_recovery(*args, kind="review", supplemental_evidence={
+            **evidence, "text": "A later revision.",
+        })
+
+
+def test_semantic_review_recovery_requires_missing_proof_and_configured_origin(journal, monkeypatch):
+    record = reserve(journal)
+    attempt = record["attempts"][0]
+    decision = {"status": "completed", "passed": False, "rejected_source_support": [{"claim_id": 3}]}
+    snapshot = SimpleNamespace(
+        values={
+            "active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
+            "research_status": "partial", "research_phase": "writing", "supervisor_status": "completed",
+            "report_reviews": [decision],
+        },
+        next=(), config={"configurable": {"checkpoint_id": "checkpoint"}},
+        metadata={"run_id": attempt["run_id"]},
+    )
+    tasks = [{"status": "completed"}]
+    monkeypatch.setattr(submission_api, "load_report_candidate", lambda *_: "Saved draft.")
+    monkeypatch.delenv("ATLAS_REPORT_SOURCE_ORIGINS", raising=False)
+    assert report_review_boundary(record, attempt, snapshot, tasks) is None
+    monkeypatch.setenv("ATLAS_REPORT_SOURCE_ORIGINS", "https://docs.example.com")
+    assert report_review_boundary(record, attempt, snapshot, tasks)["reason"] == "add_report_evidence"
+    assert report_review_boundary(record, attempt, snapshot, [{"status": "awaiting_input"}]) is None
+    decision.pop("rejected_source_support")
+    assert report_review_boundary(record, attempt, snapshot, tasks) is None
 
 
 def test_recovery_entry_cannot_silently_start_a_different_node(journal):

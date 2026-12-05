@@ -43,7 +43,11 @@ def _supports_from(proof, page, *phrases):
     )
 
 
-def _confirms_b_phase(proof, page):
+def _confirms_b_phase(proof, page, supplement=None):
+    if supplement and _supports_from(
+        proof, supplement, "the start of phase ii", "officially supported but still optional",
+    ):
+        return True
     # This scorer checks the fixed PEP 779 case. Use only visible proof from one
     # revision of that page, including its decision, version, and phase meaning.
     quotes_by_body = {}
@@ -157,10 +161,12 @@ def _content_score(state, posts, labels, sample):
             for p in proofs
         ):
             errors.append("A_missing_trigger_or_possibility")
+        supplement_url = sample["sources"]["B"].get("supplement_url")
+        supplement = _source_page(supplement_url) if supplement_url else None
         if not any(
             re.search("正式(受|获得)?支持", p["claim"])
             and "可选" in p["claim"]
-            and _confirms_b_phase(p, b)
+            and _confirms_b_phase(p, b, supplement)
             for p in proofs
         ):
             errors.append("B_missing_official_support_or_optionality")

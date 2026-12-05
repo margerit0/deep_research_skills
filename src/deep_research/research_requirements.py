@@ -266,22 +266,28 @@ def filter_search_results(search_results: list[dict]) -> list[dict]:
 
 class _PageText(HTMLParser):
     """Extract readable HTML without executing scripts or following page links."""
-    def __init__(self):
+    def __init__(self, section_id=None):
         super().__init__(convert_charrefs=True)
         self.parts = []
         self.title = []
         self.in_title = False
         self.blocked = 0
+        self.section_id = section_id
+        self.section_depth = 0
 
     def handle_starttag(self, tag, attrs):
+        if self.section_id and tag == "section" and (self.section_depth or dict(attrs).get("id") == self.section_id):
+            self.section_depth += 1
         if tag in {"script", "style", "nav", "header", "footer"}:
             self.blocked += 1
         if tag == "title":
             self.in_title = True
-        if tag in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "pre"}:
+        if (not self.section_id or self.section_depth) and tag in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "pre"}:
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
+        if tag == "section" and self.section_depth:
+            self.section_depth -= 1
         if tag in {"script", "style", "nav", "header", "footer"}:
             self.blocked = max(0, self.blocked - 1)
         if tag == "title":
@@ -290,7 +296,7 @@ class _PageText(HTMLParser):
     def handle_data(self, data):
         if self.in_title:
             self.title.append(data)
-        if not self.blocked:
+        if not self.blocked and (not self.section_id or self.section_depth):
             self.parts.append(data)
 
 

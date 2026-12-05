@@ -5,7 +5,7 @@ import json
 import pytest
 
 from deep_research.report_review import report_claims, source_span
-from scripts.score_super_agent_acceptance import FIXTURE, _content_score, _digest
+from scripts.score_super_agent_acceptance import FIXTURE, _confirms_b_phase, _content_score, _digest, _source_page
 
 SAMPLE = json.loads(FIXTURE.read_bytes())
 PROPOSED = (
@@ -16,6 +16,17 @@ PROPOSED = (
 METADATA = "Status:\n:   Final\n\nPython-Version:\n:   3.14"
 ACCEPTED = "The Steering Council accepts PEP 779 with requirements to be addressed during phase II."
 MEANING = "Phase II would make the free-threaded build officially supported but still optional."
+
+
+def test_scorer_accepts_direct_phase_evidence_from_explicit_supplement():
+    pep = _source_page(SAMPLE["sources"]["B"]["url"])
+    url = "https://docs.python.org/3.14/whatsnew/3.14.html#free-threaded-python-is-officially-supported"
+    proof = {"sources": [{"url": url, "quote": (
+        "This is the start of phase II where free-threaded Python is officially supported but still optional."
+    )}]}
+    assert _confirms_b_phase(proof, pep, _source_page(url))
+    assert not _confirms_b_phase(proof, pep)
+    assert not _confirms_b_phase(proof, pep, _source_page(url.replace("3.14", "3.13")))
 
 
 @pytest.mark.parametrize(

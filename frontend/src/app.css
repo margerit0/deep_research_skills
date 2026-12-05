@@ -134,6 +134,25 @@ button {
 #atlas-conversation-workspace .cw-connection-alert p {
   margin: 0 0 6px;
 }
+#atlas-conversation-workspace .cw-report-evidence-form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+#atlas-conversation-workspace .cw-report-evidence-form label {
+  display: grid;
+  flex: 1 1 220px;
+}
+#atlas-conversation-workspace .cw-report-evidence-form input {
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--cw-line);
+  border-radius: 6px;
+  color: var(--cw-text);
+  background: var(--cw-card);
+  font: inherit;
+}
 #atlas-conversation-workspace .cw-node[data-status='failed'],
 #atlas-conversation-workspace .cw-node[data-status='partial'] {
   border-color: var(--cw-warn);

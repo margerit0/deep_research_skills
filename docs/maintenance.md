@@ -42,6 +42,8 @@ uv run --locked --extra dev langgraph dev --no-browser --allow-blocking
 
 开发依赖也包含 HTTPX 与 Requests 的 SOCKS 支持，用于当前进程通过 `HTTP_PROXY`、`HTTPS_PROXY` 或 `ALL_PROXY` 使用 SOCKS 代理的情况。HTTPX 需要 `socksio`，Tavily 使用的 Requests 需要 `PySocks`；这些依赖不改变代理地址或路由。
 
+标准工作台的摘录审核发现证据不足时，可从原稿补充来源并重审。通过 `ATLAS_REPORT_SOURCE_ORIGINS` 配置允许的 HTTPS 来源站点，例如 `https://docs.python.org`。多个站点用逗号分隔。表单接受网页或 HTML 章节链接。后端读取并保存实际正文，将它绑定到此次审核恢复。
+
 首次配置使用根目录 [.env.example](../.env.example) 创建本地 `.env`，填写模型角色和凭据。已有本地配置可以沿用。不要搬运旧虚拟环境；用当前项目的锁文件同步依赖。
 
 `langgraph.json` 从项目根目录读取 `.env`。自行编写 Python 入口时，必须在导入任何研究图模块之前调用 `load_dotenv()`，因为模型会在模块导入阶段实例化：

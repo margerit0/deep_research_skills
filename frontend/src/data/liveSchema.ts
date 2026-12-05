@@ -345,6 +345,7 @@ export const turnSchema = z.object({
       parentRunId: z.string(),
       checkpointId: z.string(),
       node: z.string(),
+      reportSourceUrl: z.string().optional(),
     })
     .optional(),
   transport: z.enum(['sending', 'accepted', 'uncertain', 'rejected']),

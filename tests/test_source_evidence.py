@@ -4,8 +4,10 @@ import hashlib
 import json
 from copy import deepcopy
 
+import httpx
+
 from deep_research.source_evidence import (
-    SOURCE_LIMIT, WRITER_LIMIT, capture_source_evidence, merge_source_evidence,
+    SOURCE_LIMIT, WRITER_LIMIT, capture_source_evidence, fetch_report_source, merge_source_evidence,
     record_source_evidence, writer_evidence_context,
 )
 from deep_research.submission_journal import state_digest
@@ -30,6 +32,38 @@ def test_exact_source_binding_hash_offsets_and_versions():
     second = capture(url, "A revised trial contradicts the first.")
     merged = merge_source_evidence(records, records, second, sources=[{"url": url}])
     assert len(merged) == 2
+
+
+def test_supplement_fetches_only_the_requested_section_and_never_redirects(monkeypatch):
+    monkeypatch.setenv("ATLAS_REPORT_SOURCE_ORIGINS", "https://docs.example.com")
+    monkeypatch.delenv("TAVILY_HTTPS_PROXY", raising=False)
+    original_client = httpx.AsyncClient
+    requested = []
+
+    def handle(request):
+        requested.append(str(request.url))
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"Location": "https://other.example.com/"})
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text=(
+            "<title>Release notes</title><p>Unrelated note.</p>"
+            '<section id="support"><p>Phase II began.</p>'
+            '<section id="detail"><p>The build is optional.</p></section></section>'
+            "<p>Other section.</p>"
+        ))
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(
+        transport=httpx.MockTransport(handle), **kwargs,
+    ))
+    url = "https://docs.example.com/release#support"
+    evidence = asyncio.run(fetch_report_source(url))
+    assert evidence["url"] == url
+    assert evidence["title"] == "Release notes"
+    assert evidence["text"] == "Phase II began.\nThe build is optional."
+    assert evidence["retrieval"] == "specified_url" and evidence["body_kind"] == "raw_content"
+    assert evidence["body_sha256"] == hashlib.sha256(evidence["text"].encode()).hexdigest()
+    assert asyncio.run(fetch_report_source("https://docs.example.com/redirect")) is None
+    assert asyncio.run(fetch_report_source("https://other.example.com/")) is None
+    assert requested == ["https://docs.example.com/release", "https://docs.example.com/redirect"]
 
 
 def test_source_and_writer_limits_mark_uncovered_text_without_mutating_evidence():

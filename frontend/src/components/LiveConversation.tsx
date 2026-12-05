@@ -241,7 +241,29 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                             重试同一提交
                           </button>
                         )}
-                        {run.execution.recovery.allowed && (
+                        {run.execution.recovery.allowed &&
+                          run.execution.recovery.reason === 'add_report_evidence' &&
+                          !run.turns.at(-1)?.recoveryRequest && (
+                            <form
+                              className="cw-report-evidence-form"
+                              onSubmit={(event) => {
+                                event.preventDefault()
+                                const url = new FormData(event.currentTarget).get('source-url')
+                                if (typeof url === 'string') void live.recoverExecution(thread.id, url.trim())
+                              }}
+                            >
+                              <label>
+                                补充证据链接
+                                <input name="source-url" type="url" pattern="https://.+" required maxLength={2048} />
+                              </label>
+                              <button type="submit" className="cw-quiet"
+                                disabled={controller.storageError || sync?.state === 'loading'}>
+                                添加证据并重审
+                              </button>
+                            </form>
+                          )}
+                        {run.execution.recovery.allowed &&
+                          (run.execution.recovery.reason !== 'add_report_evidence' || run.turns.at(-1)?.recoveryRequest) && (
                           <button
                             type="button"
                             className="cw-quiet"

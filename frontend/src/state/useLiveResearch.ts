@@ -997,7 +997,7 @@ export function useLiveResearch(
     }
   }
 
-  async function recoverExecution(threadId: string) {
+  async function recoverExecution(threadId: string, reportSourceUrl?: string) {
     const thread = current.current.threads.find((item) => item.id === threadId)
     const research = thread?.live?.researches.at(-1)
     if (
@@ -1010,6 +1010,8 @@ export function useLiveResearch(
       return
     sending.current.add(threadId)
     updateSync(threadId, { state: 'loading' })
+    let pending: LiveResearch | undefined
+    let reread = true
     try {
       // A displayed button is not proof that a checkpoint is still current.
       const receipt = await submissions.getReceipt(thread.live, research)
@@ -1020,11 +1022,13 @@ export function useLiveResearch(
         commitRef.current({ type: 'live', threadId, research: next })
         return
       }
+      if (!existing && boundary.reason === 'add_report_evidence' && !reportSourceUrl) return
       const recoveryRequest = existing ?? {
         id: crypto.randomUUID(),
         parentRunId: receipt.run_id,
         checkpointId: boundary.checkpoint_id!,
         node: boundary.node!,
+        ...(reportSourceUrl ? { reportSourceUrl } : {}),
       }
       next = {
         ...next,
@@ -1039,17 +1043,35 @@ export function useLiveResearch(
         })
         return
       }
+      pending = next
       const accepted = await submissions.resumeResearch(thread.live, next)
       if (mounted.current)
         commitRef.current({ type: 'live', threadId, research: applyReceipt(next, accepted) })
-    } catch {
+    } catch (error) {
+      const sourceErrors: Record<string, string> = {
+        invalid_submission: '请填写有效的 HTTPS 来源链接。',
+        report_source_already_present: '该链接已在证据中，请填写补充来源。',
+        report_source_origin_not_allowed: '此链接不在服务端允许的证据来源内。',
+        report_source_unavailable: '未能读取该链接的正文，请检查页面或章节链接。',
+      }
+      const attempted = pending
+      const sourceError =
+        attempted?.turns.at(-1)?.recoveryRequest?.reportSourceUrl &&
+        error instanceof submissions.SubmissionError && sourceErrors[error.reason]
+      if (sourceError && attempted) {
+        const turns = attempted.turns.map((turn, index) =>
+          index === attempted.turns.length - 1 ? { ...turn, recoveryRequest: undefined } : turn,
+        )
+        const research = { ...attempted, turns }
+        reread = !commitRef.current({ type: 'live', threadId, research }, true)
+      }
       updateSync(threadId, {
         state: 'error',
-        message: '恢复请求结果待确认，已保留恢复标识。正在重新读取状态。',
+        message: sourceError || '恢复请求结果待确认，已保留恢复标识。正在重新读取状态。',
       })
     } finally {
       sending.current.delete(threadId)
-      void refresh(threadId)
+      if (reread) void refresh(threadId)
     }
   }
 

@@ -197,6 +197,12 @@ class SubmissionJournal:
                         FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id)
                     )
                 """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS report_review_sources (
+                        run_id TEXT PRIMARY KEY, evidence TEXT NOT NULL,
+                        FOREIGN KEY(run_id) REFERENCES attempts(run_id)
+                    )
+                """)
                 yield db
         finally:
             db.close()
@@ -226,10 +232,16 @@ class SubmissionJournal:
         result["attempts"] = [
             dict(item)
             for item in db.execute(
-                "SELECT * FROM attempts WHERE thread_id=? AND turn_id=? ORDER BY rowid",
+                """SELECT attempts.*, report_review_sources.evidence AS supplemental_evidence
+                   FROM attempts LEFT JOIN report_review_sources USING (run_id)
+                   WHERE thread_id=? AND turn_id=? ORDER BY attempts.rowid""",
                 (thread_id, turn_id),
             )
         ]
+        for item in result["attempts"]:
+            raw = item.pop("supplemental_evidence")
+            if raw is not None:
+                item["supplemental_evidence"] = json.loads(raw)
         # Old databases need no workflow migration just to read their receipts.
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='workflow_submission_bindings'"
@@ -305,7 +317,9 @@ class SubmissionJournal:
                 ),
             )
 
-    def reserve_recovery(self, record, attempt_id, parent_run_id, checkpoint_id, node, *, kind="resume"):
+    def reserve_recovery(
+        self, record, attempt_id, parent_run_id, checkpoint_id, node, *, kind="resume", supplemental_evidence=None,
+    ):
         with self.connection() as db:
             if record.get("workflow_binding"):
                 from deep_research.workflow_store import WorkflowStore
@@ -321,10 +335,14 @@ class SubmissionJournal:
                 (record["thread_id"], record["turn_id"], attempt_id),
             ).fetchone()
             if prior:
+                source = db.execute(
+                    "SELECT evidence FROM report_review_sources WHERE run_id=?", (prior["run_id"],)
+                ).fetchone()
                 if (
                     prior["kind"] != kind
                     or prior["parent_run_id"] != parent_run_id
                     or prior["checkpoint_id"] != checkpoint_id
+                    or (json.loads(source[0]) if source else None) != supplemental_evidence
                 ):
                     raise SubmissionConflict("recovery_payload_conflict")
             else:
@@ -334,13 +352,14 @@ class SubmissionJournal:
                 ).fetchone()
                 if latest[0] != parent_run_id:
                     raise SubmissionConflict("recovery_attempt_conflict")
+                run_id = str(uuid4())
                 db.execute(
                     "INSERT INTO attempts (thread_id, turn_id, attempt_id, run_id, kind, checkpoint_id, checkpoint_node, parent_run_id, created) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (
                         record["thread_id"],
                         record["turn_id"],
                         attempt_id,
-                        str(uuid4()),
+                        run_id,
                         kind,
                         checkpoint_id,
                         node,
@@ -348,6 +367,11 @@ class SubmissionJournal:
                         time.time(),
                     ),
                 )
+                if supplemental_evidence is not None:
+                    db.execute(
+                        "INSERT INTO report_review_sources VALUES (?, ?)",
+                        (run_id, json.dumps(supplemental_evidence, ensure_ascii=False)),
+                    )
         return self.get(record["thread_id"], record["turn_id"])
 
     def mark(self, run_id, *, dispatched=False, rejected=False):
