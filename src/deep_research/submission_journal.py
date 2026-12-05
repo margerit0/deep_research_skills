@@ -183,6 +183,16 @@ class SubmissionJournal:
                     CREATE INDEX IF NOT EXISTS research_tasks_scope ON research_tasks(thread_id, research_id)
                 """)
                 db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_source_reads (
+                        thread_id TEXT NOT NULL, research_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                        scope_hash TEXT NOT NULL, url TEXT NOT NULL,
+                        producer_task_id TEXT NOT NULL, result TEXT NOT NULL,
+                        PRIMARY KEY(thread_id, research_id, turn_id, scope_hash, url),
+                        FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id),
+                        FOREIGN KEY(producer_task_id) REFERENCES research_tasks(id)
+                    )
+                """)
+                db.execute("""
                     CREATE TABLE IF NOT EXISTS research_task_snapshots (
                         thread_id TEXT NOT NULL, turn_id TEXT NOT NULL, tasks TEXT NOT NULL,
                         PRIMARY KEY(thread_id, turn_id),

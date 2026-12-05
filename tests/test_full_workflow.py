@@ -360,6 +360,92 @@ def test_legacy_task_waiting_on_worker_question_can_still_resume(harness, tmp_pa
     assert (reply_message.tool_call_id, reply_message.content) == ("ask-B", "3.14")
 
 
+@pytest.mark.parametrize("scenario,expected", [
+    ("without_pool", (2, 2)),
+    ("parallel", (2, 1)),
+    ("later_round", (1, 1)),
+    ("other_version", (2, 2)),
+    ("other_allowlist", (2, 2)),
+])
+def test_workers_share_exact_page_reads(harness, tmp_path, monkeypatch, scenario, expected):
+    from contextlib import nullcontext
+    from deep_research import research_requirements, utils
+    from deep_research.research_tasks import ResearchTasks, read_tasks
+    from deep_research.submission_journal import SubmissionJournal
+
+    v1 = "https://example.com/manual?version=1"
+    v2 = "https://example.com/manual?version=2"
+    b_urls = {"other_version": v2, "other_allowlist": f"{v1}, {v2}"}.get(scenario, v1)
+    calls = [
+        {"id": name, "name": "ConductResearch", "args": {"research_topic": f"{name}: Use only {urls}"}}
+        for name, urls in [("A", v1), ("B", b_urls)]
+    ]
+    stop = AIMessage(content="", tool_calls=[{"id": "stop", "name": "ResearchComplete", "args": {}}])
+    batches = [[calls[0]], [calls[1]]] if scenario == "later_round" else [calls]
+    harness.planner.side_effect = [*(AIMessage(content="", tool_calls=batch) for batch in batches), stop]
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "study", "text": "Check both facts"})
+    state = {"research_brief": "Check two different facts", "supervisor_messages": [HumanMessage(content="Check both facts")]}
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: ResearchTasks(journal, "thread", record, state))
+    monkeypatch.setattr(supervisor, "researcher_agent", worker.researcher_agent_skills)
+    if scenario == "without_pool":
+        monkeypatch.setattr(supervisor, "share_specified_sources", lambda reader: nullcontext())
+
+    def worker_model(messages, **kwargs):
+        if isinstance(messages[-1], ToolMessage):
+            return AIMessage(content="Evidence retrieved")
+        name = messages[-1].content[0]
+        return AIMessage(content="", tool_calls=[{
+            "id": f"search-{name}", "name": "tavily_search", "args": {"query": f"fact {name}", "max_results": 1},
+        }])
+
+    monkeypatch.setattr(worker, "model_with_tools", SimpleNamespace(invoke=worker_model))
+    monkeypatch.setattr(worker, "compress_model", SimpleNamespace(invoke=lambda *a, **k: AIMessage(content="Valid finding [1]")))
+    barrier = threading.Barrier(2)
+
+    def empty_search(*args, **kwargs):
+        if scenario != "later_round":
+            barrier.wait(timeout=10)
+        return [{"results": []}]
+
+    def read_page(url, **kwargs):
+        body = bodies[url].encode()
+        return nullcontext(SimpleNamespace(url=url, status_code=200, headers={"Content-Type": "text/plain"},
+                                           iter_content=lambda **kwargs: iter([body])))
+
+    bodies = {v1: "Fact applies to version one.", v2: "Fact applies to version two."}
+    search = Mock(side_effect=empty_search)
+    page_read = Mock(side_effect=read_page)
+    monkeypatch.setattr(utils, "tavily_search_multiple", search)
+    monkeypatch.setattr(utils, "summarize_webpage_content", lambda body: body)
+    monkeypatch.setattr(research_requirements.requests, "get", page_read)
+
+    result = invoke(supervisor.supervisor_agent.ainvoke(state))
+    assert result["supervisor_status"] == "completed"
+    assert (search.call_count, page_read.call_count) == expected
+    saved_a, saved_b = read_tasks(journal, "thread", "study")
+    assert saved_a["status"] == saved_b["status"] == "completed"
+    expected_b = v2 if scenario == "other_version" else v1
+    for saved, url in [(saved_a, v1), (saved_b, expected_b)]:
+        evidence, = saved["source_evidence"]
+        assert evidence["url"] == url
+        assert evidence["text"] == bodies[url]
+        assert (evidence["start"], evidence["end"]) == (0, len(bodies[url]))
+        assert evidence["body_sha256"] == hashlib.sha256(bodies[url].encode()).hexdigest()
+        use, = evidence["task_uses"]
+        assert use["consumer_task_id"] == saved["id"]
+        assert use["producer_turn_id"] == use["consumer_turn_id"] == "turn"
+        if scenario not in {"parallel", "later_round"}:
+            assert use["producer_task_id"] == saved["id"]
+    if scenario in {"parallel", "later_round"}:
+        evidence, = result["source_evidence"]
+        assert {use["consumer_task_id"] for use in evidence["task_uses"]} == {saved_a["id"], saved_b["id"]}
+        producers = {use["producer_task_id"] for use in evidence["task_uses"]}
+        assert len(producers) == 1 and producers <= {saved_a["id"], saved_b["id"]}
+        if scenario == "later_round":
+            assert producers == {saved_a["id"]}
+
+
 @pytest.mark.parametrize("summary_interrupted", [False, True])
 def test_source_conditions_and_conflicts_reach_writer_through_real_nodes(
     harness, monkeypatch, summary_interrupted

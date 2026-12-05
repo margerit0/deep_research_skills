@@ -9,7 +9,7 @@ from contextvars import ContextVar
 import hashlib
 import json
 import os
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from urllib.parse import unquote, urlsplit
 
 import httpx
@@ -18,6 +18,13 @@ from deep_research.research_requirements import _PageText, normalized_url
 
 SOURCE_LIMIT = 24000
 WRITER_LIMIT = 48000
+
+
+class EvidenceUse(TypedDict):
+    producer_task_id: str
+    producer_turn_id: str
+    consumer_task_id: str
+    consumer_turn_id: str
 
 
 class SourceEvidence(TypedDict):
@@ -31,6 +38,7 @@ class SourceEvidence(TypedDict):
     end: int
     text: str
     truncated: bool
+    task_uses: NotRequired[list[EvidenceUse]]
 
 
 _evidence: ContextVar[list | None] = ContextVar("source_evidence", default=None)
@@ -77,6 +85,8 @@ def record_source_evidence(url: str, result: dict) -> None:
         "end": min(len(body), SOURCE_LIMIT), "text": body[:SOURCE_LIMIT],
         "truncated": len(body) > SOURCE_LIMIT,
     }
+    if uses := result.get("task_uses"):
+        record["task_uses"] = uses
     if records is not None:
         records.append(record)
     if observed is not None:
@@ -91,7 +101,13 @@ def merge_source_evidence(*groups, sources: list[dict]) -> list[SourceEvidence]:
         for item in group or []:
             if normalized_url(item["url"]) not in allowed:
                 continue
-            records.setdefault((item["url"], item["body_sha256"]), item)
+            key = item["url"], item["body_sha256"]
+            previous = records.setdefault(key, item)
+            if previous is not item:
+                uses = list(previous.get("task_uses", []))
+                uses.extend(use for use in item.get("task_uses", []) if use not in uses)
+                if uses:
+                    records[key] = {**previous, "task_uses": uses}
     return [records[key] for key in sorted(records)]
 
 
@@ -165,7 +181,8 @@ def writer_evidence_payload(records, sources) -> dict:
     for item in accepted:
         text = item["text"][:remaining]
         remaining -= len(text)
-        bounded.append({**item, "text": text, "end": item["start"] + len(text),
+        source_text = {key: value for key, value in item.items() if key != "task_uses"}
+        bounded.append({**source_text, "text": text, "end": item["start"] + len(text),
                         "truncated": item["truncated"] or len(text) < len(item["text"])})
     missing = sorted({source["url"] for source in sources} - {item["url"] for item in accepted})
     return {"sources": bounded, "missing_source_text": missing}

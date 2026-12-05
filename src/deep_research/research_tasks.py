@@ -3,6 +3,7 @@
 import json
 from contextlib import contextmanager
 from contextvars import ContextVar
+from threading import Lock
 from uuid import NAMESPACE_URL, uuid5
 
 from langchain_core.messages import AIMessage, HumanMessage
@@ -10,6 +11,7 @@ from langgraph.config import get_config
 
 from deep_research.event_journal import INSTANCE_ID
 from deep_research.research_requirements import constraints_for
+from deep_research.source_evidence import SOURCE_LIMIT
 from deep_research.submission_journal import (
     SubmissionConflict,
     digest,
@@ -199,6 +201,41 @@ class ResearchTasks:
         self.input_hash = input_digest(state)
         self.answer_id = record["payload"].get("task_id")
         self.answer = record["payload"]["text"] if self.answer_id else None
+        self._source_locks = {}
+        self._source_locks_guard = Lock()
+
+    def evidence_use(self, consumer, producer=None):
+        return {
+            "producer_task_id": producer or consumer, "producer_turn_id": self.turn_id,
+            "consumer_task_id": consumer, "consumer_turn_id": self.turn_id,
+        }
+
+    def read_shared_source(self, task_id, url, allowed_urls, read=None):
+        """Share successful exact-page reads under the same redirect policy and turn."""
+        key = (*self.scope, self.turn_id, digest(allowed_urls), url)
+        with self._source_locks_guard:
+            lock = self._source_locks.setdefault(key, Lock())
+        with lock:
+            with self.journal.connection() as db:
+                row = db.execute(
+                    """SELECT producer_task_id, result FROM research_source_reads
+                       WHERE thread_id=? AND research_id=? AND turn_id=? AND scope_hash=? AND url=?""",
+                    key,
+                ).fetchone()
+            if row:
+                result = json.loads(row["result"])
+                result["task_uses"] = [self.evidence_use(task_id, row["producer_task_id"])]
+                return result, "accepted", 200
+            if read is None:
+                return None, None, None
+            result, reason, status = read()
+            if result and len(result["raw_content"]) <= SOURCE_LIMIT:
+                with self.journal.connection() as db:
+                    db.execute(
+                        "INSERT OR IGNORE INTO research_source_reads VALUES (?, ?, ?, ?, ?, ?, ?)",
+                        (*key, task_id, json.dumps(result, ensure_ascii=False)),
+                    )
+            return result, reason, status
 
     def accept_answer(self):
         if not self.answer_id:

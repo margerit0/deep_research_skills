@@ -33,7 +33,9 @@ from deep_research.structured_output_fallback import (
 from deep_research.state_research import Summary
 from deep_research.source_evidence import record_source_evidence
 from deep_research.prompts import summarize_webpage_prompt
-from deep_research.research_requirements import filter_search_results, has_source_restriction, retrieve_specified_sources
+from deep_research.research_requirements import (
+    filter_search_results, has_source_restriction, retrieve_specified_sources, reused_specified_sources,
+)
 from deep_research.workflow_contract import log_node_failure
 
 # ===== 工具函数 (UTILITY FUNCTIONS) =====
@@ -298,6 +300,9 @@ def tavily_search(
     Returns:
         带摘要的搜索结果格式化字符串
     """
+    if reused := reused_specified_sources(max_results):
+        return format_search_output(process_search_results(deduplicate_search_results(reused)))
+
     # 对单条查询执行搜索
     search_results = tavily_search_multiple(
         [query],  # 将单条查询转为列表以适配内部函数

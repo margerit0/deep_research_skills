@@ -12,6 +12,7 @@
 
 import asyncio
 import logging
+from functools import partial
 from uuid import uuid4
 
 from typing_extensions import Literal
@@ -32,7 +33,9 @@ from pydantic import ValidationError
 from deep_research.model_config import get_chat_model
 from deep_research.model_transport import ainvoke_with_stream_retry
 from deep_research.run_configuration import selected_model
-from deep_research.research_requirements import allowed_sources, constraints_for, requirements_context
+from deep_research.research_requirements import (
+    allowed_sources, constraints_for, requirements_context, resolve_constraints, share_specified_sources,
+)
 from deep_research.source_evidence import merge_source_evidence
 from deep_research.prompts import lead_researcher_prompt
 from deep_research.research_events import emit_research_event, researcher_task
@@ -341,13 +344,22 @@ async def investigate(state, call, tasks):
         if planned_question:
             messages.append(AIMessage(content=planned_question))
         messages.append(HumanMessage(content=answer))
-    with researcher_task(call["id"], topic, iteration, task_id=task_id):
+    constraints = constraints_for(state)
+    if tasks:
+        task_urls = resolve_constraints([topic, answer or ""])["allowed_source_urls"]
+        if task_urls is not None:
+            global_urls = constraints["allowed_source_urls"]
+            constraints = {**constraints, "allowed_source_urls": [
+                url for url in task_urls if global_urls is None or url in global_urls
+            ]}
+    reader = partial(tasks.read_shared_source, task_id) if tasks else None
+    with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader):
         try:
             result = await researcher_agent.ainvoke({
                 "researcher_messages": messages, "research_topic": topic,
                 "research_brief": state.get("research_brief", ""),
                 "user_requirements": state.get("user_requirements", ""),
-                "research_constraints": constraints_for(state),
+                "research_constraints": constraints,
                 **({"planned_clarification_question": question_to_ask} if question_to_ask else {}),
                 **({
                     "loaded_required_skills": continuation["loaded_required_skills"],
@@ -363,10 +375,14 @@ async def investigate(state, call, tasks):
         output = {
             key: result[key] for key in ("raw_notes", "research_errors") if key in result
         }
-        sources = allowed_sources(result.get("sources", saved.get("sources", [])), constraints_for(state))
+        sources = allowed_sources(result.get("sources", saved.get("sources", [])), constraints)
         output["sources"] = sources
+        evidence = result.get("source_evidence", [])
+        if tasks:
+            evidence = [item if item.get("task_uses") else {**item, "task_uses": [tasks.evidence_use(task_id)]}
+                        for item in evidence]
         output["source_evidence"] = merge_source_evidence(
-            saved.get("source_evidence", []), result.get("source_evidence", []), sources=sources
+            saved.get("source_evidence", []), evidence, sources=sources
         )
         if question_to_ask and result.get("clarification_question") == question_to_ask:
             status = "awaiting_input"

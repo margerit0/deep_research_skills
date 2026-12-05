@@ -6,6 +6,7 @@ requirements remain verbatim context, not an LLM paraphrase of a paraphrase.
 
 from contextlib import contextmanager
 from contextvars import ContextVar
+from functools import partial
 from html.parser import HTMLParser
 import json
 import re
@@ -184,6 +185,16 @@ class _SourceScope:
 
 
 _source_scope = ContextVar("research_source_scope", default=None)
+_specified_source_reader = ContextVar("specified_source_reader", default=None)
+
+
+@contextmanager
+def share_specified_sources(reader):
+    token = _specified_source_reader.set(reader)
+    try:
+        yield
+    finally:
+        _specified_source_reader.reset(token)
 
 
 @contextmanager
@@ -300,6 +311,71 @@ class _PageText(HTMLParser):
             self.parts.append(data)
 
 
+def read_specified_source(url, scope):
+    current, status = url, None
+    proxies = {scheme: value for scheme in ("http", "https")
+               if (value := os.getenv(f"TAVILY_{scheme.upper()}_PROXY"))}
+    try:
+        for _ in range(6):
+            if not scope.permits(current):
+                return None, "redirect_out_of_scope", status
+            with requests.get(current, allow_redirects=False, stream=True,
+                              timeout=(10, 25), proxies=proxies or None) as response:
+                status = response.status_code
+                if not scope.permits(response.url):
+                    return None, "redirect_out_of_scope", status
+                if status in {301, 302, 303, 307, 308}:
+                    location = response.headers.get("Location")
+                    if not location:
+                        return None, "redirect_unverified", status
+                    current = urljoin(current, location)
+                    continue
+                if status != 200:
+                    return None, "source_http_error", status
+                mime = response.headers.get("Content-Type", "").lower()
+                if not any(kind in mime for kind in ("text/", "application/xhtml")):
+                    break
+                chunks, size = [], 0
+                for chunk in response.iter_content(chunk_size=16384):
+                    size += len(chunk)
+                    if size > 1_000_000:
+                        break
+                    chunks.append(chunk)
+                if size > 1_000_000:
+                    break
+                body = b"".join(chunks).decode("utf-8", errors="replace")
+                title = url
+                if "html" in mime:
+                    page = _PageText()
+                    page.feed(body)
+                    body = "\n".join(line.strip() for line in "".join(page.parts).splitlines() if line.strip())
+                    title = "".join(page.title).strip() or url
+                if body.strip():
+                    return {"url": url, "title": title, "raw_content": body,
+                            "retrieval": "specified_url"}, "accepted", status
+                break
+        else:
+            return None, "redirect_limit", status
+    except requests.RequestException:
+        pass
+    return None, "source_unverified", status
+
+
+def reused_specified_sources(max_results):
+    """Use a complete, already-read allowlist before requesting search results."""
+    scope = _source_scope.get()
+    reader = _specified_source_reader.get()
+    if not reader or not scope or not scope.allowed or len(scope.allowed) > min(max_results, 3):
+        return []
+    urls = sorted(scope.allowed)
+    results = [reader(url, urls)[0] for url in urls]
+    if not all(results):
+        return []
+    scope.audit.extend({"url": result["url"], "decision": "accepted", "http_status": 200,
+                        "retrieval": "specified_url"} for result in results)
+    return [{"results": results}]
+
+
 def retrieve_specified_sources(max_results=3, excluded_urls=()):
     """If search misses an exact user-supplied page, read that page explicitly.
 
@@ -310,60 +386,16 @@ def retrieve_specified_sources(max_results=3, excluded_urls=()):
     if scope is None or scope.allowed is None:
         return []
     results = []
-    proxies = {scheme: value for scheme in ("http", "https")
-               if (value := os.getenv(f"TAVILY_{scheme.upper()}_PROXY"))}
     remaining = scope.allowed - {normalized_url(url) for url in excluded_urls}
+    reader = _specified_source_reader.get()
+    urls = sorted(scope.allowed)
     for url in sorted(remaining)[:max(0, min(max_results, 3))]:
-        current, status, reason = url, None, "source_unverified"
-        try:
-            for _ in range(6):
-                if not scope.permits(current):
-                    reason = "redirect_out_of_scope"
-                    break
-                with requests.get(current, allow_redirects=False, stream=True,
-                                  timeout=(10, 25), proxies=proxies or None) as response:
-                    status = response.status_code
-                    if not scope.permits(response.url):
-                        reason = "redirect_out_of_scope"
-                        break
-                    if status in {301, 302, 303, 307, 308}:
-                        location = response.headers.get("Location")
-                        if not location:
-                            reason = "redirect_unverified"
-                            break
-                        current = urljoin(current, location)
-                        continue
-                    if status != 200:
-                        reason = "source_http_error"
-                        break
-                    mime = response.headers.get("Content-Type", "").lower()
-                    if not any(kind in mime for kind in ("text/", "application/xhtml")):
-                        break
-                    chunks, size = [], 0
-                    for chunk in response.iter_content(chunk_size=16384):
-                        size += len(chunk)
-                        if size > 1_000_000:
-                            break
-                        chunks.append(chunk)
-                    if size > 1_000_000:
-                        break
-                    body = b"".join(chunks).decode("utf-8", errors="replace")
-                    title = url
-                    if "html" in mime:
-                        page = _PageText()
-                        page.feed(body)
-                        body = "\n".join(line.strip() for line in "".join(page.parts).splitlines() if line.strip())
-                        title = "".join(page.title).strip() or url
-                    if not body.strip():
-                        break
-                    results.append({"url": url, "title": title, "raw_content": body,
-                                    "retrieval": "specified_url"})
-                    reason = "accepted"
-                    break
-            else:
-                reason = "redirect_limit"
-        except requests.RequestException:
-            pass
+        if reader:
+            result, reason, status = reader(url, urls, partial(read_specified_source, url, scope))
+        else:
+            result, reason, status = read_specified_source(url, scope)
+        if result:
+            results.append(result)
         scope.audit.append({"url": url, "decision": reason, "http_status": status,
                             "retrieval": "specified_url"})
     return [{"results": results}]
