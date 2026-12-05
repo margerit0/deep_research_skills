@@ -128,6 +128,13 @@ def get_agent_rate_limiter() -> Optional[InMemoryRateLimiter]:
     return _agent_rate_limiter
 
 
+def init_configured_chat_model(*, model: str, model_provider: str, **kwargs) -> BaseChatModel:
+    """Use streamed transport for Grok, including buffered and restored calls."""
+    if model_provider in {"openai", "xai"} and model.rsplit("/", 1)[-1].lower().startswith("grok-"):
+        kwargs["streaming"] = True
+    return init_chat_model(model=model, model_provider=model_provider, **kwargs)
+
+
 def get_chat_model(
     role: str,
     *,
@@ -177,7 +184,7 @@ def get_chat_model(
             summary_strategy = strategy
             kwargs["metadata"] = {"structured_output_strategy": strategy}
 
-    model = init_chat_model(**kwargs)
+    model = init_configured_chat_model(**kwargs)
     _model_snapshots[role_upper] = {
         "role": role_upper,
         "model": model_name,

@@ -70,9 +70,8 @@ summarization_model = get_chat_model("SUMMARIZATION", rate_limiter=get_agent_rat
 # TavilyClient 内部回落到官方 https://api.tavily.com; key 仍从 TAVILY_API_KEY 读取.
 tavily_client = TavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None)
 
-# 第三方网关偶发瞬时故障 (5xx proxy_error / 断连 / 超时) 的重试间隔, 从短到长
-# 互不相同; 长度即最大重试次数 —— 6 次重试耗尽后把原异常抛出 (共 7 次尝试)。
-TAVILY_RETRY_DELAYS: tuple[int, ...] = (2, 5, 10, 30, 60, 120)
+# 第三方网关瞬时故障（5xx、断连、超时）最多重试 10 次，退避间隔封顶 120 秒。
+TAVILY_RETRY_DELAYS: tuple[int, ...] = (2, 5, 10, 30, 60, 120, 120, 120, 120, 120)
 
 
 def _is_transient_tavily_error(exc: Exception) -> bool:

@@ -288,8 +288,8 @@ def selected_model(role, fallback, *, tools=None, retry=False):
     with _lock:
         if key not in _models:
             from deep_research.model_config import (
-                init_chat_model,
                 get_agent_rate_limiter,
+                init_configured_chat_model,
             )
 
             kwargs = {
@@ -307,7 +307,7 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 kwargs["rate_limiter"] = get_agent_rate_limiter()
             if role == "SUMMARIZATION" and (strategy := definition.get("summary_strategy")):
                 kwargs["metadata"] = {"structured_output_strategy": strategy}
-            model = init_chat_model(**kwargs)
+            model = init_configured_chat_model(**kwargs)
             if tools is not None:
                 model = model.bind_tools(tools)
             if retry:

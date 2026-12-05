@@ -195,6 +195,25 @@ def test_model_binding_retry_and_shared_limiter(directory, monkeypatch):
         )
 
 
+def test_grok_streaming_is_enabled_for_startup_and_restored_models(directory, monkeypatch):
+    monkeypatch.setattr(model_config, "_model_snapshots", {})
+    monkeypatch.setenv("SCOPING_PROVIDER", "openai")
+    monkeypatch.setenv("SCOPING_MODEL", "grok-4.7-build-fast")
+    factory = Mock(side_effect=lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(model_config, "init_chat_model", factory)
+
+    initial = model_config.get_chat_model("SCOPING")
+    snapshot = config.resolve_selection()
+    monkeypatch.setattr(config, "_defaults", {})
+    monkeypatch.setattr(config, "_definitions", {})
+
+    with config.configuration_scope(snapshot):
+        restored = config.selected_model("SCOPING", None)
+        assert initial.streaming is restored.streaming is True
+        config.selected_model("SUPERVISOR", None)
+        assert "streaming" not in factory.call_args.kwargs
+
+
 def test_summary_output_strategy_is_pinned_and_only_used_for_summaries(directory, monkeypatch):
     monkeypatch.setattr(model_config, "_model_snapshots", {})
     monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
