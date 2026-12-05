@@ -21,7 +21,7 @@ from deep_research import submission_api
 from deep_research.atlas_api import app as atlas_app
 from deep_research.atlas_runtime import submissions_enabled
 from deep_research.event_journal import INSTANCE_ID
-from deep_research.source_evidence import record_source_evidence
+from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 
 directory = Path(os.environ["ATLAS_SUBMISSION_FIXTURE_DIR"])
 audit_path = directory / "calls.sqlite3"
@@ -77,6 +77,20 @@ acceptance = json.loads(
     )
 )
 sources = acceptance["sources"]
+SUPPLEMENT_URL = "https://peps.python.org/pep-0779/#decision"
+probe_supplement = (directory / "report-supplement-fixture").exists()
+
+
+async def fetch_report_source(url):
+    assert url == SUPPLEMENT_URL
+    count("supplement-read")
+    if waiting("report-source"):
+        return None
+    with capture_source_evidence() as records:
+        record_source_evidence(url, {
+            "title": "PEP 779 decision", "raw_content": sources["B"]["text"], "retrieval": "specified_url",
+        })
+    return records[0]
 
 
 def structured(model, schema, prompt):
@@ -196,8 +210,11 @@ def fixed_report(messages):
             else:
                 topic = "A" if "GIL" in claim_text else "B"
                 anchor = anchor_a if topic == "A" else anchor_b
-                if topic == "B" and (directory / "probe-incomplete-excerpt").exists() and not excerpt_rejected.exists():
-                    anchor = {**anchor, "start_line": b_status_line, "end_line": b_status_line + 1}
+                if topic == "B":
+                    if probe_supplement and SUPPLEMENT_URL in prompt:
+                        anchor = {**anchor, "source_id": 3}
+                    elif probe_supplement or ((directory / "probe-incomplete-excerpt").exists() and not excerpt_rejected.exists()):
+                        anchor = {**anchor, "start_line": b_status_line, "end_line": b_status_line + 1}
                 if excerpt_rejected.exists():
                     anchor = {**anchor, "quote": sources[topic]["text"]}
                 support.append({"claim_id": claim["claim_id"], "evidence": [anchor]})
@@ -206,6 +223,9 @@ def fixed_report(messages):
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
         }), response_metadata={"finish_reason": "stop"})
     if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
+        if probe_supplement:
+            count("unavailable-revision")
+            return AIMessage(content="")
         if excerpt_rejected.exists():
             assert "断言 2 的原文摘录缺少适用版本、对 PEP 779 本身的批准决定" in prompt
         if (directory / "mixed-review-sent").exists():
@@ -287,6 +307,9 @@ if not getattr(fixture, "_atlas_submission_instrumented", False):
     if (directory / "parallel-fixture").exists():
         fixture.supervisor.researcher_agent = SimpleNamespace(ainvoke=parallel_worker)
     submission_api.create_native = create_native
+    if probe_supplement:
+        os.environ["ATLAS_REPORT_SOURCE_ORIGINS"] = "https://peps.python.org"
+        submission_api.fetch_report_source = fetch_report_source
     if os.getenv("ATLAS_CONFIG_FIXTURE") == "1":
         from tests.atlas_configuration_fixture import install
 

@@ -28,6 +28,7 @@ async function fixture(
   configuration = false,
   streaming = false,
   parallel = false,
+  supplement = false,
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
@@ -38,6 +39,7 @@ async function fixture(
   const directory = await mkdtemp(join(parent, 'case-'))
   if (configuration) await writeFile(join(directory, 'configuration-fixture'), '1')
   if (streaming) await writeFile(join(directory, 'report-streaming-fixture'), '1')
+  if (supplement) await writeFile(join(directory, 'report-supplement-fixture'), '1')
   if (parallel) {
     await writeFile(join(directory, 'parallel-fixture'), '1')
     await writeFile(join(directory, 'pause-worker-B'), '1')
@@ -672,6 +674,98 @@ test('report native: resume a timed-out review without rewriting or researching'
     const replay = await f.post(new URL(request.url()).pathname.replace(/^\/api/, ''), request.postDataJSON())
     expect((await replay.json()).run_id).toBe(result.run_id)
     expect(await f.runs(live.threadId)).toHaveLength(3)
+  } finally {
+    await f.finish()
+  }
+})
+
+test('report native: supplement survives source failure, interrupted acceptance and replay', async ({ page }, info) => {
+  const f = await fixture(page.request, info, false, false, true, true)
+  const url = 'https://peps.python.org/pep-0779/#decision'
+  try {
+    await f.release('worker-B')
+    await page.goto('/')
+    const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
+    const send = page.getByRole('button', { name: '发送消息' })
+    await input.fill(sample.prompt)
+    await send.click()
+    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input')
+    const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/submissions/'))
+    await input.fill(sample.answer)
+    await send.click()
+    const path = new URL((await sent).url()).pathname.replace(/^\/api/, '')
+    const original = await f.completed(path)
+    const live = await cache(page)
+    const readState = async (receipt: SubmissionReceipt) => (
+      await (await f.get(`/threads/${live.threadId}/state/${receipt.checkpoint_id}`)).json()
+    ).values
+    const originalState = await readState(original)
+    expect(originalState.research_status).toBe('partial')
+    expect(original.recovery.reason).toBe('add_report_evidence')
+    expect(original.tasks?.map((task) => task.status)).toEqual(['completed', 'completed'])
+    const before = await f.counts()
+
+    const supplementInput = page.getByLabel('补充证据链接')
+    const addEvidence = page.getByRole('button', { name: '添加证据并重审' })
+    await f.pause('report-source')
+    await supplementInput.fill(url)
+    const failed = page.waitForResponse((response) => response.url().includes('/recoveries/') && response.status() === 422)
+    await addEvidence.click()
+    expect(await (await failed).json()).toEqual({ reason: 'report_source_unavailable' })
+    await expect(page.getByText('未能读取该链接的正文，请检查页面或章节链接。')).toBeVisible()
+    expect((await f.completed(path)).attempts).toEqual(original.attempts)
+    expect(await f.counts()).toEqual({ ...before, 'supplement-read': 1 })
+    await f.release('report-source')
+
+    await f.pause('before-create')
+    await supplementInput.fill(url)
+    const acceptedRequest = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/recoveries/'))
+    await addEvidence.click()
+    const accepted = await acceptedRequest
+    const recoveryPath = new URL(accepted.url()).pathname.replace(/^\/api/, '')
+    const recoveryBody = accepted.postDataJSON()
+    await f.entered('before-create')
+    await f.stop()
+    await f.release('before-create')
+    await f.start()
+    await page.reload()
+    const pending = (await (await f.get(path)).json()) as SubmissionReceipt
+    expect(pending.status).toBe('retryable')
+    expect(pending.attempts.at(-1)).toMatchObject({ attempt_id: recoveryPath.split('/').at(-1), kind: 'review' })
+    await page.getByRole('button', { name: '重试同一提交', exact: true }).click()
+    const result = await f.completed(path)
+    const final = await readState(result)
+    await expect(page.getByTestId('live-report')).toContainText(sample.claims.publicB)
+    expect(final.research_status).toBe('succeeded')
+    expect(result.tasks).toEqual(original.tasks)
+    expect(final.report_reviews.at(-1)).toMatchObject({
+      passed: true,
+      report_sha256: originalState.report_reviews.at(-1).report_sha256,
+    })
+    expect(final.report_reviews.at(-1).source_support).toContainEqual(expect.objectContaining({
+      evidence: [expect.objectContaining({ url })],
+    }))
+    expect(final.source_evidence).toEqual(expect.arrayContaining([
+      ...originalState.source_evidence,
+      expect.objectContaining({ url, retrieval: 'specified_url', text: sample.sources.B.text }),
+    ]))
+    const after = await f.counts()
+    expect(after).toMatchObject({
+      'supplement-read': 2, 'native-created': before['native-created'] + 1,
+      search: before.search, 'worker-A': before['worker-A'], 'worker-B': before['worker-B'], writer: before.writer,
+    })
+
+    await f.stop()
+    await f.start()
+    const duplicate = await f.post(recoveryPath, recoveryBody)
+    expect(duplicate.ok()).toBe(true)
+    expect((await duplicate.json()).run_id).toBe(result.run_id)
+    expect(await f.counts()).toEqual(after)
+    expect(await f.runs(live.threadId)).toHaveLength(3)
+    await info.attach('supplement-recovery', {
+      contentType: 'application/json',
+      body: JSON.stringify({ original, result, before, after, reviews: final.report_reviews }, null, 2),
+    })
   } finally {
     await f.finish()
   }
