@@ -16,7 +16,7 @@ from deep_research.model_config import get_chat_model, public_model_config
 from deep_research.multi_agent_supervisor import supervisor_agent
 from deep_research.prompts import final_report_generation_prompt, evidence_fidelity_instructions
 from deep_research.research_events import capture_research_events
-from deep_research.research_tasks import accepted_task_id, capture_tasks, completed_task_replies
+from deep_research.research_tasks import accepted_task_id, capture_tasks, report_task_replies
 from deep_research.research_agent_scope import (
     clarify_with_user as scope_clarify,
     write_research_brief as scope_brief,
@@ -29,7 +29,9 @@ from deep_research.submission_journal import (
 )
 from deep_research.run_configuration import configured_node, selected_model
 from deep_research.report_streaming import ReportRecorder, load_report_candidate, stream_final_report
-from deep_research.source_evidence import WRITER_LIMIT, merge_source_evidence, writer_evidence_context
+from deep_research.source_evidence import (
+    WRITER_LIMIT, has_compression_fallback, merge_source_evidence, writer_evidence_context,
+)
 from deep_research.report_review import ReportReviewContext, ReportReviewFormatError, ReportReviewRequestError, decision_claim_checks, review_report, review_record, revision_messages
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, report_citations_within_sources,
@@ -254,7 +256,7 @@ async def supervisor_subgraph(state: AgentState) -> Command:
         # Preserve the input used to reconstruct the supervisor's saved rounds.
         del update["supervisor_messages"]
         return Command(goto=END, update={**update, "research_status": "awaiting_input"})
-    if not notes:
+    if not notes and not has_compression_fallback(update):
         return Command(
             goto=END,
             update={
@@ -273,7 +275,7 @@ async def supervisor_subgraph(state: AgentState) -> Command:
 
 @configured_node
 async def final_report_generation(state: AgentState):
-    """Write from valid notes; an empty/failed writer leaves a partial result."""
+    """Write from valid notes or retained originals after compression fails."""
     guard_execution(state, "final_report_generation")
     if retry := report_review_source(state):
         return await retry_report_review(state, *retry)
@@ -285,7 +287,7 @@ async def final_report_generation(state: AgentState):
                 state, "final_report_generation", "organized_notes_empty",
                 "整理后的材料无效，已保留原始笔记和来源。",
             )
-    if not notes:
+    if not notes and not has_compression_fallback(state):
         return _failure(
             state,
             "final_report_generation",
@@ -306,7 +308,7 @@ async def final_report_generation(state: AgentState):
             )
         )
     try:
-        task_replies = completed_task_replies(state)
+        task_replies = report_task_replies(state)
         report_state = {**state, "_report_task_replies": task_replies, "_report_review_context": review_context}
         evidence = state.get("source_evidence", [])
         complete_evidence = bool(evidence) and all(
@@ -327,6 +329,11 @@ async def final_report_generation(state: AgentState):
                    else "以下为派生研究笔记，需与附带原文核对：\n" + "\n".join(notes))
             )
         prompt += requirements_context(state)
+        if not notes:
+            prompt += (
+                "\n研究笔记压缩未完成。直接使用附带的实际来源正文。"
+                "对缺少可核对依据的任务明确说明缺口，保留各子任务的对象和版本。"
+            )
         prompt += (
             "\n<Accepted sources>\n只有下列实际采用的来源可被引用；不得从记忆补链接、"
             "替换版本路径或把来源中链接的其他页面当作已读证据。\n"
@@ -411,7 +418,7 @@ async def retry_report_review(state, thread_id, parent):
     context.saved_step = report_review_step_store(state, candidate)
     report_state = {
         **state,
-        "_report_task_replies": completed_task_replies(state),
+        "_report_task_replies": report_task_replies(state),
         "_report_review_context": context,
     }
     try:

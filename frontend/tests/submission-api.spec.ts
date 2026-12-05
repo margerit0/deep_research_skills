@@ -252,6 +252,7 @@ async function fixture(
     completed,
     finish,
     probeAQuestion: () => writeFile(join(directory, 'probe-A-question'), '1'),
+    failCompression: () => writeFile(join(directory, 'fail-compression'), '1'),
     probeMixedReview: () => writeFile(join(directory, 'probe-mixed-review'), '1'),
     probeIncompleteExcerpt: () => writeFile(join(directory, 'probe-incomplete-excerpt'), '1'),
     changeDefaults: () => writeFile(join(directory, 'configuration-revision'), 'v2'),
@@ -425,6 +426,79 @@ test('super agent: keep external Worker leases across backend restart and skip a
       path: evidence,
     })
     await f?.finish()
+  }
+})
+
+test('super agent: publish from retrieved sources after compression times out', async ({
+  page,
+}, info) => {
+  const f = await fixture(page.request, info, false, false, true)
+  try {
+    await f.failCompression()
+    await f.release('worker-B')
+    await page.goto('/')
+    const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
+    const send = page.getByRole('button', { name: '发送消息' })
+    await input.fill(sample.prompt)
+    await send.click()
+    const tasks = page.getByTestId('research-task')
+    await expect(tasks.filter({ hasText: 'A · 未完成' })).toBeVisible()
+    await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(sample.question)
+    const live = await cache(page)
+    const turn = live.researches.at(-1)!.turns[0]
+    const submissions = `/atlas/threads/${live.threadId}/submissions`
+    const before = await f.completed(`${submissions}/${turn.id}`)
+    expect(before.tasks?.[0].source_evidence).toMatchObject([sample.sources.A])
+    const reply = page.waitForRequest(
+      (request) => request.method() === 'POST' && request.url().includes('/submissions/'),
+    )
+    await input.fill(sample.answer)
+    await send.click()
+    const sent = await reply
+    const path = new URL(sent.url()).pathname.replace(/^\/api/, '')
+    expect(sent.postDataJSON().task_id).toBe(before.tasks![1].id)
+    const delivered = await f.completed(path)
+    expect(delivered.tasks?.map(({ id, status }) => [id, status])).toEqual(
+      before.tasks!.map(({ id }) => [id, 'failed']),
+    )
+    expect(delivered.tasks?.[1].source_evidence).toMatchObject([sample.sources.B])
+    const report = page.getByTestId('live-report')
+    await expect(report).toContainText(sample.claims.condition)
+    await expect(report).toContainText(sample.claims.publicB)
+    await expect(report).toContainText(sample.claims.userB)
+    await expect(report.locator('[data-reviewed="user"]')).toHaveText('来自用户补答')
+
+    const state = (await (await f.get(`/threads/${live.threadId}/state`)).json()).values
+    expect(state.research_status).toBe('partial')
+    expect(state.research_phase).toBe('complete')
+    expect(state.notes).toEqual([])
+    expect(state.research_errors.map(({ code }: { code: string }) => code)).toEqual([
+      'compression_failed',
+      'compression_failed',
+    ])
+    expect(state.report_reviews).toMatchObject([
+      {
+        passed: true,
+        source_support: [
+          { evidence: [{ url: sample.sources.A.url }] },
+          { evidence: [{ url: sample.sources.B.url }] },
+          {
+            evidence: [],
+            task_replies: [{ task_id: before.tasks![1].id, turn_id: delivered.turn_id }],
+          },
+        ],
+      },
+    ])
+    expect(await f.counts()).toMatchObject({
+      'worker-A': 1,
+      'worker-B': 2,
+      'search-A': 1,
+      'search-B': 1,
+      compression: 2,
+      writer: 1,
+    })
+  } finally {
+    await f.finish()
   }
 })
 

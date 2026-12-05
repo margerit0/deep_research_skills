@@ -164,6 +164,8 @@ def search(args):
 def compress(messages):
     count("compression")
     if (directory / "parallel-fixture").exists():
+        if (directory / "fail-compression").exists():
+            raise TimeoutError("Fixture compression timed out after retrieval")
         topic = messages[1].content[-1]
         source = sources[topic]
         return AIMessage(content=f"{topic} 受控结论：{source['text']} [来源]({source['url']})")

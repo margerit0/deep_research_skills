@@ -36,7 +36,7 @@ from deep_research.run_configuration import selected_model
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, requirements_context, resolve_constraints, share_specified_sources,
 )
-from deep_research.source_evidence import merge_source_evidence
+from deep_research.source_evidence import has_compression_fallback, merge_source_evidence
 from deep_research.prompts import lead_researcher_prompt
 from deep_research.research_events import emit_research_event, researcher_task
 from deep_research.research_manager import ManagerDecision, manage_round, manager_enabled, worker_concurrency
@@ -83,7 +83,10 @@ def get_notes_from_tool_calls(messages: list[BaseMessage]) -> list[str]:
 def _finish(state, messages, errors):
     """Keep successful work, but never turn an empty/failed investigation into success."""
     notes = get_notes_from_tool_calls(messages)
-    status = "failed" if not notes else "partial" if errors else "completed"
+    if notes:
+        status = "partial" if errors else "completed"
+    else:
+        status = "partial" if has_compression_fallback({**state, "research_errors": errors}) else "failed"
     if not notes and not errors:
         errors = [research_error("no_research", "未获得有效的研究笔记。", "supervisor_subgraph")]
     return Command(goto=END, update={
@@ -300,10 +303,13 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
             missing = status == "receipt_unknown"
             unknown_receipt |= missing
             reason = "任务回执未知，已保留其他研究结果。" if missing else "一个研究任务未获得有效结果，研究覆盖可能不完整。"
-            errors.append(research_error(
-                "researcher_receipt_unknown" if missing else "researcher_failed",
-                reason, "supervisor_subgraph"
-            ))
+            if has_compression_fallback(result):
+                reason = "已取得可回读的原文，写作时可直接使用。笔记压缩失败无需重复检索这项材料。"
+            else:
+                errors.append(research_error(
+                    "researcher_receipt_unknown" if missing else "researcher_failed",
+                    reason, "supervisor_subgraph"
+                ))
             content = f"## 研究未完成\n{reason}"
         tool_messages.append(ToolMessage(
             content=content, name="ConductResearch", tool_call_id=call["id"],
@@ -321,7 +327,7 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         update["supervisor_status"] = "awaiting_input"
         update["notes"] = get_notes_from_tool_calls([*supervisor_messages, *tool_messages])
     elif unknown_receipt:
-        result = _finish(state, [*supervisor_messages, *tool_messages], errors)
+        result = _finish({**state, **update}, [*supervisor_messages, *tool_messages], errors)
         result.update.update(update)
         return result
     return Command(goto=END if waiting else "supervisor", update=update)

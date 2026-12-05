@@ -22,6 +22,7 @@ from deep_research.report_streaming import load_report_candidate
 from deep_research.source_evidence import (
     allowed_report_source_url,
     fetch_report_source,
+    has_compression_fallback,
     merge_source_evidence,
     normalized_report_source_url,
     report_source_origins,
@@ -181,8 +182,8 @@ def recovery_boundary(record, snapshot):
                 return {"allowed": False, "reason": "configuration_changed"}
         elif effective.get("models") != public_model_config()["models"]:
             return {"allowed": False, "reason": "configuration_changed"}
-    if node == "final_report_generation" and not any(
-        is_research_note(note) for note in values.get("notes", [])
+    if node == "final_report_generation" and not (
+        any(is_research_note(note) for note in values.get("notes", [])) or has_compression_fallback(values)
     ):
         return denied
     if (

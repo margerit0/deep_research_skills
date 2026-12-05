@@ -188,6 +188,14 @@ def writer_evidence_payload(records, sources) -> dict:
     return {"sources": bounded, "missing_source_text": missing}
 
 
+def has_compression_fallback(state: dict) -> bool:
+    """Allow writing from retained original text after a confirmed compression failure."""
+    if not any(error["code"] == "compression_failed" for error in state.get("research_errors", [])):
+        return False
+    evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
+    return any(item["body_kind"] == "raw_content" and item["text"].strip() for item in evidence["sources"])
+
+
 def writer_evidence_context(records, sources) -> str:
     return (
         "\n<Retrieved source evidence>\n"

@@ -2,6 +2,7 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+import json
 import sqlite3
 from types import SimpleNamespace
 from uuid import uuid4
@@ -14,6 +15,7 @@ from deep_research import submission_journal as module
 from deep_research import research_tasks
 from deep_research.atlas_runtime import submissions_enabled
 from deep_research import submission_api
+from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 from deep_research.submission_api import recovery_boundary, report_review_boundary
 from deep_research.submission_journal import (
     SubmissionConflict,
@@ -167,7 +169,7 @@ def test_message_digest_matches_native_json_representation():
     )
 
 
-def test_report_replies_only_include_completed_tasks_and_visible_submissions(journal, monkeypatch):
+def test_report_replies_only_include_usable_tasks_and_visible_submissions(journal, monkeypatch):
     thread_id, research_id = "thread", "research"
     monkeypatch.setattr(research_tasks, "get_submission_journal", lambda: journal)
     monkeypatch.setattr(research_tasks, "get_config", lambda: {
@@ -181,6 +183,7 @@ def test_report_replies_only_include_completed_tasks_and_visible_submissions(jou
         (thread_id, research_id, "accepted", "B"),
         (thread_id, research_id, "later", "B"),
         (thread_id, research_id, "failed", "C"),
+        (thread_id, research_id, "with-source", "F"),
         (thread_id, "old-research", "old", "D"),
         ("other-thread", research_id, "other", "E"),
     ]
@@ -196,10 +199,18 @@ def test_report_replies_only_include_completed_tasks_and_visible_submissions(jou
                 ("A", thread_id, research_id, "A topic", "completed", None),
                 ("B", thread_id, research_id, "B topic", "completed", "accepted"),
                 ("C", thread_id, research_id, "C topic", "failed", "failed"),
+                ("F", thread_id, research_id, "F topic", "failed", "with-source"),
                 ("D", thread_id, "old-research", "D topic", "completed", "old"),
                 ("E", "other-thread", research_id, "E topic", "completed", "other"),
             ],
         )
+        url = "https://example.com/public"
+        with capture_source_evidence() as records:
+            record_source_evidence(url, {"raw_content": "Retrieved public text."})
+        db.execute("UPDATE research_tasks SET result=? WHERE id='F'", (json.dumps({
+            "sources": [{"url": url}], "source_evidence": records,
+            "research_errors": [{"code": "compression_failed"}],
+        }),))
     state = {
         "active_research_id": research_id,
         "messages": [
@@ -207,13 +218,16 @@ def test_report_replies_only_include_completed_tasks_and_visible_submissions(jou
             for _, _, turn, _ in submissions if turn != "unseen"
         ],
     }
-    assert research_tasks.completed_task_replies(state) == [
+    expected = [
         {"task_id": "B", "topic": "B topic", "turn_id": turn, "text": f"content of {turn}"}
         for turn in ("first", "accepted")
     ]
+    assert research_tasks.report_task_replies(state) == [
+        *expected, {"task_id": "F", "topic": "F topic", "turn_id": "with-source", "text": "content of with-source"},
+    ]
 
 
-def snapshot_fixture(journal, node="final_report_generation", phase="writing"):
+def snapshot_fixture(journal, node="final_report_generation", phase="writing", **overrides):
     record = reserve(journal)
     state = {
         "active_research_id": record["research_id"],
@@ -221,6 +235,7 @@ def snapshot_fixture(journal, node="final_report_generation", phase="writing"):
         "research_status": "running",
         "research_phase": phase,
         "notes": ["Verified notes"],
+        **overrides,
     }
     journal.enter_node(
         record["attempts"][0]["run_id"], record["thread_id"], node, state
@@ -239,6 +254,18 @@ def snapshot_fixture(journal, node="final_report_generation", phase="writing"):
 def test_only_matching_verified_parent_boundary_is_recoverable(journal, node, phase):
     record, snapshot = snapshot_fixture(journal, node, phase)
     assert recovery_boundary(record, snapshot)["allowed"]
+
+
+@pytest.mark.parametrize("body_field,allowed", [("raw_content", True), ("content", False)])
+def test_writing_recovery_after_compression_failure_requires_original_text(journal, body_field, allowed):
+    url = "https://example.com/public"
+    with capture_source_evidence() as records:
+        record_source_evidence(url, {body_field: "Retrieved public text."})
+    record, snapshot = snapshot_fixture(
+        journal, notes=[], sources=[{"url": url}], source_evidence=records,
+        research_errors=[{"code": "compression_failed"}],
+    )
+    assert recovery_boundary(record, snapshot)["allowed"] is allowed
 
 
 @pytest.mark.parametrize("damage", ["turn", "run", "state", "next", "missing"])

@@ -12,7 +12,7 @@ from langgraph.config import get_config
 
 from deep_research.event_journal import INSTANCE_ID
 from deep_research.research_requirements import constraints_for
-from deep_research.source_evidence import SOURCE_LIMIT
+from deep_research.source_evidence import SOURCE_LIMIT, has_compression_fallback
 from deep_research.submission_journal import (
     SubmissionConflict,
     digest,
@@ -88,8 +88,8 @@ def read_tasks(journal, thread_id, research_id, *, turn_id=None):
         return _public_tasks(db, (thread_id, research_id))
 
 
-def completed_task_replies(state):
-    """Read accepted replies visible in this research's writing checkpoint."""
+def report_task_replies(state):
+    """Read accepted replies for tasks with usable results in the writing checkpoint."""
     try:
         config = get_config()
     except RuntimeError:
@@ -103,7 +103,7 @@ def completed_task_replies(state):
     journal = get_submission_journal()
     with journal.connection() as db:
         rows = db.execute(
-            """SELECT task.id AS task_id, task.topic, reply.turn_id, reply.payload
+            """SELECT task.id AS task_id, task.topic, task.status, task.result, reply.turn_id, reply.payload
                FROM research_tasks task
                JOIN submissions accepted
                  ON accepted.thread_id=task.thread_id AND accepted.research_id=task.research_id
@@ -111,14 +111,16 @@ def completed_task_replies(state):
                JOIN submissions reply
                  ON reply.thread_id=task.thread_id AND reply.research_id=task.research_id
                  AND reply.rowid<=accepted.rowid AND json_extract(reply.payload, '$.task_id')=task.id
-               WHERE task.thread_id=? AND task.research_id=? AND task.status='completed'
+               WHERE task.thread_id=? AND task.research_id=? AND task.status IN ('completed', 'failed')
                ORDER BY reply.rowid""",
             (str(config["configurable"]["thread_id"]), state["active_research_id"]),
         )
         return [
             {"task_id": row["task_id"], "topic": row["topic"], "turn_id": row["turn_id"],
              "text": json.loads(row["payload"])["text"]}
-            for row in rows if row["turn_id"] in visible_turns
+            for row in rows if row["turn_id"] in visible_turns and (
+                row["status"] == "completed" or has_compression_fallback(json.loads(row["result"] or "{}"))
+            )
         ]
 
 

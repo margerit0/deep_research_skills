@@ -9,6 +9,7 @@ skills 存放在 ``skills/*.md`` 中，由 ``skills_loader`` 在 import 时扫�
 """
 
 import json
+import logging
 
 from typing_extensions import Literal
 
@@ -47,8 +48,12 @@ from deep_research.utils import (
     tavily_search,
     think_tool,
 )
-from deep_research.workflow_contract import extract_search_sources, merge_sources, message_text, research_error
+from deep_research.workflow_contract import (
+    extract_search_sources, is_research_note, log_node_failure, merge_sources, message_text, research_error,
+)
 from deep_research.source_evidence import capture_source_evidence, merge_source_evidence
+
+logger = logging.getLogger(__name__)
 
 # ===== 配置 (CONFIGURATION) =====
 
@@ -242,8 +247,7 @@ def compress_research(state: ResearcherState) -> dict:
 
     raw_notes 保留 AIMessage 与检索 ToolMessage 供追溯；压缩模型本身只读
     检索正文、用户要求和子任务，不读模型自述或方法论。实际来源正文独立
-    传给最终写作。当没有任何有效搜索结果, 或 compress 模型返回空时,
-    落明确失败标记而不是伪装成完整报告。
+    传给最终写作。压缩失败时保留搜索材料与错误，任务结果保持未完成。
     """
     researcher_messages = state.get("researcher_messages", [])
     sources = merge_sources(*[
@@ -284,21 +288,28 @@ def compress_research(state: ResearcherState) -> dict:
     try:
         selected = selected_model("COMPRESSION", compress_model, retry=True)
         response = selected.invoke(messages, **streaming_options(selected))
-    except Exception:
-        emit_research_event("compression_failed")
-        raise
-    compressed = message_text(response.content)
-    emit_research_event("compression_finished" if compressed else "compression_failed")
+    except Exception as exc:
+        log_node_failure(logger, "compress_research", exc)
+        compressed = ""
+    else:
+        compressed = message_text(response.content)
 
-    # 防御 2: compress 模型偶发返回空 → 用明确标记代替空字符串.
-    if not compressed:
-        compressed = _RESEARCH_FAILED_MARKER
+    errors = list(state.get("research_errors", []))
+    if is_research_note(compressed):
+        emit_research_event("compression_finished")
+    else:
+        emit_research_event("compression_failed")
+        errors.append(research_error(
+            "compression_failed", "研究笔记压缩未完成，已保留取得的检索材料。", "compress_research",
+        ))
+        compressed = "## 研究未完成\n\n研究笔记压缩未完成。"
 
     return {
         "compressed_research": compressed,
         "raw_notes": ["\n".join(raw_notes)],
         "sources": sources,
         "source_evidence": merge_source_evidence(state.get("source_evidence", []), sources=sources),
+        "research_errors": errors,
     }
 
 
