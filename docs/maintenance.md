@@ -160,6 +160,8 @@ Scoping 节点和 LangSmith 结构化评估器复用 [structured_output_fallback
 ## 重试、并发与失败输出
 
 - Tavily 的自定义 `tavily.errors.TimeoutError` 与 Python 内建 `TimeoutError`、`requests.exceptions.Timeout` 不同，修改重试逻辑时要核对实际异常类型。
+- Tavily 单条搜索遇到瞬时故障最多重试 10 次。Worker 收到本地校验提示后可补关键词，只有 `site:` 或 URL 的查询不会发送给 Tavily。
+- Grok 每次流式模型读取最多发 4 次（含首次），HTTP 读取超时为 60 秒，SDK 不额外叠加重试。报告写作与修订共享 4 次生成尝试。一次审核保留 4 个模型读取步骤，额外共享 3 次瞬时传输重试。
 - Tavily 调用点的重试、评估整案重试、压缩与最终报告模型的重试处在不同层。调参时核算整体尝试次数与成本，避免叠加出过大的重试量。
 - `AGENT_RPM` 在单个进程中由 researcher、网页摘要和 compression 共享。评估的 example 并发与 judge 并发另行控制；降低一个参数不代表另一个也降低。
 - 无有效搜索结果或压缩输出为空时，研究员返回以 `## 研究未完成` 开头的标记。界面应展示失败状态，而不是把该文本当成成功报告。

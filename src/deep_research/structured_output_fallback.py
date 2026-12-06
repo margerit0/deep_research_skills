@@ -9,10 +9,14 @@ from httpx import URL
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.runnables.base import RunnableBindingBase
 from langchain_openai import ChatOpenAI
-from openai import OpenAI
+from openai import APIStatusError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from deep_research.review_diagnostics import safe_provider_error
+from deep_research.model_transport import (
+    TRANSIENT_STREAM_ERROR_CODES, complete_grok_message, invoke_with_stream_retry,
+    is_grok_model, retry_grok_read, retryable_model_read,
+)
 
 
 StructuredResponseT = TypeVar("StructuredResponseT", bound=BaseModel)
@@ -54,6 +58,18 @@ class StructuredOutputStreamError(ValueError):
         if provider_error is not None:
             self.diagnostics["provider_error"] = safe_provider_error(provider_error)
         super().__init__("Structured JSON stream was incomplete or invalid")
+
+
+def _retryable_json_read(exc):
+    if not isinstance(exc, StructuredOutputStreamError):
+        return retryable_model_read(exc)
+    detail = exc.diagnostics
+    return (detail["reason"] == "incomplete_response" and detail["finish_reason"] in {"unknown", "stop"}
+            or detail.get("provider_error", {}).get("code") in TRANSIENT_STREAM_ERROR_CODES)
+
+
+def _grok_read_failed(exc):
+    return retryable_model_read(exc) or isinstance(exc, APIStatusError) and exc.status_code != 400
 
 
 def _read_json_stream(response):
@@ -370,12 +386,15 @@ def invoke_with_raw_http_json_fallback(
                 request_options["temperature"] = params.get("temperature", 0.0)
                 request_options["extra_body"] = {**(params.get("extra_body") or {}), **(extra_body or {})} or None
                 request_options["timeout"] = base.request_timeout if base.request_timeout is not None else client.timeout
-                if base.rate_limiter is not None:
+            def read_json():
+                if isinstance(base, ChatOpenAI) and base.rate_limiter is not None:
                     base.rate_limiter.acquire(blocking=True)
-            with client.chat.completions.with_streaming_response.create(
-                **{**request_options, "stream": True, "stream_options": {"include_usage": True}},
-            ) as response:
-                response_dict = _read_json_stream(response)
+                with client.chat.completions.with_streaming_response.create(
+                    **{**request_options, "stream": True, "stream_options": {"include_usage": True}},
+                ) as response:
+                    return _read_json_stream(response)
+
+            response_dict = retry_grok_read(model, read_json, retryable=_retryable_json_read)
         else:
             raw_response = client.chat.completions.with_raw_response.create(**request_options)
             response_dict = json.loads(raw_response.content.decode("utf-8"))
@@ -436,6 +455,7 @@ def invoke_with_structured_output_fallback(
     api_key: str | None = None,
     model_name: str | None = None,
     strategy: str | None = None,
+    native_method: str | None = None,
 ) -> StructuredResponseT:
     """优先使用原生结构化输出，不可用时则从文本中解析 JSON。"""
     resolved_base_url, api_key = model_connection(model, base_url, api_key)
@@ -461,28 +481,48 @@ def invoke_with_structured_output_fallback(
             model_name=model_name,
         )
 
-    structured_output_model = model.with_structured_output(schema)
+    grok = is_grok_model(model)
+    native_options = {"method": native_method} if native_method else {}
+    if grok:
+        native_options["include_raw"] = True
+    structured_output_model = model.with_structured_output(schema, **native_options)
+
+    def read_native():
+        result = structured_output_model.invoke([HumanMessage(content=prompt)])
+        if not grok:
+            return result
+        complete_grok_message(result["raw"])
+        if result["parsing_error"]:
+            raise result["parsing_error"]
+        if result["parsed"] is None:
+            raise ValueError("Structured response is missing")
+        return result["parsed"]
+
     try:
         return cast(
             StructuredResponseT,
-            structured_output_model.invoke([HumanMessage(content=prompt)]),
+            retry_grok_read(model, read_native),
         )
-    except Exception:
+    except Exception as exc:
+        if grok and _grok_read_failed(exc):
+            raise
         try:
             fallback_prompt = build_json_fallback_prompt(
                 schema,
                 prompt,
                 disable_thinking=False,
             )
-            raw_response = get_json_fallback_model(
+            fallback_model = get_json_fallback_model(
                 model,
                 base_url=resolved_base_url,
                 model_name=model_name,
-            ).invoke([HumanMessage(content=fallback_prompt)])
+            )
+            messages = [HumanMessage(content=fallback_prompt)]
+            raw_response = invoke_with_stream_retry(fallback_model, messages) if grok else fallback_model.invoke(messages)
             raw_text = extract_message_text(raw_response)
             return schema.model_validate_json(extract_json_object(raw_text))
-        except Exception:
-            if not resolved_base_url:
+        except Exception as exc:
+            if not resolved_base_url or (grok and _grok_read_failed(exc)):
                 raise
             return invoke_with_raw_http_json_fallback(
                 model,

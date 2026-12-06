@@ -10,6 +10,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END
 from langgraph.types import Command, Overwrite
 
+from deep_research.model_transport import invoke_with_stream_retry
 from deep_research.run_configuration import configuration_scope, selected_model
 from deep_research.workflow_contract import is_research_note, message_text
 from deep_research.workflow_definition import NodeDefinition, WorkflowBusinessResult
@@ -78,9 +79,11 @@ def organize_notes(state, *, instructions):
         )
     if not isinstance(material, str) or not material.strip():
         raise ValueError("Missing research material")
-    response = selected_model(
+    model = selected_model(
         "COMPRESSION", researcher.compress_model, retry=True
-    ).invoke(
+    )
+    response = invoke_with_stream_retry(
+        model,
         [
             SystemMessage(
                 content=(

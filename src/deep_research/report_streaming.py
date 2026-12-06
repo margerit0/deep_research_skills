@@ -25,6 +25,7 @@ from tenacity import (
 )
 
 from deep_research.event_journal import EventIdentity, EventJournal, journal_path
+from deep_research.model_transport import GROK_MODEL_ATTEMPTS, IncompleteModelStream, is_grok_model, retryable_model_read
 from deep_research.workflow_contract import is_research_note
 
 logger = logging.getLogger(__name__)
@@ -246,6 +247,7 @@ async def _write_attempt(model, messages, recorder):
     pending = ""
     length = 0
     last_flush = time.monotonic()
+    finish_reason = None
 
     def accept(text):
         nonlocal pending, length, last_flush
@@ -278,6 +280,7 @@ async def _write_attempt(model, messages, recorder):
                         chunk = task.result()
                     except StopAsyncIteration:
                         break
+                    finish_reason = getattr(chunk, "response_metadata", {}).get("finish_reason") or finish_reason
                     accept(public.feed(report_text(chunk)))
                     task = asyncio.create_task(anext(iterator))
             finally:
@@ -289,9 +292,16 @@ async def _write_attempt(model, messages, recorder):
         else:
             # Compatibility for standalone non-streaming models; no fake tokens.
             accept(public.feed(report_text(await model.ainvoke(messages))))
+        if is_grok_model(model):
+            if not finish_reason:
+                raise IncompleteModelStream("Report stream ended without a finish reason")
+            if finish_reason != "stop":
+                raise ValueError("Report stream did not complete successfully")
         accept(public.feed("", final=True))
         report = "".join(parts).strip()
         if not is_research_note(report):
+            if is_grok_model(model) and not report:
+                raise IncompleteModelStream("Report stream returned no text")
             raise ValueError("Empty or failed final report")
         return report
     finally:
@@ -300,21 +310,23 @@ async def _write_attempt(model, messages, recorder):
 
 
 async def stream_final_report(model, messages, state, *, review=None):
-    """Three application attempts; SDK retries remain bounded and separate.
+    """Bound application attempts across the initial draft and any revision.
 
     RunnableRetry deliberately does not retry streams. Each replay of the
     generation therefore gets its own UUID here, including midstream failures.
     """
     recorder = ReportRecorder.create(state)
     generated = 0
+    grok = is_grok_model(model)
+    writing_attempts = GROK_MODEL_ATTEMPTS if grok else MAX_WRITING_ATTEMPTS
     try:
         for revision in range(2):
-            if generated >= MAX_WRITING_ATTEMPTS:
+            if generated >= writing_attempts:
                 raise ValueError("Writing budget exhausted before revision")
             async for attempt in AsyncRetrying(
-                stop=stop_after_attempt(MAX_WRITING_ATTEMPTS - generated),
+                stop=stop_after_attempt(writing_attempts - generated),
                 wait=wait_exponential_jitter(),
-                retry=retry_if_exception(retryable_writer_error),
+                retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
                 reraise=True,
             ):
                 with attempt:

@@ -54,6 +54,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
 from deep_research.event_journal import journal_path
+from deep_research.model_transport import is_grok_name
 
 
 def _required_env(name: str) -> str:
@@ -130,8 +131,10 @@ def get_agent_rate_limiter() -> Optional[InMemoryRateLimiter]:
 
 def init_configured_chat_model(*, model: str, model_provider: str, **kwargs) -> BaseChatModel:
     """Use streamed transport for Grok, including buffered and restored calls."""
-    if model_provider in {"openai", "xai"} and model.rsplit("/", 1)[-1].lower().startswith("grok-"):
+    if model_provider in {"openai", "xai"} and is_grok_name(model):
         kwargs["streaming"] = True
+        kwargs["max_retries"] = 0  # Each application read owns its retry budget.
+        kwargs["timeout"] = 60.0
     return init_chat_model(model=model, model_provider=model_provider, **kwargs)
 
 

@@ -65,3 +65,22 @@ def test_http_200_stream_error_is_unavailable_and_keeps_only_safe_sdk_metadata(m
     assert diagnostic["elapsed_seconds"] >= 0
     assert diagnostic["provider_error"] == {"type": "server_error", "code": "internal_server_error"}
     assert "PRIVATE" not in json.dumps(diagnostic) + str(caught.value)
+
+
+def test_grok_transport_retries_do_not_consume_successive_review_steps(monkeypatch):
+    monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
+    from deep_research.report_review import ReviewDecision
+
+    failure = AIMessage(content='{"passed":true')
+    success = AIMessage(content='{"passed":true,"issues":[]}', response_metadata={"finish_reason": "stop"})
+    model = SimpleNamespace(model_name="grok-4.7", ainvoke=AsyncMock(side_effect=[failure] * 3 + [success] * 4))
+    context = ReportReviewContext()
+
+    async def verify():
+        for _ in range(4):
+            decision, _, _ = await read_review_json(model, ReviewDecision, "prompt", "input", context)
+            assert decision.passed
+
+    asyncio.run(verify())
+    assert model.ainvoke.await_count == 7
+    assert (context.reads, context.transport_retries) == (4, 3)

@@ -4,11 +4,14 @@ import json
 import re
 import time
 
+import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from openai import APIError, LengthFinishReasonError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from deep_research.model_transport import ainvoke_with_stream_retry, streaming_options
+from deep_research.model_transport import (
+    GROK_MODEL_ATTEMPTS, IncompleteModelStream, ainvoke_with_stream_retry, is_grok_model, streaming_options,
+)
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.research_requirements import extract_urls, report_requirements_context, approximate_report_length, report_length_guidance
@@ -115,6 +118,7 @@ class ReportReviewContext:
 
     def __init__(self):
         self.reads = 0
+        self.transport_retries = 0
         self.source_signature = None
         self.conditions = None
         self.prerequisite_count = 0
@@ -134,6 +138,11 @@ class ReportReviewContext:
         if self.reads >= MAX_REVIEW_MODEL_READS:
             raise ReportReviewBudgetError("Report review model-read budget exhausted")
         self.reads += 1
+
+    def consume_transport_retry(self):
+        if self.transport_retries >= GROK_MODEL_ATTEMPTS - 1:
+            raise ReportReviewBudgetError("Report review transport retry budget exhausted")
+        self.transport_retries += 1
 
 
 def report_claims(report):
@@ -339,14 +348,25 @@ async def read_review_json(model, schema, prompt, content, context):
             return schema.model_validate(saved), json.dumps(saved, ensure_ascii=False), "stop"
     reviewer = model.bind(response_format={"type": "json_object"}) if streaming_options(model) else model
     started = time.monotonic()
+    grok = is_grok_model(reviewer)
+    first_read = True
+
+    def count_attempt():
+        nonlocal first_read
+        if grok and not first_read:
+            context.consume_transport_retry()
+        else:
+            context.consume_read()
+        first_read = False
+
     try:
         response = await ainvoke_with_stream_retry(reviewer, [
             SystemMessage(content=prompt), HumanMessage(content=content),
-        ], before_attempt=context.consume_read)
+        ], before_attempt=count_attempt)
     except LengthFinishReasonError as exc:
         visible = "".join(message_text(choice.message.content) for choice in exc.completion.choices)
         raise ReportReviewFormatError(visible, "length", ["incomplete_response"]) from None
-    except APIError as exc:
+    except (APIError, httpx.TransportError, IncompleteModelStream) as exc:
         raise ReportReviewRequestError(exc, time.monotonic() - started) from None
     raw = message_text(response.content)
     finish_reason = response.response_metadata.get("finish_reason")

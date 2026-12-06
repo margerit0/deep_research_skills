@@ -291,6 +291,7 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 get_agent_rate_limiter,
                 init_configured_chat_model,
             )
+            from deep_research.model_transport import is_grok_model
 
             kwargs = {
                 "model": definition["model"],
@@ -310,7 +311,7 @@ def selected_model(role, fallback, *, tools=None, retry=False):
             model = init_configured_chat_model(**kwargs)
             if tools is not None:
                 model = model.bind_tools(tools)
-            if retry:
+            if retry and not is_grok_model(model):
                 model = model.with_retry(
                     stop_after_attempt=3, wait_exponential_jitter=True
                 )

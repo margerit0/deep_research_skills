@@ -24,7 +24,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from deep_research.model_config import get_chat_model, get_agent_rate_limiter
-from deep_research.model_transport import streaming_options
+from deep_research.model_transport import invoke_with_stream_retry, is_grok_model
 from deep_research.run_configuration import selected_model
 from deep_research.research_events import emit_research_event
 from deep_research.research_requirements import (
@@ -44,6 +44,7 @@ from deep_research.state_research import (
     ResearcherState,
 )
 from deep_research.utils import (
+    InvalidTavilyQuery,
     get_today_str,
     tavily_search,
     think_tool,
@@ -72,14 +73,12 @@ _agent_rate_limiter = get_agent_rate_limiter()
 
 model = get_chat_model("RESEARCHER", rate_limiter=_agent_rate_limiter)
 model_with_tools = model.bind_tools(tools)
-# 长 context (5-10 轮 tool_call 累积) 时 compress 单步偶发 503; 加 .with_retry
-# 让短暂的 provider 抖动可自愈. 3 次重试 + exponential jitter 是 langchain 推荐默认.
+# Grok 在读取层统一重试；其他模型保留压缩节点原有预算。
 compress_model = get_chat_model(
     "COMPRESSION", max_tokens=32000, rate_limiter=_agent_rate_limiter
-).with_retry(
-    stop_after_attempt=3,
-    wait_exponential_jitter=True,
 )
+if not is_grok_model(compress_model):
+    compress_model = compress_model.with_retry(stop_after_attempt=3, wait_exponential_jitter=True)
 
 # 只有 tavily_search 的 ToolMessage 进 raw_notes；
 # load_skill / think_tool 是过程性的，不该污染最终报告。
@@ -107,7 +106,7 @@ def _has_real_search_results(messages) -> bool:
     load_skill / think_tool 的 ToolMessage 不算搜索结果, 按 name 排除。
     """
     for m in messages:
-        if not isinstance(m, ToolMessage) or m.name != "tavily_search":
+        if not isinstance(m, ToolMessage) or m.name != "tavily_search" or m.status == "error":
             continue
         content = str(m.content)
         if content.strip() and _NO_RESULTS_SENTINEL not in content:
@@ -183,7 +182,8 @@ def llm_call(state: ResearcherState):
     emit_research_event("model_started")
     try:
         selected = selected_model("RESEARCHER", model_with_tools, tools=tools)
-        response = selected.invoke(
+        response = invoke_with_stream_retry(
+            selected,
             [
                 SystemMessage(
                     content=research_agent_prompt_with_skills.format(
@@ -193,7 +193,6 @@ def llm_call(state: ResearcherState):
                 )
             ]
             + state["researcher_messages"],
-            **streaming_options(selected),
         )
     except Exception:
         emit_research_event("model_failed")
@@ -226,8 +225,12 @@ def tool_node(state: ResearcherState):
         if key in search_results:
             observation = search_results[key]
         else:
-            with capture_source_evidence() as captured:
-                observation = _invoke_tool(name, tc["args"], constraints)
+            try:
+                with capture_source_evidence() as captured:
+                    observation = _invoke_tool(name, tc["args"], constraints)
+            except InvalidTavilyQuery as exc:
+                tool_outputs.append(ToolMessage(content=str(exc), name=name, tool_call_id=tc["id"], status="error"))
+                continue
             evidence.extend(captured)
             if key is not None and extract_search_sources(message_text(observation)):
                 search_results[key] = observation
@@ -267,12 +270,14 @@ def compress_research(state: ResearcherState) -> dict:
 
     # 防御 1: 没有任何真实搜索结果 → 不让 compress LLM 编造空壳报告.
     if not _has_real_search_results(researcher_messages):
+        searches = [m for m in researcher_messages if isinstance(m, ToolMessage) and m.name == "tavily_search"]
+        invalid_only = bool(searches) and all(m.status == "error" for m in searches)
         return {
-            "compressed_research": _RESEARCH_FAILED_MARKER,
+            "compressed_research": "## 研究未完成\n\n搜索查询无效，未执行检索。" if invalid_only else _RESEARCH_FAILED_MARKER,
             "raw_notes": ["\n".join(raw_notes)],
             "sources": sources,
             "source_evidence": [],
-            "evidence_missing": True,
+            "evidence_missing": not invalid_only,
         }
 
     system_message = compress_research_system_prompt.format(date=get_today_str()) + requirements_context(state)
@@ -281,13 +286,13 @@ def compress_research(state: ResearcherState) -> dict:
         + [HumanMessage(content="研究子任务：" + state.get("research_topic", ""))]
         + [HumanMessage(content=message_text(message.content))
            for message in researcher_messages
-           if isinstance(message, ToolMessage) and message.name in RESEARCH_TOOL_WHITELIST]
+           if isinstance(message, ToolMessage) and message.name in RESEARCH_TOOL_WHITELIST and message.status != "error"]
         + [HumanMessage(content=compress_research_human_message)]
     )
     emit_research_event("compression_started")
     try:
         selected = selected_model("COMPRESSION", compress_model, retry=True)
-        response = selected.invoke(messages, **streaming_options(selected))
+        response = invoke_with_stream_retry(selected, messages)
     except Exception as exc:
         log_node_failure(logger, "compress_research", exc)
         compressed = ""

@@ -9,7 +9,39 @@ from unittest.mock import AsyncMock
 from openai import PermissionDeniedError
 from langchain_openai import ChatOpenAI
 
-from deep_research.model_transport import streaming_options, ainvoke_with_stream_retry
+from deep_research.model_transport import IncompleteModelStream, streaming_options, ainvoke_with_stream_retry, invoke_with_stream_retry
+
+
+@pytest.mark.parametrize("mode,expected_calls", [("recover", 4), ("exhaust", 4), ("forbidden", 1)])
+def test_grok_retries_transient_reads_and_discards_incomplete_output(monkeypatch, mode, expected_calls):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        if mode == "forbidden":
+            return httpx.Response(403, json={"error": {"message": "blocked"}})
+        if len(requests) == 1:
+            raise httpx.ReadTimeout("no response", request=request)
+        if len(requests) == 2:
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=": heartbeat\n\n")
+        complete = mode == "recover" and len(requests) == 4
+        body = event({"role": "assistant", "content": "complete" if complete else "discard me"})
+        if complete:
+            body += event({}, "stop") + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=body)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = ChatOpenAI(model="grok-4.7", api_key="test-key", base_url="https://test.invalid/v1",
+                           http_client=client, max_retries=0, streaming=True)
+        if mode == "recover":
+            assert invoke_with_stream_retry(model, "Read the allowed page").content == "complete"
+        else:
+            with pytest.raises(PermissionDeniedError if mode == "forbidden" else IncompleteModelStream):
+                invoke_with_stream_retry(model, "Read the allowed page")
+
+    assert len(requests) == expected_calls and all(item["stream"] is True for item in requests)
 
 
 TOOL = {"type": "function", "function": {

@@ -7,6 +7,7 @@
 
 import os
 import logging
+import re
 import sys
 import time
 from contextvars import copy_context
@@ -23,6 +24,7 @@ from tavily import TavilyClient
 from tavily.errors import TimeoutError as TavilyTimeoutError
 
 from deep_research.model_config import get_chat_model, get_agent_rate_limiter
+from deep_research.model_transport import is_grok_model
 from deep_research.run_configuration import selected_model
 from deep_research.structured_output_fallback import (
     invoke_with_structured_output_fallback,
@@ -164,9 +166,13 @@ def summarize_webpage_content(webpage_content: str) -> str:
         selected = selected_model("SUMMARIZATION", summarization_model)
         prompt = summarize_webpage_prompt.format(webpage_content=webpage_content, date=get_today_str())
         base_url, api_key = model_connection(selected)
-        if (structured_output_strategy(selected) == "json_object"
+        grok = is_grok_model(selected)
+        if (grok or structured_output_strategy(selected) == "json_object"
                 or should_disable_thinking_for_json_fallback(selected, base_url=base_url)):
-            summary = invoke_with_structured_output_fallback(selected, Summary, prompt, base_url=base_url, api_key=api_key)
+            native_options = {"native_method": "function_calling"} if grok else {}
+            summary = invoke_with_structured_output_fallback(
+                selected, Summary, prompt, base_url=base_url, api_key=api_key, **native_options,
+            )
         else:
             structured_model = selected.with_structured_output(Summary, method="function_calling")
             messages = [HumanMessage(content=prompt)]
@@ -283,6 +289,10 @@ def format_search_output(summarized_results: dict) -> str:
 
 # ===== 研究工具 (RESEARCH TOOLS) =====
 
+class InvalidTavilyQuery(ValueError):
+    """The Worker can revise a search rejected by local query validation."""
+
+
 @tool(parse_docstring=True)
 def tavily_search(
     query: str,
@@ -292,13 +302,18 @@ def tavily_search(
     """调用 Tavily 搜索 API 获取结果并进行内容摘要。
 
     Args:
-        query: 要执行的单条搜索查询
+        query: 单条搜索查询，必须包含主题关键词。可加 site: 限定范围，不能只有 site:。
         max_results: 返回结果的最大数量
         topic: 用于过滤结果的主题 ('general', 'news', 'finance')
 
     Returns:
         带摘要的搜索结果格式化字符串
     """
+    keywords = re.sub(r'(?i)(?<!\w)-?site:(?:"[^"]*"|[^\s()]+)', " ", query)
+    keywords = re.sub(r"https?://[^\s()]+", " ", keywords, flags=re.I)
+    keywords = re.sub(r"\b(?:AND|OR|NOT)\b", " ", keywords)
+    if not any(char.isalnum() for char in keywords):
+        raise InvalidTavilyQuery("请在查询中加入待核实事实的关键词，并保留原有 site: 限定。")
     if reused := reused_specified_sources(max_results):
         return format_search_output(process_search_results(deduplicate_search_results(reused)))
 

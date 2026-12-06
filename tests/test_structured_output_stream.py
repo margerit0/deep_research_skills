@@ -60,6 +60,20 @@ def test_json_object_uses_one_streamed_request_and_keeps_model_options():
     limiter.acquire.assert_called_once_with(blocking=True)
 
 
+def test_grok_json_read_can_recover_after_three_incomplete_streams(monkeypatch):
+    monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
+    requests = []
+
+    def handler(request):
+        requests.append(json.loads(request.content))
+        return httpx.Response(200, headers={'content-type': 'text/event-stream'}, text=stream(done=len(requests) == 4))
+
+    model = model_for(handler).model_copy(update={'model_name': 'grok-4.7'})
+    result = invoke_with_structured_output_fallback(model, Brief, 'input')
+    assert result.research_brief == '中文简报'
+    assert len(requests) == 4 and all(item['stream'] is True for item in requests)
+
+
 @pytest.mark.parametrize('body,reason', [
     (stream(done=False), 'incomplete_response'),
     (stream(finish=None), 'incomplete_response'),

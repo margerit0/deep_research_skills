@@ -190,6 +190,31 @@ def test_retry_budget_and_empty_output(capture, mode):
     assert capture.journal.read(capture.identity)["sealed"]
 
 
+def test_grok_truncated_writer_attempts_are_never_reviewed(capture, monkeypatch):
+    monkeypatch.setattr(reports, "wait_exponential_jitter", lambda: lambda _: 0)
+    calls = 0
+    reviewed = []
+
+    async def stream(_):
+        nonlocal calls
+        calls += 1
+        if calls < 4:
+            yield AIMessageChunk(content="discard this")
+            return
+        yield AIMessageChunk(content="complete report", response_metadata={"finish_reason": "stop"})
+
+    async def review(report, identity):
+        reviewed.append(report)
+
+    report, _ = asyncio.run(reports.stream_final_report(
+        SimpleNamespace(model_name="grok-4.7", astream=stream), [], capture.state, review=review,
+    ))
+    assert report == "complete report" and reviewed == [report]
+    assert calls == 4
+    kinds = [event["kind"] for event in capture.events]
+    assert kinds.count("failed") == 3 and kinds.count("finished") == 1
+
+
 def test_reasoning_tool_fields_and_secrets_across_chunks_are_filtered(
     capture, monkeypatch
 ):

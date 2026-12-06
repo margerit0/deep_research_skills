@@ -74,6 +74,32 @@ class CompressResearchFilterTests(unittest.TestCase):
 
 
 class SearchReuseTests(unittest.TestCase):
+    def test_site_only_search_is_returned_to_worker_for_correction(self):
+        from deep_research import research_agent_skills as mod, utils
+
+        url = "https://docs.python.org/3.13/howto/free-threading-python.html"
+        site_only = url.removeprefix("https://")
+        mock_document = {"url": url, "title": "Python HOWTO", "content": "C extension"}
+        bad = AIMessage(content="", tool_calls=[{
+            "name": "tavily_search", "id": "invalid", "args": {"query": f"site:{site_only}"},
+        }])
+        query = f"site:{site_only} GIL C extension"
+        good = AIMessage(content="", tool_calls=[{
+            "name": "tavily_search", "id": "corrected", "args": {"query": query},
+        }])
+        with patch.object(utils.tavily_client, "search", return_value={"results": [mock_document]}) as search:
+            failed = mod.tool_node({"researcher_messages": [bad]})
+            error = failed["researcher_messages"][0]
+            self.assertEqual((error.tool_call_id, error.status), ("invalid", "error"))
+            self.assertIn("关键词", error.content)
+            search.assert_not_called()
+            self.assertFalse(mod.compress_research(failed)["evidence_missing"])
+
+            repaired = mod.tool_node({**failed, "researcher_messages": [bad, error, good]})
+            search.assert_called_once()
+            self.assertEqual(search.call_args.args[0], query)
+            self.assertEqual([source["url"] for source in repaired["sources"]], [url])
+
     def test_only_successful_identical_searches_are_reused_within_a_worker(self):
         from deep_research import research_agent_skills as mod
         from deep_research.source_evidence import record_source_evidence

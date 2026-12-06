@@ -11,6 +11,58 @@ import logging
 import httpx
 from langchain_core.runnables.base import RunnableBindingBase
 from langchain_openai import ChatOpenAI
+from openai import APIConnectionError, APIError, APIStatusError
+from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
+
+
+GROK_MODEL_ATTEMPTS = 4
+TRANSIENT_STREAM_ERROR_CODES = {"timeout", "request_timeout", "overloaded", "server_error", "internal_server_error"}
+
+
+class IncompleteModelStream(ValueError):
+    """The provider closed its stream without completing a model response."""
+
+
+def is_grok_name(name):
+    return isinstance(name, str) and name.rsplit("/", 1)[-1].lower().startswith("grok-")
+
+
+def is_grok_model(model):
+    while isinstance(model, RunnableBindingBase):
+        model = model.bound
+    return is_grok_name(getattr(model, "model_name", None))
+
+
+def retryable_model_read(exc):
+    if isinstance(exc, (APIConnectionError, httpx.NetworkError, httpx.TimeoutException,
+                        httpx.RemoteProtocolError, IncompleteModelStream)):
+        return True
+    # LangChain raises these when an SSE body closes without yielding any chunks.
+    if type(exc) is ValueError and str(exc) in {"No generations found in stream.", "No generation chunks were returned"}:
+        return True
+    code = getattr(exc, "code", None)
+    if isinstance(exc, APIStatusError):
+        return code != "insufficient_quota" and (exc.status_code in {408, 409, 429} or 500 <= exc.status_code < 600)
+    return isinstance(exc, APIError) and isinstance(code, str) and code in TRANSIENT_STREAM_ERROR_CODES
+
+
+def grok_retry_options(*, retryable=retryable_model_read):
+    return dict(stop=stop_after_attempt(GROK_MODEL_ATTEMPTS),
+                retry=retry_if_exception(retryable),
+                wait=wait_exponential_jitter(initial=1, max=8), reraise=True)
+
+
+def retry_grok_read(model, read, *, retryable=retryable_model_read):
+    """Retry one buffered model read without replaying its dependent actions."""
+    if not is_grok_model(model):
+        return read()
+    return Retrying(**grok_retry_options(retryable=retryable))(read)
+
+
+def complete_grok_message(response):
+    if not response.response_metadata.get("finish_reason"):
+        raise IncompleteModelStream("Model stream ended without a finish reason")
+    return response
 
 
 def streaming_options(model) -> dict:
@@ -20,12 +72,23 @@ def streaming_options(model) -> dict:
     return {"stream": True} if isinstance(model, ChatOpenAI) else {}
 
 
-async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None):
-    """Retry one interrupted buffered response, before any tools are dispatched.
+def invoke_with_stream_retry(model, messages):
+    options = streaming_options(model)
+    if not is_grok_model(model):
+        return model.invoke(messages, **options)
+    return retry_grok_read(model, lambda: complete_grok_message(model.invoke(messages, **options)))
 
-    SDK retries cover connection establishment but not a response body that
-    disconnects after headers. Do not retry HTTP rejection or semantic errors.
-    """
+
+async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None):
+    """Retry a buffered response before any tools or audit actions are dispatched."""
+    if is_grok_model(model):
+        async def read():
+            if before_attempt is not None:
+                before_attempt()
+            return complete_grok_message(await model.ainvoke(messages, **streaming_options(model)))
+
+        return await AsyncRetrying(**grok_retry_options())(read)
+
     for attempt in range(2):
         if before_attempt is not None:
             before_attempt()
