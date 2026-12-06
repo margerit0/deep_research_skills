@@ -148,9 +148,13 @@ class ReportReviewContext:
 def report_claims(report):
     """Partition the whole body, keeping headings, qualifiers and citation IDs."""
     body = re.split(r"\n#+\s*(?:来源|Sources|参考)", report)[0]
-    pieces = re.split(r"(?<=[。！？])|(?<=[.!?])(?=\s)", body)
+    closing_emphasis = r"(?:\*{1,3}|_{1,3})(?=\s|$|\[\d+\])"
+    pieces = re.split(r"(?<=[。！？])|(?<=[.!?])(?=\s|" + closing_emphasis + ")", body)
     claims = []
     for piece in pieces:
+        if claims and (closing := re.match(closing_emphasis, piece)):
+            claims[-1] += closing[0]
+            piece = piece[closing.end():]
         if claims and (citations := re.match(r"^\s*(?:\[\d+\]\s*)+", piece)):
             claims[-1] += citations[0].rstrip()
             piece = piece[citations.end():]

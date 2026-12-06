@@ -61,6 +61,13 @@ def test_claim_partition_keeps_headings_citations_versions_and_long_report_tail(
     assert "".join(item["text"].replace("\n", "") for item in bounded) == long_report
 
 
+def test_claim_partition_keeps_closing_emphasis_with_the_sentence_and_citation():
+    report = "**第一条事实。**  \n**第二条事实。**[1]\n*Third fact.*[2]"
+    assert [claim["text"] for claim in report_claims(report)] == [
+        "**第一条事实。**", "**第二条事实。**[1]", "*Third fact.*[2]",
+    ]
+
+
 def test_pass_requires_complete_support_and_records_actual_source_offsets():
     state = review_state()
     report = "仅盐水中测得增益。[1] 建议先检查内部密封。[1]"
