@@ -285,20 +285,36 @@ class _PageText(HTMLParser):
         self.blocked = 0
         self.section_id = section_id
         self.section_depth = 0
+        self.definition_depth = 0
+        self.selected_definition_depth = 0
 
     def handle_starttag(self, tag, attrs):
         if self.section_id and tag == "section" and (self.section_depth or dict(attrs).get("id") == self.section_id):
             self.section_depth += 1
+        if self.section_id and tag == "dl":
+            self.definition_depth += 1
+        if self.definition_depth and tag == "dt":
+            # Sphinx attaches the anchor to the signature and puts its text in the following dd.
+            if self.selected_definition_depth == self.definition_depth:
+                self.selected_definition_depth = 0
+            if dict(attrs).get("id") == self.section_id:
+                self.selected_definition_depth = self.definition_depth
+        in_scope = not self.section_id or self.section_depth or self.selected_definition_depth
         if tag in {"script", "style", "nav", "header", "footer"}:
             self.blocked += 1
         if tag == "title":
             self.in_title = True
-        if (not self.section_id or self.section_depth) and tag in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "pre"}:
+        if in_scope and (tag in {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "pre"}
+                         or self.selected_definition_depth and tag in {"dt", "dd"}):
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
         if tag == "section" and self.section_depth:
             self.section_depth -= 1
+        if tag == "dl" and self.definition_depth:
+            if self.selected_definition_depth == self.definition_depth:
+                self.selected_definition_depth = 0
+            self.definition_depth -= 1
         if tag in {"script", "style", "nav", "header", "footer"}:
             self.blocked = max(0, self.blocked - 1)
         if tag == "title":
@@ -307,7 +323,7 @@ class _PageText(HTMLParser):
     def handle_data(self, data):
         if self.in_title:
             self.title.append(data)
-        if not self.blocked and (not self.section_id or self.section_depth):
+        if not self.blocked and (not self.section_id or self.section_depth or self.selected_definition_depth):
             self.parts.append(data)
 
 

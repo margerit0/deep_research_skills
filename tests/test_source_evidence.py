@@ -66,6 +66,30 @@ def test_supplement_fetches_only_the_requested_section_and_never_redirects(monke
     assert requested == ["https://docs.example.com/release", "https://docs.example.com/redirect"]
 
 
+def test_supplement_fetches_the_named_sphinx_definition(monkeypatch):
+    monkeypatch.setenv("ATLAS_REPORT_SOURCE_ORIGINS", "https://docs.example.com")
+    monkeypatch.delenv("TAVILY_HTTPS_PROXY", raising=False)
+    original_client = httpx.AsyncClient
+
+    def handle(request):
+        assert str(request.url) == "https://docs.example.com/library"
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text=(
+            '<dl><dt id="first">first()</dt><dd><p>Unrelated prior definition.</p></dd>'
+            '<dt id="target">target()</dt><dd><p>Return the current state.</p>'
+            '<dl><dt>True</dt><dd><p>The state is active.</p></dd></dl></dd>'
+            '<dt id="next">next()</dt><dd><p>Unrelated next definition.</p></dd></dl>'
+        ))
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: original_client(
+        transport=httpx.MockTransport(handle), **kwargs,
+    ))
+    url = "https://docs.example.com/library#target"
+    evidence = asyncio.run(fetch_report_source(url))
+    assert evidence["url"] == url
+    assert evidence["text"] == "target()\nReturn the current state.\nTrue\nThe state is active."
+    assert asyncio.run(fetch_report_source("https://docs.example.com/library#absent")) is None
+
+
 def test_source_and_writer_limits_mark_uncovered_text_without_mutating_evidence():
     records = []
     for index in range(3):
