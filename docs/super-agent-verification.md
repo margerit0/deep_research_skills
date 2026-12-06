@@ -103,6 +103,23 @@ P1 的共享范围由研究、turn、具体 URL 和来源约束确定。网页�
 
 复测探针、四组原生回执、截图和独立调用台账见 `.local/super-agent-full-live-ab-retry-20261205/comparison.json` 及同目录归档。
 
+### 2026-12-06 Tavily 官方接口复测
+
+应用代码固定为 `ce4da1a`。四组沿用两道 CPython 题和单个独立 Worker。Tavily 使用默认 `api.tavily.com`，Grok 使用直连 `grok-4.7-build-fast`。每组上限为 48 次模型 HTTP、22 次 Tavily HTTP、10 次直接网页读取、5 次 Worker 执行、1 次原生工作台提交和 25 分钟。官方 Tavily 预检对原缺证查询返回 200、零结果，对发布说明补证查询返回 200、三条结果。预检调用单独计数。
+
+| 题目与组别 | 停止位置 | 模型 HTTP / Tavily / Worker | 同一任务改派 | 提交至停止 |
+|---|---|---:|---:|---:|
+| 缺证，开启 | `failed/research`，无可用于写作的研究结果 | 23 / 5 / 3 | 1 | 15 分 35 秒 |
+| 缺证，关闭 | `partial/writing`，候选稿已封存，审核模型请求超时 | 22 / 6 / 3 | 0 | 12 分 46 秒 |
+| 证据入口充足，关闭 | `failed/brief`，6 次简报请求读取超时 | 7 / 0 / 0 | 0 | 6 分 20 秒 |
+| 证据入口充足，开启 | `failed/brief`，6 次简报请求读取超时 | 9 / 0 / 0 | 0 | 7 分 54 秒 |
+
+缺证题两组均记录了实际首查 `evidence_missing`。开启组 4 次 Manager HTTP 请求产生 1 份有效决策，原任务按同一 ID 改派，补证查询返回 200，Worker 未形成可用于写作的结果。关闭组 Supervisor 为补证新建任务，Python 3.13 子任务完成。候选稿已核对 SHA-256，审核记录指向相同哈希，状态为 `unavailable`。
+
+台账中 61 次 Grok HTTP 均带 `stream: true`，其中 30 次完整返回、28 次读取超时、3 次返回流不完整。11 次 Tavily HTTP 返回 8 次 200 和 3 次 400。三次 400 的查询都只有 `site:`，未出现 554。独立复测用相同的 Python 3.13 `site:` 查询得到 400，服务端指明需要搜索关键词，加入 GIL 及 C 扩展相关词后返回 200 和目标页。四组均结束且未发布，当前数据无法量化 Manager 对发布率或成本的影响。
+
+原生回执、调用台账、候选稿及诊断归档在 `.local/super-agent-tavily-official-ab-20261206/`。分组统计见 `verified-outcomes.json`，单独复测见 `tavily-400-diagnostic.json`。
+
 ## 启动与恢复
 
 后端设置 `ATLAS_RESEARCH_WORKERS=external` 并启动原生工作台服务。每个独立 Worker 使用相同的受理库路径、工作目录和后端模型配置。所有 Worker 共同使用 `ATLAS_RESEARCH_WORKER_CONCURRENCY` 配额，默认值为 3。
