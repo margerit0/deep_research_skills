@@ -143,6 +143,8 @@ P1 的共享范围由研究、turn、具体 URL 和来源约束确定。网页�
 
 用同一检查点重新提交官方 API 文档补证。两次回放均实际读取函数定义，第一次因审核返回的行范围无效而停止。第二次用 1 次官方直接读取和 3 次流式审核请求达到 `succeeded/complete`，两个 Worker 和候选稿均复用原回执。发布内容的 SHA-256 与原候选稿相同，刷新工作台后仍显示同一报告。两条审核锚点分别指向 3.13 和 3.14 HOWTO，源正文与摘录哈希均已复算。此样本证明补证恢复可发布，开启组在此样本中没有触发 Manager 改派，关闭组仍缺少可比较的成品。恢复回执、报告、截图和核验数据见 `.local/super-agent-app-retry-review-source-repeat-20261206/sufficient-direct-manager/`。
 
+两项修复后，以 Python 3.13 HOWTO 和 Python 3.14 sys API 文档为限定来源，另做同输入、同模型、同低推理档和预算的配对复测，应用代码为 `867185f`。开关组各封存一份草稿，审核均因前提列表和无前提说明不一致（`inconsistent_prerequisite_selection`）停止，原生回执未开放重审。关闭组 26 次模型 HTTP、7 次 Tavily、10 次直接读取、4 次 Worker，耗时 10 分 49 秒。开启组 18 次模型 HTTP、2 次 Tavily、5 次直接读取、2 次 Worker，耗时 9 分 06 秒。开启组无 Manager 模型调用及改派。两组均未发布。对照归档见 `.local/super-agent-app-retry-post-fix-ab-20261206/`。
+
 默认参数与低推理档的原生收据、截图、模型和 Tavily 调用台账分别位于 `.local/super-agent-app-retry-ab-20261206/` 和 `.local/super-agent-app-retry-low-ab-20261206/`。统一复核见前一目录的 `verified-outcomes.json`。限定页面补充对照见 `.local/super-agent-app-retry-fixed-source-ab-20261206/`。
 
 ## 启动与恢复
