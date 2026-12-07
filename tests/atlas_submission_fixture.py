@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import time
 from types import SimpleNamespace
@@ -80,6 +81,11 @@ sources = acceptance["sources"]
 SUPPLEMENT_URL = "https://peps.python.org/pep-0779/#decision"
 probe_supplement = (directory / "report-supplement-fixture").exists()
 external_worker_port = directory / "external-worker-search-port"
+wrong_public_claim = "CPython 3.13 的自由线程构建正式受支持，仍为可选"
+
+
+def supplement_revision_fixture():
+    return (directory / "pause-probe-supplement-revision").exists()
 
 
 async def fetch_report_source(url):
@@ -90,7 +96,7 @@ async def fetch_report_source(url):
     with capture_source_evidence() as records:
         record_source_evidence(url, {
             "title": "PEP 779 decision", "raw_content": sources["B"]["text"], "retrieval": "specified_url",
-        })
+        }, section_id="decision" if supplement_revision_fixture() else None)
     return records[0]
 
 
@@ -174,6 +180,13 @@ def compress(messages):
 
 async def write(messages):
     if (directory / "parallel-fixture").exists():
+        if supplement_revision_fixture():
+            prompt = messages[-1].content
+            if prompt.startswith("对以下候选稿仅作一次来源核对后的修订") and '"supplemental_correction"' in prompt:
+                count("supplement-revision")
+                await apause("supplement-revision")
+            elif "<Claims to check>" in prompt and SUPPLEMENT_URL in prompt and wrong_public_claim not in prompt:
+                await apause("revised-report-audit")
         return fixed_report(messages)
     count("writer")
     await apause("writer")
@@ -186,6 +199,12 @@ def fixed_report(messages):
     claims_expected = acceptance["claims"]
     anchor_a = {"source_id": 1, "start_line": 1, "end_line": 1}
     anchor_b = {"source_id": 2, "start_line": 1, "end_line": len(sources["B"]["text"].splitlines())}
+    if supplement_revision_fixture():
+        indexed = {json.loads(metadata)["url"]: int(source_id) for source_id, metadata in re.findall(
+            r"^Source (\d+): (\{[^\r\n]+\})$", prompt, re.M,
+        )}
+        anchor_a["source_id"] = indexed.get(sources["A"]["url"], 1)
+        anchor_b["source_id"] = indexed.get(SUPPLEMENT_URL, 2)
     b_lines = sources["B"]["text"].splitlines()
     b_status_line = b_lines.index("Status:") + 1
     incomplete_b = "\n".join(b_lines[b_status_line - 1:b_status_line + 1]) + "\n"
@@ -208,6 +227,16 @@ def fixed_report(messages):
         if waiting("omit-claim-support"):
             return AIMessage(content='{"passed":true,"issues":[]}', response_metadata={"finish_reason": "stop"})
         claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>")[0])
+        if supplement_revision_fixture() and SUPPLEMENT_URL in prompt:
+            if wrong := next((claim for claim in claims if wrong_public_claim in claim["text"]), None):
+                return AIMessage(content=json.dumps({
+                    "passed": False, "issues": ["补充原文确认适用版本为 3.14。"],
+                    "supplemental_correction": {"claim_id": wrong["claim_id"],
+                                                "correction": claims_expected["publicB"], "source": anchor_b},
+                }), response_metadata={"finish_reason": "stop"})
+            if waiting("reject-revised-report"):
+                return AIMessage(content='{"passed":false,"issues":["修订稿审核未通过。"]}',
+                                 response_metadata={"finish_reason": "stop"})
         support = []
         for claim in claims:
             claim_text = claim["text"]
@@ -224,7 +253,8 @@ def fixed_report(messages):
                 anchor = anchor_a if topic == "A" else anchor_b
                 if topic == "B":
                     if probe_supplement and SUPPLEMENT_URL in prompt:
-                        anchor = {**anchor, "source_id": 3}
+                        anchor = {**anchor, "source_id": indexed.get(SUPPLEMENT_URL, 3)
+                                  if supplement_revision_fixture() else 3}
                     elif probe_supplement or ((directory / "probe-incomplete-excerpt").exists() and not excerpt_rejected.exists()):
                         anchor = {**anchor, "start_line": b_status_line, "end_line": b_status_line + 1}
                 if excerpt_rejected.exists():
@@ -235,6 +265,16 @@ def fixed_report(messages):
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
         }), response_metadata={"finish_reason": "stop"})
     if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
+        if supplement_revision_fixture() and '"supplemental_correction"' in prompt:
+            assert sources["B"]["text"].splitlines()[-1] in messages[-2].content
+            assert "所有来源仅在正文末尾的一个 ### 来源 小节列出" in prompt
+            count("writer")
+            return AIMessage(content=(
+                f"CPython 3.13 自由线程构建中，{claims_expected['condition']}。[1]\n"
+                f"{claims_expected['publicB']}。[2]\n"
+                f"{claims_expected['userB']}。\n\n"
+                f"### 来源\n[1] [A]({sources['A']['url']})\n[2] [B]({SUPPLEMENT_URL})"
+            ))
         if probe_supplement:
             count("unavailable-revision")
             return AIMessage(content="")
@@ -256,7 +296,8 @@ def fixed_report(messages):
     citations = f"\n\n## Sources\n[1] [A]({sources['A']['url']})"
     if has_b:
         assert sources["B"]["text"].splitlines()[-1] in prompt
-        result += f"\n\n{claims_expected['publicB']}[2]。"
+        public_claim = wrong_public_claim if supplement_revision_fixture() else claims_expected["publicB"]
+        result += f"\n\n{public_claim}[2]。"
         if "<Accepted task replies>" in messages[0].content:
             result += f"{claims_expected['userB']}。"
         citations += f"\n[2] [B]({sources['B']['url']})"

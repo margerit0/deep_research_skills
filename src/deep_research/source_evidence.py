@@ -38,6 +38,7 @@ class SourceEvidence(TypedDict):
     end: int
     text: str
     truncated: bool
+    section_id: NotRequired[str]
     task_uses: NotRequired[list[EvidenceUse]]
 
 
@@ -70,7 +71,7 @@ def capture_source_evidence():
         _evidence.reset(token)
 
 
-def record_source_evidence(url: str, result: dict) -> None:
+def record_source_evidence(url: str, result: dict, *, section_id: str | None = None) -> None:
     records = _evidence.get()
     observed = _observed_evidence.get()
     body = result.get("raw_content") or result.get("content") or ""
@@ -85,6 +86,8 @@ def record_source_evidence(url: str, result: dict) -> None:
         "end": min(len(body), SOURCE_LIMIT), "text": body[:SOURCE_LIMIT],
         "truncated": len(body) > SOURCE_LIMIT,
     }
+    if section_id:
+        record["section_id"] = section_id
     if uses := result.get("task_uses"):
         record["task_uses"] = uses
     if records is not None:
@@ -106,8 +109,9 @@ def merge_source_evidence(*groups, sources: list[dict]) -> list[SourceEvidence]:
             if previous is not item:
                 uses = list(previous.get("task_uses", []))
                 uses.extend(use for use in item.get("task_uses", []) if use not in uses)
-                if uses:
-                    records[key] = {**previous, "task_uses": uses}
+                if item.get("section_id") and not previous.get("section_id"):
+                    previous = item
+                records[key] = {**previous, "task_uses": uses} if uses else previous
     return [records[key] for key in sorted(records)]
 
 
@@ -169,7 +173,9 @@ async def fetch_report_source(url) -> SourceEvidence | None:
         body = "\n".join(line.strip() for line in "".join(page.parts).splitlines() if line.strip())
         title = "".join(page.title).strip() or url
     with capture_source_evidence() as records:
-        record_source_evidence(url, {"title": title, "raw_content": body, "retrieval": "specified_url"})
+        record_source_evidence(
+            url, {"title": title, "raw_content": body, "retrieval": "specified_url"}, section_id=fragment,
+        )
     return records[0] if records else None
 
 
@@ -177,14 +183,26 @@ def writer_evidence_payload(records, sources) -> dict:
     """Return exactly the bounded source text visible to writing and review."""
     remaining = WRITER_LIMIT
     bounded = []
+    seen_spans = set()
     accepted = merge_source_evidence(records, sources=sources)
+    # Explicitly extracted sections must be visible even when full pages fill the budget.
+    accepted.sort(key=lambda item: not item.get("section_id"))
     for item in accepted:
+        if remaining <= 0:
+            break
+        if not item["text"]:
+            continue
+        # A page and its fragment URLs can carry the same retrieved span.
+        span = normalized_url(item["url"]), item["body_sha256"], item["start"], item["text"]
+        if span in seen_spans:
+            continue
+        seen_spans.add(span)
         text = item["text"][:remaining]
         remaining -= len(text)
         source_text = {key: value for key, value in item.items() if key != "task_uses"}
         bounded.append({**source_text, "text": text, "end": item["start"] + len(text),
                         "truncated": item["truncated"] or len(text) < len(item["text"])})
-    missing = sorted({source["url"] for source in sources} - {item["url"] for item in accepted})
+    missing = sorted({source["url"] for source in sources} - {item["url"] for item in bounded})
     return {"sources": bounded, "missing_source_text": missing}
 
 

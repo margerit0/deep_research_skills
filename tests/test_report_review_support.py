@@ -10,7 +10,10 @@ import httpx
 from langchain_core.messages import AIMessage
 
 from deep_research import source_evidence
-from deep_research.report_review import ReportReviewBudgetError, ReportReviewContext, ReportReviewFormatError, SourcePassage, report_claims, review_report, source_anchor, source_excerpt
+from deep_research.report_review import (
+    ConditionSelection, ReportReviewBudgetError, ReportReviewContext, ReportReviewFormatError,
+    SourcePassage, indexed_evidence_context, report_claims, review_report, source_anchor, source_excerpt,
+)
 
 
 def review_state():
@@ -268,14 +271,78 @@ def test_missing_duplicate_or_wrong_claim_ids_cannot_pass(support):
 @pytest.mark.parametrize("start,end,source", [
     (1, 2, 2),
     (3, 2, 1),
+    (4, 4, 1),
     (1, 999, 1),
 ])
 def test_unconsumed_source_or_invalid_range_fails_with_safe_diagnostics(start, end, source):
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(review_state(), "PRIVATE_CANDIDATE。", {"passed": True, "issues": [],
             "support": [{"claim_id": 1, "evidence": [passage(start, end, source)]}]})
-    assert caught.value.diagnostics["validation_error_types"] == ["invalid_source_range"]
+    diagnostics = caught.value.diagnostics
+    assert diagnostics["validation_error_types"] == ["invalid_source_range"]
+    assert (diagnostics["source_count"], diagnostics["source_id"], diagnostics["visible_line_count"]) == (
+        1, source, 3 if source == 1 else None,
+    )
+    assert (diagnostics["start_line"], diagnostics["end_line"]) == (start, end)
     assert "PRIVATE_CANDIDATE" not in str(caught.value) + json.dumps(caught.value.diagnostics)
+
+
+def test_indexed_review_omits_sources_beyond_writer_budget(monkeypatch):
+    state = review_state()
+    monkeypatch.setattr(source_evidence, "WRITER_LIMIT", len(state["source_evidence"][0]["text"]))
+    with source_evidence.capture_source_evidence() as extra:
+        source_evidence.record_source_evidence("https://example.com/v2", {"raw_content": "Later evidence"})
+    state["sources"].append({"url": extra[0]["url"]})
+    state["source_evidence"].extend(extra)
+    evidence = source_evidence.writer_evidence_payload(state["source_evidence"], state["sources"])
+    context = indexed_evidence_context(evidence)
+    assert "Source 1:" in context and "3: Internal seals may require inspection." in context
+    assert "Source 2:" not in context and "Later evidence" not in context
+    header = next(line for line in context.splitlines() if line.startswith("Source 1: "))
+    metadata = json.loads(header.removeprefix("Source 1: "))
+    assert metadata["visible_line_count"] == 3
+    assert not {"start", "end", "body_characters"} & metadata.keys()
+    with pytest.raises(ReportReviewFormatError) as caught:
+        run_review(state, "结论。", {"passed": True, "issues": [],
+            "support": [{"claim_id": 1, "evidence": [passage(1, 1, 2)]}]})
+    assert caught.value.diagnostics["validation_error_types"] == ["invalid_source_range"]
+
+
+@pytest.mark.parametrize("source_id,end,error", [
+    (1, 2, None),
+    (2, 1, "invalid_supplemental_correction"),
+    (1, 99, "invalid_source_range"),
+])
+def test_supplemental_correction_must_point_into_the_new_source(source_id, end, error):
+    state = review_state()
+    url = "https://example.com/v2#method"
+    with source_evidence.capture_source_evidence() as extra:
+        source_evidence.record_source_evidence(url, {"raw_content": "Verified method.\nUse the M2 probe."},
+                                              section_id="method")
+    supplement = extra[0]
+    state["sources"].append({"url": url})
+    state["source_evidence"].append(supplement)
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())),
+        AIMessage(content=json.dumps({
+            "passed": False, "issues": ["The method is stated in the new source."],
+            "supplemental_correction": {"claim_id": 1, "correction": "Use the M2 probe.",
+                                        "source": passage(1, end, source_id)},
+        })),
+    ]))
+    audit = review_report(model, state, "未找到测试办法。", supplement=supplement)
+    if error:
+        with pytest.raises(ReportReviewFormatError) as caught:
+            asyncio.run(audit)
+        assert caught.value.diagnostics["validation_error_types"] == [error]
+    else:
+        result = asyncio.run(audit)
+        anchor = result["supplemental_correction"]["source"]
+        assert not result["passed"] and anchor["url"] == url
+        assert anchor["body_sha256"] == supplement["body_sha256"]
+        assert source_excerpt(anchor, source_evidence.writer_evidence_payload(
+            state["source_evidence"], state["sources"],
+        )) == supplement["text"]
 
 
 def test_quote_beyond_review_budget_is_not_accepted(monkeypatch):
@@ -574,6 +641,13 @@ def test_separate_prerequisite_keeps_source_identity_and_explicit_report_coverag
     assert state["source_evidence"][0]["text"][anchor["start"]:anchor["end"]] == "Internal seals may require inspection."
     assert result["source_prerequisites_absent_reason"] == ""
     assert result["condition_coverage"][0]["claim_ids"] == [2]
+    selection_prompt = model.ainvoke.await_args_list[0].args[0][0].content
+    for label, has_prerequisites in (("有实质前提：", True), ("无实质前提：", False)):
+        example = next(line.removeprefix(label) for line in selection_prompt.splitlines() if line.startswith(label))
+        assert {"prerequisites", "prerequisites_absent_reason"} <= json.loads(example).keys()
+        selection = ConditionSelection.model_validate_json(example)
+        assert bool(selection.prerequisites) is has_prerequisites
+        assert bool(selection.prerequisites_absent_reason) is not has_prerequisites
 
 
 def test_sources_without_prerequisites_preserve_explicit_evidence_limit():

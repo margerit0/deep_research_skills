@@ -137,13 +137,22 @@ def completed_state(record, attempt, snapshot):
 def recovery_boundary(record, snapshot):
     attempt = record["attempts"][-1]
     denied = {"allowed": False, "reason": "checkpoint_unverified"}
-    if (
-        not matching_state(record, snapshot)
-        or len(snapshot.next) != 1
-        or not snapshot.config
-    ):
+    if not matching_state(record, snapshot) or not snapshot.config:
         return denied
-    node = snapshot.next[0]
+    # A review command updates the sealed parent checkpoint before invoking
+    # the writer node. The persisted checkpoint may retain the parent's run
+    # metadata and have no next node if the review process exited mid-call.
+    review_parent = (
+        review_candidate_attempt(record)
+        if not snapshot.next and attempt["checkpoint_node"] == "final_report_generation"
+        else None
+    )
+    if len(snapshot.next) == 1:
+        node = snapshot.next[0]
+    elif review_parent:
+        node = "final_report_generation"
+    else:
+        return denied
     values = snapshot.values
     if node == "supervisor_subgraph":
         if not can_recover(record, values):
@@ -165,7 +174,8 @@ def recovery_boundary(record, snapshot):
         or values.get("research_phase") != phase
     ):
         return denied
-    if str((snapshot.metadata or {}).get("run_id", "")) != attempt["run_id"]:
+    snapshot_run = str((snapshot.metadata or {}).get("run_id", ""))
+    if snapshot_run != attempt["run_id"] and (not review_parent or snapshot_run != review_parent["run_id"]):
         return denied
     # A recorded node entry proves the complete input used before interruption.
     # Reject rolled-back, partially persisted, or externally edited checkpoints.
@@ -246,7 +256,16 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         if review.get("status") == "completed" and review.get("passed") is False
         else None
     )
-    if not unavailable and not rejected:
+    diagnostics = review.get("diagnostics") or {}
+    legacy_truncation = (
+        review.get("status") == "unavailable"
+        and review.get("error_type") == "ReportReviewFormatError"
+        and diagnostics.get("validation_error_types") == ["invalid_source_range"]
+        and "source_count" not in diagnostics
+        and any(item.get("truncated") for item in values.get("source_evidence", []))
+        and bool(report_source_origins())
+    )
+    if not unavailable and not rejected and not legacy_truncation:
         return None
     if values.get("effective_config") != record.get("configuration"):
         return None
@@ -255,7 +274,7 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         candidate = load_report_candidate(identity, attempt["attempt_id"], review)
         if not candidate:
             return None
-        if unavailable or can_complete_release_excerpts(candidate, values, rejected):
+        if unavailable or (rejected and can_complete_release_excerpts(candidate, values, rejected)):
             reason = "retry_report_review"
         elif report_source_origins():
             reason = "add_report_evidence"
@@ -458,7 +477,6 @@ async def dispatch(conn, journal, record, headers):
         snapshot = await read_snapshot(conn, record["thread_id"])
         if (
             not matching_state(record, snapshot)
-            or list(snapshot.next) != [attempt["checkpoint_node"]]
             or not snapshot.config
             or str(snapshot.config["configurable"].get("checkpoint_id"))
             != attempt["checkpoint_id"]
@@ -473,8 +491,8 @@ async def dispatch(conn, journal, record, headers):
         )
         if parent["owner_id"] in (None, INSTANCE_ID):
             raise SubmissionConflict("recovery_not_available")
-        boundary = recovery_boundary({**record, "attempts": [parent]}, snapshot)
-        if not boundary["allowed"]:
+        boundary = recovery_boundary({**record, "attempts": record["attempts"][:-1]}, snapshot)
+        if not boundary["allowed"] or boundary["node"] != attempt["checkpoint_node"]:
             raise SubmissionConflict("recovery_checkpoint_changed")
         await native_modules()[2].set_status(
             conn, UUID(attempt["parent_run_id"]), "interrupted"
@@ -547,6 +565,8 @@ async def dispatch(conn, journal, record, headers):
                 "goto": "final_report_generation",
                 "update": update,
             }
+        elif attempt["kind"] == "resume" and not snapshot.next:
+            payload["command"] = {"goto": attempt["checkpoint_node"]}
         if attempt["checkpoint_id"]:
             payload["checkpoint_id"] = attempt["checkpoint_id"]
         await create_native(

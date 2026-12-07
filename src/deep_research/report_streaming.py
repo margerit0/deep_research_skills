@@ -241,7 +241,8 @@ def retryable_writer_error(exc):
     )
 
 
-async def _write_attempt(model, messages, recorder):
+async def write_report_draft(model, messages, recorder):
+    """Write one draft into the current report attempt."""
     public = PublicText()
     parts = []
     pending = ""
@@ -333,7 +334,7 @@ async def stream_final_report(model, messages, state, *, review=None):
                     generated += 1
                     recorder.start()
                     try:
-                        report = await _write_attempt(model, messages, recorder)
+                        report = await write_report_draft(model, messages, recorder)
                     except BaseException:
                         recorder.emit("failed")
                         raise

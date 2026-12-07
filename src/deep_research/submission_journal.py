@@ -33,13 +33,20 @@ class SubmissionConflict(ValueError):
     """A key or predecessor does not describe the already accepted operation."""
 
 
-def review_candidate_attempt(record):
-    """Find the run that owns the candidate for a review-only retry."""
+def report_review_attempt(record):
+    """Find the accepted review intent, including when its execution resumes."""
     attempts = {item["run_id"]: item for item in record["attempts"]}
     attempt = record["attempts"][-1]
     while attempt["kind"] == "resume":
         attempt = attempts[attempt["parent_run_id"]]
-    return attempts[attempt["parent_run_id"]] if attempt["kind"] == "review" else None
+    return attempt if attempt["kind"] == "review" else None
+
+
+def review_candidate_attempt(record):
+    """Find the run that owns the saved candidate."""
+    if attempt := report_review_attempt(record):
+        return next(item for item in record["attempts"] if item["run_id"] == attempt["parent_run_id"])
+    return None
 
 
 def digest(payload) -> str:
@@ -318,11 +325,11 @@ class SubmissionJournal:
     def report_review_step(self, thread_id, turn_id, step_hash, decision=None):
         with self.connection() as db:
             if decision is not None:
-                db.execute(
+                inserted = db.execute(
                     "INSERT OR IGNORE INTO report_review_steps VALUES (?, ?, ?, ?)",
                     (thread_id, turn_id, step_hash, json.dumps(decision, ensure_ascii=False)),
                 )
-                return None
+                return inserted.rowcount == 1
             row = db.execute(
                 "SELECT decision FROM report_review_steps WHERE thread_id=? AND turn_id=? AND step_hash=?",
                 (thread_id, turn_id, step_hash),
@@ -545,7 +552,7 @@ def report_review_source(state):
     record = journal.get(thread_id, state["active_turn_id"])
     if record and record["attempts"][-1]["run_id"] == str(ids["run_id"]):
         if parent := review_candidate_attempt(record):
-            return thread_id, parent
+            return thread_id, parent, report_review_attempt(record)
     raise SubmissionConflict("recovery_checkpoint_changed")
 
 

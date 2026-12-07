@@ -28,7 +28,7 @@ from deep_research.submission_journal import (
     report_review_source, report_review_step_store,
 )
 from deep_research.run_configuration import configured_node, selected_model
-from deep_research.report_streaming import ReportRecorder, load_report_candidate, stream_final_report
+from deep_research.report_streaming import ReportRecorder, load_report_candidate, stream_final_report, write_report_draft
 from deep_research.source_evidence import (
     WRITER_LIMIT, has_compression_fallback, merge_source_evidence, writer_evidence_context,
 )
@@ -403,8 +403,8 @@ async def final_report_generation(state: AgentState):
     return complete_report(state, report, report_identity, reviews, errors)
 
 
-async def retry_report_review(state, thread_id, parent):
-    """Audit the saved writing attempt without invoking the writer or workers."""
+async def retry_report_review(state, thread_id, parent, attempt):
+    """Audit the saved draft and allow one evidence-backed correction after a supplement."""
     previous = state["report_reviews"][-1]
     original = EventIdentity(thread_id, parent["run_id"], state["active_research_id"], state["active_turn_id"])
     candidate = load_report_candidate(original, parent["attempt_id"], previous)
@@ -415,18 +415,80 @@ async def retry_report_review(state, thread_id, parent):
     published = False
     reviews = list(state["report_reviews"])
     context = ReportReviewContext()
-    context.saved_step = report_review_step_store(state, candidate)
+    original_sha = previous.get("revision_of_report_sha256") or previous["report_sha256"]
+    correction_for_revision = previous.get("required_supplemental_correction")
+    steps = report_review_step_store(state, candidate)
     report_state = {
         **state,
         "_report_task_replies": report_task_replies(state),
         "_report_review_context": context,
     }
+    async def audit(report, *, supplement=None, correction=None):
+        context.saved_step = report_review_step_store(state, report)
+        context.pending_step = None
+        decision = await review_report(writer, report_state, report, supplement=supplement)
+        if correction and decision["passed"]:
+            proof = correction["source"]
+            if not any(
+                item["claim_id"] == correction["claim_id"] and item["claim_sha256"] != correction["claim_sha256"]
+                and any(
+                    (anchor["url"], anchor["body_sha256"]) == (proof["url"], proof["body_sha256"])
+                    for anchor in item["evidence"]
+                )
+                for item in decision.get("source_support", [])
+            ):
+                decision["passed"] = False
+                decision["issues"].append("修订后的断言未绑定相应的补充来源。")
+        reviews.append(review_record(report, recorder.writing_attempt_id, {
+            "status": "completed", **decision,
+            **({"revision_of_report_sha256": original_sha,
+                "required_supplemental_correction": correction} if correction else {}),
+        }))
+        return decision
+
+    failure_target = "review"
     try:
         recorder.delta(candidate)
-        recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
+        recorder.emit("finished", sha256=previous["report_sha256"])
         writer = selected_model("FINAL_REPORT", writer_model)
-        decision = await review_report(writer, report_state, candidate)
-        reviews.append(review_record(candidate, recorder.writing_attempt_id, {"status": "completed", **decision}))
+        decision = await audit(candidate, supplement=attempt.get("supplemental_evidence"),
+                               correction=correction_for_revision)
+        if correction := decision.get("supplemental_correction"):
+            correction_for_revision = correction
+            failure_target = "revision"
+            prefix = f"supplement_revision:{attempt['run_id']}"
+            recorder.start()
+            if saved := steps(prefix + ":finished"):
+                revised = saved["report"]
+                if hashlib.sha256(revised.encode()).hexdigest() != saved["sha256"]:
+                    raise SubmissionConflict("report_revision_changed")
+                recorder.delta(revised)
+            else:
+                # Claim the write before calling the gateway. If a process dies
+                # mid-write, a resumed run can never issue a second generation.
+                if not steps(prefix + ":started", {"writing_attempt_id": recorder.writing_attempt_id}):
+                    raise SubmissionConflict("report_revision_receipt_unknown")
+                messages = [
+                    SystemMessage(content=(
+                        "按原要求和附带原文修订报告。只输出修订后的报告。"
+                        + report_requirements_context(report_state) + evidence_fidelity_instructions
+                    )),
+                    HumanMessage(content=writer_evidence_context(
+                        state.get("source_evidence", []), state.get("sources", []),
+                    )),
+                ]
+                revised = await write_report_draft(
+                    writer, revision_messages(messages, candidate, decision, report_state), recorder,
+                )
+                steps(prefix + ":finished", {
+                    "report": revised,
+                    "sha256": hashlib.sha256(revised.encode()).hexdigest(),
+                    "writing_attempt_id": recorder.writing_attempt_id,
+                })
+            candidate = revised
+            recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
+            failure_target = "revision_review"
+            decision = await audit(candidate, correction=correction)
         if decision["passed"] and report_citations_within_sources(candidate, state.get("sources", [])):
             errors = [
                 error for error in state.get("research_errors", [])
@@ -442,10 +504,18 @@ async def retry_report_review(state, thread_id, parent):
             return complete_report(state, candidate, identity, reviews, errors)
     except Exception as exc:
         log_node_failure(logger, "final_report_generation", exc)
-        reviews.append(review_record(candidate, recorder.writing_attempt_id, {
-            "status": "unavailable", "error_type": type(exc).__name__,
-            **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewFormatError, ReportReviewRequestError)) else {}),
-        }))
+        if failure_target == "revision":
+            reviews[-1]["revision_failure"] = {
+                "error_type": type(exc).__name__, "writing_attempt_id": recorder.writing_attempt_id,
+                **({"reason": str(exc)} if isinstance(exc, SubmissionConflict) else {}),
+            }
+        else:
+            reviews.append(review_record(candidate, recorder.writing_attempt_id, {
+                "status": "unavailable", "error_type": type(exc).__name__,
+                **({"revision_of_report_sha256": original_sha,
+                    "required_supplemental_correction": correction_for_revision} if correction_for_revision else {}),
+                **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewFormatError, ReportReviewRequestError)) else {}),
+            }))
     finally:
         if not published:
             recorder.emit("failed")

@@ -107,7 +107,7 @@ def test_report_supplement_is_durably_bound_to_the_recovery_attempt(journal):
     record = reserve(journal)
     parent = record["attempts"][0]["run_id"]
     attempt = str(uuid4())
-    evidence = {"url": "https://docs.example.com/release#support", "text": "Phase II began."}
+    evidence = {"url": "https://docs.example.com/release#support", "section_id": "support", "text": "Phase II began."}
     args = (record, attempt, parent, "checkpoint", "final_report_generation")
     first = journal.reserve_recovery(*args, kind="review", supplemental_evidence=evidence)
     reopened = SubmissionJournal(journal.path)

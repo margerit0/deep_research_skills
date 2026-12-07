@@ -8,7 +8,7 @@ import httpx
 
 from deep_research.source_evidence import (
     SOURCE_LIMIT, WRITER_LIMIT, capture_source_evidence, fetch_report_source, merge_source_evidence,
-    record_source_evidence, writer_evidence_context,
+    record_source_evidence, writer_evidence_context, writer_evidence_payload,
 )
 from deep_research.submission_journal import state_digest
 
@@ -60,6 +60,7 @@ def test_supplement_fetches_only_the_requested_section_and_never_redirects(monke
     assert evidence["title"] == "Release notes"
     assert evidence["text"] == "Phase II began.\nThe build is optional."
     assert evidence["retrieval"] == "specified_url" and evidence["body_kind"] == "raw_content"
+    assert evidence["section_id"] == "support"
     assert evidence["body_sha256"] == hashlib.sha256(evidence["text"].encode()).hexdigest()
     assert asyncio.run(fetch_report_source("https://docs.example.com/redirect")) is None
     assert asyncio.run(fetch_report_source("https://other.example.com/")) is None
@@ -87,23 +88,90 @@ def test_supplement_fetches_the_named_sphinx_definition(monkeypatch):
     evidence = asyncio.run(fetch_report_source(url))
     assert evidence["url"] == url
     assert evidence["text"] == "target()\nReturn the current state.\nTrue\nThe state is active."
+    assert evidence["section_id"] == "target"
+    full_page = asyncio.run(fetch_report_source("https://docs.example.com/library"))
+    assert "section_id" not in full_page
     assert asyncio.run(fetch_report_source("https://docs.example.com/library#absent")) is None
 
 
 def test_source_and_writer_limits_mark_uncovered_text_without_mutating_evidence():
-    records = []
-    for index in range(3):
-        records += capture(f"https://example.com/{index}", "测" * (SOURCE_LIMIT + 1))
+    body = "测" * (SOURCE_LIMIT + 1)
+    records = capture("https://example.com/0", "Legacy record")
+    records[0].update(text="", end=0, truncated=True)
+    records += capture("https://example.com/1", "Short excerpt")
+    for index in range(2, 5):
+        records += capture(f"https://example.com/{index}", body)
+    # A recorded excerpt can start inside the source body.
+    records[3].update(start=1, end=SOURCE_LIMIT + 1, task_uses=[{
+        "producer_task_id": "a", "producer_turn_id": "turn",
+        "consumer_task_id": "b", "consumer_turn_id": "turn",
+    }])
     sources = [{"url": item["url"]} for item in records]
     original = deepcopy(records)
-    assert all(item["truncated"] and item["end"] == SOURCE_LIMIT for item in records)
+    assert records[2]["truncated"] and records[2]["end"] == SOURCE_LIMIT
     context = writer_evidence_context(records, sources)
     payload = json.loads(context[context.index('{'):context.rindex('}') + 1])
-    assert sum(len(item["text"]) for item in payload["sources"]) == WRITER_LIMIT
-    assert payload["sources"][-1]["text"] == ""
-    assert payload["sources"][-1]["end"] == 0
-    assert payload["sources"][-1]["truncated"]
+    assert payload == writer_evidence_payload(records, sources)
+    visible = payload["sources"]
+    assert [item["url"] for item in visible] == [item["url"] for item in records[1:4]]
+    assert all(item["text"] for item in visible)
+    assert sum(len(item["text"]) for item in visible) == WRITER_LIMIT
+    assert payload["missing_source_text"] == [records[0]["url"], records[4]["url"]]
+    for item in visible[1:]:
+        assert item["body_sha256"] == hashlib.sha256(body.encode()).hexdigest()
+        assert item["text"] == body[item["start"]:item["end"]]
+        assert item["truncated"]
+    assert visible[-1]["start"] == 1
+    assert visible[-1]["end"] == 1 + WRITER_LIMIT - SOURCE_LIMIT - len("Short excerpt")
     assert records == original
+
+
+def test_identical_page_fragment_span_does_not_consume_writer_budget_twice():
+    url = "https://example.com/guide"
+    body = "Complete manual. " * SOURCE_LIMIT
+    records = [
+        *capture(url, body),
+        *capture(url + "#mentions", body),
+        *capture(url + "#target", "Return the current state."),
+        *capture("https://other.example.com/guide", body),
+    ]
+    sources = [{"url": item["url"]} for item in records]
+    original = deepcopy(records)
+    visible = writer_evidence_payload(records, sources)["sources"]
+    assert [item["url"] for item in visible] == [records[i]["url"] for i in (0, 2, 3)]
+    assert visible[1]["text"] == records[2]["text"]
+    assert sum(len(item["text"]) for item in visible) == WRITER_LIMIT
+    assert records == original
+
+
+def test_extracted_section_stays_visible_when_earlier_pages_fill_writer_budget():
+    url = "https://example.com/library"
+    howto = capture("https://example.com/howto", "A relevant fact.\n")[0]
+    pages = [
+        *capture(url, "a" * SOURCE_LIMIT),
+        *capture(url, "b" * SOURCE_LIMIT),
+    ]
+    section_url = url + "#target"
+    legacy = capture(section_url, "target()\nReturn the current state.")[0]
+    legacy["task_uses"] = [{
+        "producer_task_id": "original", "producer_turn_id": "turn",
+        "consumer_task_id": "review", "consumer_turn_id": "turn",
+    }]
+    section = {**legacy, "section_id": "target"}
+    del section["task_uses"]
+    sources = [{"url": item["url"]} for item in [howto, pages[0], legacy]]
+    archive = [howto, *pages, legacy]
+    assert section_url in writer_evidence_payload(archive, sources)["missing_source_text"]
+
+    original = deepcopy([*archive, section])
+    merged = merge_source_evidence(archive, [section], sources=sources)
+    assert next(item for item in merged if item["url"] == section_url) == {**legacy, "section_id": "target"}
+    payload = writer_evidence_payload(merged, sources)
+    visible = payload["sources"]
+    assert visible[:2] == [section, howto]
+    assert all(item["text"] for item in visible)
+    assert sum(len(item["text"]) for item in visible) == WRITER_LIMIT
+    assert [*archive, section] == original
 
 
 def test_snippets_and_legacy_missing_sources_are_explicit():

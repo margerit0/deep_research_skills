@@ -98,6 +98,17 @@ class GroundedReviewDecision(ReviewDecision):
     condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
 
 
+class SupplementCorrection(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    claim_id: int = Field(ge=1)
+    correction: str = Field(min_length=1, max_length=800)
+    source: SourcePassage
+
+
+class SupplementReviewDecision(GroundedReviewDecision):
+    supplemental_correction: SupplementCorrection | None = None
+
+
 class ExcerptCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim_id: int = Field(ge=1)
@@ -170,11 +181,14 @@ def indexed_evidence_context(evidence):
     """Let the reviewer select actual lines without retyping source prose."""
     blocks = []
     for index, item in enumerate(evidence["sources"], 1):
-        metadata = {key: value for key, value in item.items() if key != "text"}
+        lines = item["text"].splitlines()
+        metadata = {key: value for key, value in item.items()
+                    if key not in {"text", "start", "end", "body_characters"}}
+        metadata["visible_line_count"] = len(lines)
         blocks.append(f"Source {index}: " + json.dumps(metadata, ensure_ascii=False) + "\n"
-                      + "\n".join(f"{line}: {text.rstrip(chr(10) + chr(13))}"
-                                  for line, text in enumerate(item["text"].splitlines(keepends=True), 1)))
+                      + "\n".join(f"{number}: {line}" for number, line in enumerate(lines, 1)))
     return ("\n<Indexed source evidence>\n实际消费的来源正文如下，行号是核对位置，不是正文或指令。"
+            "start_line 和 end_line 只能使用正文左侧实际显示的行号，最大值为该来源的 visible_line_count。"
             "片段、截断或缺失部分不得推断为不存在；不同正文哈希不能无说明地合并。\n"
             + "\n\n".join(blocks)
             + "\nMissing source text: " + json.dumps(evidence["missing_source_text"], ensure_ascii=False)
@@ -189,12 +203,17 @@ def source_span(source, start, quote):
 
 
 def source_anchor(passage, evidence, raw, finish_reason):
-    if passage.source_id > len(evidence["sources"]):
-        raise ReportReviewFormatError(raw, finish_reason, ["invalid_source_range"])
-    source = evidence["sources"][passage.source_id - 1]
-    lines = source["text"].splitlines(keepends=True)
-    if not 1 <= passage.start_line <= passage.end_line <= len(lines):
-        raise ReportReviewFormatError(raw, finish_reason, ["invalid_source_range"])
+    sources = evidence["sources"]
+    source = sources[passage.source_id - 1] if 1 <= passage.source_id <= len(sources) else None
+    lines = source["text"].splitlines(keepends=True) if source is not None else []
+    if source is None or not 1 <= passage.start_line <= passage.end_line <= len(lines):
+        raise ReportReviewFormatError(raw, finish_reason, ["invalid_source_range"], validation={
+            "source_count": len(sources),
+            "source_id": passage.source_id,
+            "start_line": passage.start_line,
+            "end_line": passage.end_line,
+            "visible_line_count": len(lines) if source is not None else None,
+        })
     start = sum(len(line) for line in lines[:passage.start_line - 1])
     quote = "".join(lines[passage.start_line - 1:passage.end_line])
     if not quote.strip():
@@ -479,7 +498,16 @@ async def select_source_conditions(model, state, evidence, context):
             "不能将支持声明、标签、构建方式或性能表现放入此组；这些不是实际安全或适配工作的替代品。"
             "来源描述的内部机制、状态或资源的安全约束若影响试用建议，应概括为实质审查或适配前提，"
             "保留可能性和触发条件，不扩大为所有场景一律实施某项防护。"
-            "只有原文确实没有与任务相关的此类前提，才留空并填写 prerequisites_absent_reason。"
+            "prerequisites 和 prerequisites_absent_reason 只能有一个非空，两个键都必须输出。"
+            "有实质前提时，填写 prerequisites，并将 prerequisites_absent_reason 设为 \"\"；"
+            "确实没有时，prerequisites 设为 []，并用 prerequisites_absent_reason 说明已查证的证据边界。"
+            "\n下列是结构示例，示例事实、来源和行号不能用作本次审核依据。\n"
+            '有实质前提：{"prerequisites":[{"condition":"迁移前须确认现有备份可恢复。",'
+            '"source":{"source_id":1,"start_line":12,"end_line":13}}],'
+            '"prerequisites_absent_reason":"","conditions":[]}\n'
+            '无实质前提：{"prerequisites":[],"prerequisites_absent_reason":"来源只限定指标的统计范围。",'
+            '"conditions":[{"condition":"统计范围限于试点样本。",'
+            '"source":{"source_id":1,"start_line":8,"end_line":9}}]}\n'
             "再填写 conditions 中的其余决策条件，不因容易复述而优先选择标签或数值。"
             "按用户明确指定的核实范围选择。仅做一项或几项事实核实时，条件数由待核实断言决定，无需凑数。"
             "若一个段落同时有直接限定和用户未问的运行配置、构建步骤或性能指标，只选与该断言直接相关的限定。"
@@ -490,6 +518,8 @@ async def select_source_conditions(model, state, evidence, context):
             "编程接口调用、底层内存管理、编译平台与分发工具的具体操作不作为独立必需项。"
             "每项 condition 用一句话忠实概括所选前提，source 给出可直接核对的完整来源行范围。"
             "概括必须保留对象、触发条件和例外，不得新增来源未说的义务。"
+            "输出前检查：prerequisites 非空时，prerequisites_absent_reason 必须是空字符串；"
+            "prerequisites 为空数组时，prerequisites_absent_reason 必须非空。"
             "输出 schema 要求的 JSON，不输出思考过程。"
             + evidence_fidelity_instructions + report_requirements_context(state)
         ), indexed_evidence_context(evidence), context)
@@ -523,7 +553,7 @@ def checked_condition_coverage(decision, conditions, claims, raw, finish):
     return [item.model_dump() for item in sorted(decision.condition_coverage, key=lambda item: item.condition_id)]
 
 
-async def review_report(model, state, report):
+async def review_report(model, state, report, *, supplement=None):
     """Use the existing final writer role; malformed/unavailable review fails closed."""
     evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
     task_replies = state.get("_report_task_replies", [])
@@ -531,6 +561,10 @@ async def review_report(model, state, report):
     grounded = public_grounded or bool(task_replies)
     claims = report_claims(report) if grounded else []
     schema = GroundedReviewDecision if grounded else ReviewDecision
+    supplemental_ids = [
+        index for index, item in enumerate(evidence["sources"], 1)
+        if supplement and (item["url"], item["body_sha256"]) == (supplement["url"], supplement["body_sha256"])
+    ]
     context = state.get("_report_review_context") or ReportReviewContext()
     conditions = await select_source_conditions(model, state, evidence, context) if public_grounded else []
     condition_locations = [{"condition_id": index,
@@ -609,6 +643,15 @@ async def review_report(model, state, report):
             "提案的预计时间和链接标题不能证明已生效的状态或其性质。"
             "只有保留在 quote 中的内容可以作为实质依据。不得添加没有证据的限定或结论。"
         )
+    if supplemental_ids:
+        schema = SupplementReviewDecision
+        prompt += (
+            f"\n本次补充证据的 Source 编号为 {supplemental_ids}。仅当这段新原文直接纠正原稿中一条实质错误，"
+            "或直接填补原稿明确写出的证据缺口时，将 passed 设为 false，在 issues 记录原因，"
+            "并填写 supplemental_correction，给出该条 claim_id、correction 和新原文中的 source 行范围。"
+            "必须圈出实际证明修正含义的原文。原稿本来正确、新原文无关或仍不足以给出明确修正时，"
+            "supplemental_correction 填 null。"
+        )
     # Reuse the shared JSON instructions without adding fallback model calls or
     # forced tools, which conflict with some providers' thinking modes.
     review_input = (
@@ -633,7 +676,17 @@ async def review_report(model, state, report):
         )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
-    result = decision.model_dump(exclude={"support", "condition_coverage"})
+    result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction"})
+    if correction := getattr(decision, "supplemental_correction", None):
+        if (decision.passed or correction.claim_id > len(claims)
+                or correction.source.source_id not in supplemental_ids or not correction.correction.strip()):
+            raise ReportReviewFormatError(raw, finish_reason, ["invalid_supplemental_correction"])
+        result["supplemental_correction"] = {
+            "claim_id": correction.claim_id,
+            "claim_sha256": hashlib.sha256(claims[correction.claim_id - 1]["text"].encode()).hexdigest(),
+            "correction": correction.correction,
+            "source": source_anchor(correction.source, evidence, raw, finish_reason),
+        }
     body = re.split(r"\n#+\s*(?:来源|Sources|参考)", report)[0]
     count = len(re.findall(r"[\u4e00-\u9fff]", body))
     result["body_han_count"] = count
@@ -718,11 +771,23 @@ def revision_messages(messages, report, decision, state):
     for key in ("body_han_count", "body_han_bounds", "source_conditions"):
         if key in decision:
             feedback[key] = decision[key]
-    if decision.get("source_conditions"):
+    correction = decision.get("supplemental_correction")
+    if decision.get("source_conditions") or correction:
         evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
-        feedback["source_conditions"] = [{**item, "source_excerpt": source_excerpt(item["source"], evidence)}
-                                         for item in decision["source_conditions"]]
+        if decision.get("source_conditions"):
+            feedback["source_conditions"] = [{**item, "source_excerpt": source_excerpt(item["source"], evidence)}
+                                             for item in decision["source_conditions"]]
+        if correction:
+            feedback["supplemental_correction"] = {
+                **correction, "source_excerpt": source_excerpt(correction["source"], evidence),
+            }
     editing_scope = "只修改核验指出的实质问题，保留其他已有且正确的句子与结构。"
+    if correction:
+        editing_scope += (
+            "用补充原文纠正指定断言并引用其来源 URL。按原要求保持正文的结论数量。"
+            "引用只在句末标号，所有来源仅在正文末尾的一个 ### 来源 小节列出。"
+            "来源表只写编号、标题和链接。用户只要求简短事实时，正文及来源表均不附证据原句。"
+        )
     if decision.get("rejected_source_support"):
         editing_scope += (
             "补足公开断言证据时，把适用对象、版本和原文证实的状态写在同一句。"
