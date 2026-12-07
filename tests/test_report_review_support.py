@@ -12,7 +12,8 @@ from langchain_core.messages import AIMessage
 from deep_research import source_evidence
 from deep_research.report_review import (
     ConditionSelection, ReportReviewBudgetError, ReportReviewContext, ReportReviewFormatError,
-    SourcePassage, indexed_evidence_context, report_claims, review_report, source_anchor, source_excerpt,
+    SourcePassage, SupplementReviewDecision, indexed_evidence_context, read_review_json, report_claims,
+    review_report, source_anchor, source_excerpt,
 )
 
 
@@ -343,6 +344,39 @@ def test_supplemental_correction_must_point_into_the_new_source(source_id, end, 
         assert source_excerpt(anchor, source_evidence.writer_evidence_payload(
             state["source_evidence"], state["sources"],
         )) == supplement["text"]
+
+
+@pytest.mark.parametrize("repairs", [0, 1, 2])
+def test_supplement_review_repairs_only_one_omitted_correction_and_reuses_the_decision(repairs):
+    rejection = {"passed": False, "issues": ["The new source does not establish a correction."]}
+    explicit_null = {**rejection, "supplemental_correction": None}
+    responses = [rejection] * repairs
+    if repairs < 2:
+        responses.append(explicit_null)
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(response), response_metadata={"finish_reason": "stop"})
+        for response in responses
+    ]))
+    cache = {}
+    context = ReportReviewContext()
+    context.saved_step = lambda key, *value: cache.update({key: value[0]}) if value else cache.get(key)
+    args = model, SupplementReviewDecision, "Review the supplement.", "Candidate and evidence."
+    if repairs == 2:
+        with pytest.raises(ReportReviewFormatError) as caught:
+            asyncio.run(read_review_json(*args, context, repair_missing_correction=True))
+        assert caught.value.diagnostics["validation_error_types"] == ["missing"]
+        assert context.pending_step is None
+    else:
+        first, *_ = asyncio.run(read_review_json(*args, context, repair_missing_correction=True))
+        assert first.supplemental_correction is None
+        context.save_step()
+        resumed = ReportReviewContext()
+        resumed.saved_step = context.saved_step
+        saved, *_ = asyncio.run(read_review_json(*args, resumed, repair_missing_correction=True))
+        assert saved == first
+        assert resumed.reads == 0
+    assert model.ainvoke.await_count == len(responses)
+    assert (context.reads, context.format_retries) == (1, min(repairs, 1))
 
 
 def test_quote_beyond_review_budget_is_not_accepted(monkeypatch):

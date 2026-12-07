@@ -106,7 +106,7 @@ class SupplementCorrection(BaseModel):
 
 
 class SupplementReviewDecision(GroundedReviewDecision):
-    supplemental_correction: SupplementCorrection | None = None
+    supplemental_correction: SupplementCorrection | None
 
 
 class ExcerptCheck(BaseModel):
@@ -130,6 +130,7 @@ class ReportReviewContext:
     def __init__(self):
         self.reads = 0
         self.transport_retries = 0
+        self.format_retries = 0
         self.source_signature = None
         self.conditions = None
         self.prerequisite_count = 0
@@ -151,9 +152,14 @@ class ReportReviewContext:
         self.reads += 1
 
     def consume_transport_retry(self):
-        if self.transport_retries >= GROK_MODEL_ATTEMPTS - 1:
+        if self.transport_retries + self.format_retries >= GROK_MODEL_ATTEMPTS - 1:
             raise ReportReviewBudgetError("Report review transport retry budget exhausted")
         self.transport_retries += 1
+
+    def consume_format_retry(self):
+        if self.format_retries or self.transport_retries >= GROK_MODEL_ATTEMPTS - 1:
+            raise ReportReviewBudgetError("Report review format retry budget exhausted")
+        self.format_retries += 1
 
 
 def report_claims(report):
@@ -363,7 +369,7 @@ class ReportReviewRequestError(ValueError):
         super().__init__("Report review SDK read failed; no decision is available")
 
 
-async def read_review_json(model, schema, prompt, content, context):
+async def read_review_json(model, schema, prompt, content, context, *, repair_missing_correction=False):
     prompt = build_json_fallback_prompt(schema, prompt, disable_thinking=False)
     if context.saved_step:
         key = hashlib.sha256(json.dumps([schema.__name__, prompt, content], ensure_ascii=False).encode()).hexdigest()
@@ -372,37 +378,56 @@ async def read_review_json(model, schema, prompt, content, context):
     reviewer = model.bind(response_format={"type": "json_object"}) if streaming_options(model) else model
     started = time.monotonic()
     grok = is_grok_model(reviewer)
-    first_read = True
 
-    def count_attempt():
-        nonlocal first_read
-        if grok and not first_read:
-            context.consume_transport_retry()
-        else:
-            context.consume_read()
-        first_read = False
+    async def read(system_prompt, *, repair=False):
+        first_read = True
+
+        def count_attempt():
+            nonlocal first_read
+            if repair and first_read:
+                context.consume_format_retry()
+            elif grok and not first_read:
+                context.consume_transport_retry()
+            else:
+                context.consume_read()
+            first_read = False
+
+        try:
+            response = await ainvoke_with_stream_retry(reviewer, [
+                SystemMessage(content=system_prompt), HumanMessage(content=content),
+            ], before_attempt=count_attempt)
+        except LengthFinishReasonError as exc:
+            visible = "".join(message_text(choice.message.content) for choice in exc.completion.choices)
+            raise ReportReviewFormatError(visible, "length", ["incomplete_response"]) from None
+        except (APIError, httpx.TransportError, IncompleteModelStream) as exc:
+            raise ReportReviewRequestError(exc, time.monotonic() - started) from None
+        raw = message_text(response.content)
+        finish_reason = response.response_metadata.get("finish_reason")
+        if finish_reason and finish_reason != "stop":
+            raise ReportReviewFormatError(raw, finish_reason, ["incomplete_response"])
+        payload = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
+        try:
+            decision = schema.model_validate_json(payload)
+        except ValidationError as exc:
+            errors = exc.errors(include_url=False, include_context=False, include_input=False)
+            raise ReportReviewFormatError(raw, finish_reason, sorted({
+                error["type"] for error in errors
+            }), validation=safe_validation_errors(schema, errors)) from None
+        return decision, raw, finish_reason
 
     try:
-        response = await ainvoke_with_stream_retry(reviewer, [
-            SystemMessage(content=prompt), HumanMessage(content=content),
-        ], before_attempt=count_attempt)
-    except LengthFinishReasonError as exc:
-        visible = "".join(message_text(choice.message.content) for choice in exc.completion.choices)
-        raise ReportReviewFormatError(visible, "length", ["incomplete_response"]) from None
-    except (APIError, httpx.TransportError, IncompleteModelStream) as exc:
-        raise ReportReviewRequestError(exc, time.monotonic() - started) from None
-    raw = message_text(response.content)
-    finish_reason = response.response_metadata.get("finish_reason")
-    if finish_reason and finish_reason != "stop":
-        raise ReportReviewFormatError(raw, finish_reason, ["incomplete_response"])
-    payload = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
-    try:
-        decision = schema.model_validate_json(payload)
-    except ValidationError as exc:
-        errors = exc.errors(include_url=False, include_context=False, include_input=False)
-        raise ReportReviewFormatError(raw, finish_reason, sorted({
-            error["type"] for error in errors
-        }), validation=safe_validation_errors(schema, errors)) from None
+        decision, raw, finish_reason = await read(prompt)
+    except ReportReviewFormatError as exc:
+        missing_correction = exc.diagnostics.get("validation_errors") == [
+            {"type": "missing", "location": ["supplemental_correction"], "location_truncated": False}
+        ]
+        if not repair_missing_correction or not missing_correction or context.format_retries:
+            raise
+        decision, raw, finish_reason = await read(
+            "上一次遗漏了必填的 supplemental_correction。重新审核同一候选稿和补充原文，"
+            "给出有原文依据的结构化修正，或明确填写 null。\n\n" + prompt,
+            repair=True,
+        )
     if context.saved_step and finish_reason == "stop":
         context.pending_step = (key, decision.model_dump(mode="json"))
     return decision, raw, finish_reason
@@ -646,11 +671,14 @@ async def review_report(model, state, report, *, supplement=None):
     if supplemental_ids:
         schema = SupplementReviewDecision
         prompt += (
-            f"\n本次补充证据的 Source 编号为 {supplemental_ids}。仅当这段新原文直接纠正原稿中一条实质错误，"
+            f"\n本次补充证据的 Source 编号为 {supplemental_ids}。必须输出 supplemental_correction 字段。"
+            "仅当这段新原文直接纠正原稿中一条实质错误，"
             "或直接填补原稿明确写出的证据缺口时，将 passed 设为 false，在 issues 记录原因，"
             "并填写 supplemental_correction，给出该条 claim_id、correction 和新原文中的 source 行范围。"
-            "必须圈出实际证明修正含义的原文。原稿本来正确、新原文无关或仍不足以给出明确修正时，"
-            "supplemental_correction 填 null。"
+            "仅在 issues 中写出错误或引文不算给出了可执行修正。"
+            "例如，一个明确的修正写成 supplemental_correction={\"claim_id\":2,\"correction\":\"修正后的断言\","
+            "\"source\":{\"source_id\":1,\"start_line\":2,\"end_line\":3}}。示例编号及行号不能用作证据。"
+            "原稿本来正确、新原文无关或仍不足以给出明确修正时，supplemental_correction 填 null。"
         )
     # Reuse the shared JSON instructions without adding fallback model calls or
     # forced tools, which conflict with some providers' thinking modes.
@@ -662,7 +690,9 @@ async def review_report(model, state, report, *, supplement=None):
            + json.dumps(condition_locations, ensure_ascii=False)
            + "\n</Source decision conditions>" if grounded else "")
     )
-    decision, raw, finish_reason = await read_review_json(model, schema, prompt, review_input, context)
+    decision, raw, finish_reason = await read_review_json(
+        model, schema, prompt, review_input, context, repair_missing_correction=bool(supplemental_ids),
+    )
     excerpt_read = int(public_grounded and not context.excerpts_reviewed)
     if (claims and decision.passed and not decision.issues and not decision.support
             and context.reads < MAX_REVIEW_MODEL_READS - excerpt_read):
@@ -759,6 +789,8 @@ async def review_report(model, state, report, *, supplement=None):
         result["passed"] = not result["issues"]
     if public_grounded:
         result["review_model_reads"] = context.reads
+        if context.format_retries:
+            result["review_format_retries"] = context.format_retries
     if length_issue:
         result["passed"] = False
         result["issues"].insert(0, length_issue)

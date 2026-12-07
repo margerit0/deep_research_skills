@@ -224,19 +224,31 @@ def fixed_report(messages):
         return AIMessage(content=json.dumps({"checks": checks}), response_metadata={"finish_reason": "stop"})
     if "<Claims to check>" in prompt:
         count("review")
+        supplement_review = "本次补充证据的 Source 编号" in messages[0].content
+        no_correction = {"supplemental_correction": None} if supplement_review else {}
         if waiting("omit-claim-support"):
-            return AIMessage(content='{"passed":true,"issues":[]}', response_metadata={"finish_reason": "stop"})
+            return AIMessage(content=json.dumps({"passed": True, "issues": [], **no_correction}),
+                             response_metadata={"finish_reason": "stop"})
         claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>")[0])
         if supplement_revision_fixture() and SUPPLEMENT_URL in prompt:
             if wrong := next((claim for claim in claims if wrong_public_claim in claim["text"]), None):
+                omitted = directory / "omitted-supplemental-correction"
+                if not omitted.exists():
+                    omitted.touch()
+                    count("omit-supplemental-correction")
+                    return AIMessage(content=json.dumps({
+                        "passed": False, "issues": ["补充原文确认适用版本为 3.14。"],
+                    }), response_metadata={"finish_reason": "stop"})
+                assert "上一次遗漏了必填的 supplemental_correction" in messages[0].content
                 return AIMessage(content=json.dumps({
                     "passed": False, "issues": ["补充原文确认适用版本为 3.14。"],
                     "supplemental_correction": {"claim_id": wrong["claim_id"],
                                                 "correction": claims_expected["publicB"], "source": anchor_b},
                 }), response_metadata={"finish_reason": "stop"})
             if waiting("reject-revised-report"):
-                return AIMessage(content='{"passed":false,"issues":["修订稿审核未通过。"]}',
-                                 response_metadata={"finish_reason": "stop"})
+                return AIMessage(content=json.dumps({
+                    "passed": False, "issues": ["修订稿审核未通过。"], **no_correction,
+                }), response_metadata={"finish_reason": "stop"})
         support = []
         for claim in claims:
             claim_text = claim["text"]
@@ -263,6 +275,7 @@ def fixed_report(messages):
         return AIMessage(content=json.dumps({
             "passed": True, "issues": [], "support": support,
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
+            **no_correction,
         }), response_metadata={"finish_reason": "stop"})
     if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
         if supplement_revision_fixture() and '"supplemental_correction"' in prompt:

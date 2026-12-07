@@ -1,5 +1,19 @@
 # Super Agent P0 / P1 合并验收
 
+## 2026-12-07 P0 同样本复验
+
+以同一个工作台、CPython A/B 样本、固定来源和搜索替身比较旧后端 `3f9ac1d` 与当前后端。两边在中断前的 Worker 计数均为 A 1 次、B 1 次，搜索为 A 1 次、B 0 次。旧后端重启后读不到两项任务回执，恢复回执为 `research_node_not_resumable`，对照用例按预期失败。当前实现重启后保留 A 的结论和原文，将 B 标为回执未知。恢复后两个 Worker 和搜索计数均未增加，最终部分报告保留一份 A 结论。在另一个待答用例中，刷新和重启后仍可向原 B 补答，只有 B 增加 1 次 Worker 与 1 次搜索。报告保留 A 的版本、适用条件和可能性，分别用官方原文支持公开结论、用原补答回执支持试点版本。
+
+受控验收材料位于 `.local/super-agent-p0-closeout-20261207/`。183 项后端测试、14 项开启 `ATLAS_WORKFLOW_M3_API=1` 的原生工作流测试和 10 项工作台浏览器测试通过。浏览器回归验证来源不可用、补证受理后重启、重复提交、原稿重审，以及补证修订在写作途中和写作完成后的恢复。修订稿审核拒绝时保留候选稿和审核结果。
+
+后端回归运行 `pytest` 的 `test_full_workflow.py`、`test_report_review.py`、`test_report_review_support.py`、`test_report_streaming.py`、`test_source_evidence.py` 和 `test_submission_journal.py`。原生工作流运行 `test_workflow_execution_api.py`。本机通过 `--basetemp` 指定工作树内独立临时目录。浏览器按 P0 交接中的方式启动，针对 `tests/submission-api.spec.ts` 使用 `--grep 'super agent: (persist A|resume only B|task answer resumes|recover a saved audit)|report native:' --workers 1`。
+
+对 Manager 关闭组的存档稿，通过原生工作台补入 Python 3.14 官方 API 定义。首次使用 `6fd5018`，审核指出原稿漏掉函数的返回值定义，但未返回结构化修正。该次使用 1 次来源读取、2 次模型 HTTP，保留原稿且未发布。修复要求补证审核显式返回修正对象或 `null`。仅缺失该字段时可重读同一步一次，与传输重试共用额外请求预算，仍为修订稿保留独立摘录审核。受控用例模拟字段遗漏、连续遗漏和修订阶段重启。
+
+修复后从同一存档检查点的独立副本重新受理。原始草稿哈希为 `2e3ae625b77f3c19f919cdd7842bb2b2e10cdd8b6bf3f622bec2e1f91b6e71c9`，修订稿为 `969af004f5c1232bc9988546852de9a2cf13f7c0126191ad0a897985a5cf2820`。本次使用 1 次官方网页读取和 5 次 Grok HTTP，其中 1 次生成修订稿，4 次执行条件选择、两稿审核和独立摘录审核。补证审核首次给出了结构化修正，未使用格式重试。没有新增 Worker、Tavily 或研究提交。工作台以 `succeeded/complete` 发布，刷新可回读，重复请求返回同一 run。独立复算报告、两份原文及摘录哈希，核实了 3.13 的触发条件和 3.14 函数的返回值。网关未给出 usage。
+
+两次真实恢复材料分别位于 `.local/super-agent-p0-live-closeout-20261207/sufficient-direct-baseline/` 和 `.local/super-agent-p0-live-correction-20261207/sufficient-direct-baseline/`。复验使用已封存的候选稿和任务回执，只测量报告恢复。
+
 ## 受控回归
 
 | 场景 | 验收结果 |

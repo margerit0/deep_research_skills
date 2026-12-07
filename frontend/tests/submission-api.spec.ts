@@ -1179,7 +1179,7 @@ for (const mode of ['after-write-restart', 'mid-write-restart', 'rejected'] as c
       }
       const after = await f.counts()
       expect(after).toMatchObject({
-        'supplement-read': 1, 'supplement-revision': 1,
+        'supplement-read': 1, 'supplement-revision': 1, 'omit-supplemental-correction': 1,
         search: before.search, 'worker-A': before['worker-A'], 'worker-B': before['worker-B'],
         writer: before.writer + (mode === 'mid-write-restart' ? 0 : 1),
       })
