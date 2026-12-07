@@ -1,10 +1,8 @@
 # Deep Research Agent
 
-一个用 [LangGraph](https://langchain-ai.github.io/langgraph/) 搭建的**深度研究智能体**：给它一个开放式问题，它会先澄清研究范围，再把任务分解成多个子课题并行检索，最后汇总成一份结构化报告。
+一个基于 LangGraph 的深度研究智能体。它先澄清开放式问题并生成研究简报，再委派多个研究员并行取证。研究员从 Skills 索引按需加载学术、新闻、人物或产品比较的方法论。写作阶段汇总研究结果，并对照原文审核报告中的事实断言。
 
-整个系统围绕一个核心理念——**Skills 渐进式披露（progressive disclosure）**：研究员不把全部领域知识硬塞进 system prompt，而是先看到一份精简的方法论索引，真正动手前再用工具按需加载对应的研究方法论。这样既省上下文，又能让不同类型的问题（学术、新闻、人物、产品）走各自最合适的检索套路。
-
-配套的 **「星图工作台」** 位于 [`frontend/`](frontend/README.md)，使用 React + TypeScript + Vite，已接入 LangGraph 后端。可以在同一界面完成提问、澄清、查看研究进度与阅读报告，也可以通过内置演示浏览完整流程。
+在 **星图工作台** 可以编排和发布研究流程、追踪每个子任务、定向补答，以及查看通过审核的报告出处。受支持的中断恢复会复用已确认的研究结果。只想体验界面时，可启动前端查看内置演示。详见[工作台启动说明](frontend/README.md#启动)。
 
 ## 产品演示
 
@@ -18,13 +16,13 @@ https://github.com/user-attachments/assets/eda07383-8f51-4c89-bae7-10d3967b84f1
 
 ## 前端预览
 
-Apple 银白 / 石墨双主题，左侧管理会话，中间展示研究对话，右侧运行图谱展示阶段与并行研究员。点击节点可查看输入输出、检索与 Skills 加载记录。
+左侧管理会话，中间展示研究对话，右侧运行图谱展示阶段与并行研究员。点击节点可查看输入输出、检索与 Skills 加载记录。
 
 ![星图工作台：研究对话、并行研究图谱与节点检查器](docs/images/frontend-workspace.png)
 
 *工作台总览使用内置示例对话（模拟数据），展示并行研究与节点检查器。*
 
-真实研究支持按角色选择本轮模型、设置允许加载的 Skills；发送后固定配置，澄清、重试和受支持的检查点恢复沿用本轮选择。浏览器只读取公开配置，API key 保留在后端。
+真实研究支持按角色选择模型和设置允许加载的 Skills。后端受理时固定本轮配置，澄清、重试和受支持的恢复沿用原选择。浏览器只读取公开配置，API key 保留在后端。
 
 <details>
 <summary>查看模型与 Skills 配置截图</summary>
@@ -41,7 +39,7 @@ Apple 银白 / 石墨双主题，左侧管理会话，中间展示研究对话�
 
 </details>
 
-## 研究流程画布：拖拽编排，发布后运行
+## 研究流程画布
 
 在星图工作台的 **流程管理** 中，你可以从节点库拖入研究步骤，用连线安排执行顺序，再为每个可配置节点填写处理要求。例如，在并行研究前加一步 **研究计划优化**，在撰写报告前加一步 **材料整理**。**流程画布用来设计研究怎么跑，运行图谱用来查看研究实际怎么跑。**
 
@@ -53,101 +51,92 @@ Apple 银白 / 石墨双主题，左侧管理会话，中间展示研究对话�
 2. **编排并发布**：从左侧添加节点，在画布上拖动节点或调整连线，在右侧填写处理要求，然后保存、校验并发布。
 3. **按版本运行**：在已发布版本页点击 **使用此版本发起研究**，输入问题并发送。运行图谱会显示该版本的步骤、实际委派的研究员和节点详情。
 
-已发布版本不可修改；发布新版本不会影响旧会话，澄清、重试和受支持的恢复仍沿用该会话原先选定的版本。未选版本时使用内置流程。此功能需连接支持流程编辑与执行的后端；仅运行前端演示无法执行已发布流程。
+从发布页发起研究后，会话会绑定这个不可变版本，澄清、重试和受支持的恢复沿用该版本。未选版本的新会话使用内置流程。编排、发布和执行需要后端声明对应能力。
 
 详见[流程编辑器使用指南](frontend/docs/workflow-editor.md)、[M4 验收记录](docs/graph-canvas-editor-m4-results.md)和[前端启动与代理配置](frontend/README.md)。
+
+## 任务恢复与报告审核
+
+流程画布上线后的版本 `3f9ac1d` 已支持并行研究、实时草稿和来源审核。后续升级让工作台可以按单项任务恢复研究，并从保存的草稿继续交付。
+
+| 遇到的情况 | 流程画布上线时 | 现在 |
+|---|---|---|
+| 查到一半，后端重启 | 并行研究阶段中断时，工作台无法从该阶段续跑 | 每项任务单独保存结果。在受支持的检查点，已完成的成果可以直接复用，尚未发出的任务可以继续，已发出但回执未知的任务会被跳过 |
+| 其中一项需要你确认 | 工作台可以在研究开始时澄清整轮需求 | 某项任务可单独提问，从 **收件箱** 找到问题并补答，只继续这项任务 |
+| 想核对报告里的一句话 | 报告使用编号引用，后台已有来源审核 | 可在正文的对应说法旁打开已核验的来源网页，用户补答单独标注 |
+| 草稿有了，审核卡住 | 保留已有材料，可从受支持的写作检查点继续生成 | 符合条件时可 **重试审核**，或提交已许可的 HTTPS 来源并 **添加证据并重审**。原稿和研究结果可以复用，必要时修订后再审 |
+
+调度也有变化。Manager 可以安排任务先后，并对符合条件的缺证任务换一种取证方式再查一次。可选的独立 Worker 能从队列领取任务，符合相同来源约束的任务可以共享已读取的网页原文。
+
+2026 年 12 月 7 日的固定 A/B 对照中，旧版重启后无法从并行研究阶段续跑。当前版保留了 A 的结论和原文，跳过回执未知的 B，恢复过程没有增加研究员或搜索调用。另一项真实复验给存档草稿补入一份官方文档后完成修订和发布，期间没有新增研究员或 Tavily 调用。Manager 对真实发布率、成本及延迟的影响仍待验证。 [验收结果与调用计数](docs/super-agent-verification.md)
 
 ---
 
 ## 整体架构
 
-研究任务被拆成三个阶段，串成一条端到端流水线：
+![内置研究流程与并行研究、报告交付的关系](docs/images/research-flow-overview.svg)
 
-```mermaid
-flowchart LR
-    User([👤 用户提问]):::io
-    Clarify{"① 需求是否清晰？"}:::scope
-    Brief["梳理对话<br/>生成研究简报"]:::scope
-    Research["② 并行研究<br/>主管拆解子课题<br/>多名研究员并行检索"]:::sup
-    Write["③ 汇总成文<br/>整合研究发现，撰写报告"]:::write
-    Final([📄 最终报告]):::io
+图中外层展示内置流程 `research_agent_full` 的阶段顺序，内层展开并行研究阶段如何由 Supervisor、可选的 Manager 和多个 Researcher 协作，再进入 Writer 与 Reviewer 的报告交付环节。
 
-    User ==> Clarify
-    Clarify -.->|"不清晰：反问用户，补充后再判断（可多轮）"| User
-    Clarify ==>|需求清晰| Brief
-    Brief ==> Research ==> Write ==> Final
+### 内置研究流程
 
-    classDef scope fill:#e3f2fd,stroke:#1976d2,stroke-width:1px,color:#0d47a1;
-    classDef sup fill:#ede7f6,stroke:#5e35b1,stroke-width:1px,color:#311b92;
-    classDef write fill:#e8f5e9,stroke:#43a047,stroke-width:1px,color:#1b5e20;
-    classDef io fill:#eceff1,stroke:#546e7a,stroke-width:1.5px,color:#263238;
-```
+内置流程 `research_agent_full` 从用户问题开始，依次完成范围界定、并行研究和汇总成文。需要澄清时，用户在同一会话补充，系统重新判断研究范围。
 
-1. **Scope（范围界定）** — 判断问题是否含糊、是否需要向用户追问澄清，并把多轮对话转写成一份明确的**研究简报（research brief）**。
-2. **Research（研究）** — supervisor 把简报拆成若干互不重叠的子课题，用 `ConductResearch` 工具**并行**派发给多个 skills 研究员；每个研究员上下文隔离，独立走「**加载 skill → Tavily 检索 → 反思 → 压缩**」的循环。
-3. **Write（成文）** — 汇总各路研究结果，生成最终报告。
+已发布的流程可以在并行研究前加入 **研究计划优化**，在写作前加入 **材料整理**。
 
-其中 **Research（研究）阶段**内部是「主管调度 + 研究员循环」的双层结构，单独展开如下：
+### Agent 职责
 
-```mermaid
-flowchart TB
-    Brief[/研究简报/]:::io
+研究链路由多个角色协作。Scope 和 Supervisor 负责理解需求与编排，Manager 可按需安排任务批次，Researcher 负责取证，Writer 和 Reviewer 负责报告交付。独立 Worker 是执行研究员子图的进程，网页摘要与笔记压缩是研究员调用的辅助模型。
 
-    Sup["研究主管<br/>拆解子课题、决定下一步"]:::sup
-    SupTools{{"执行主管决策<br/>派发研究 / 反思 / 判定完成"}}:::sup
-    Sup -->|做出决策| SupTools
-    SupTools -->|本轮未结束，继续规划| Sup
+| 角色 | 职责 | 入口与配置 |
+|---|---|---|
+| **Scope（范围界定）** | 读取对话，判断是否需要全局澄清，并把已确认的需求整理成研究简报和下游约束。任务级澄清会留给对应的研究任务。 | [`research_agent_scope.py`](src/deep_research/research_agent_scope.py) · `SCOPING` |
+| **Supervisor（研究主管）** | 根据简报和来源约束拆分子课题，通过 `ConductResearch` 并行委派研究员，合并研究笔记、来源与错误，决定继续委派还是收尾。 | [`multi_agent_supervisor.py`](src/deep_research/multi_agent_supervisor.py) · `SUPERVISOR` |
+| **Manager（任务调度）** | 在启用持久化任务调度时按优先级和并发配额安排批次，接收批次回执，并可对缺证任务沿用原任务 ID 和来源约束改派一次。Manager 的决策模型复用 `SUPERVISOR` 配置。 | [`research_manager.py`](src/deep_research/research_manager.py) 与 [`multi_agent_supervisor.py`](src/deep_research/multi_agent_supervisor.py) |
+| **Researcher（研究员）** | 在隔离上下文中处理一个子课题，按需加载 Skills，必要时请求任务级补答，通过 Tavily 检索并保留来源原文和证据，最后压缩成可供主管和写作者使用的研究笔记。 | [`research_agent_skills.py`](src/deep_research/research_agent_skills.py) · `RESEARCHER`、`COMPRESSION` |
+| **Worker（独立执行进程）** | 从 SQLite 队列领取研究任务、续租并执行同一个 Researcher 子图，再提交回执。Worker 没有独立的研究提示词，多个进程共享任务并发配额。 | [`research_worker.py`](src/deep_research/research_worker.py)、[`research_worker_queue.py`](src/deep_research/research_worker_queue.py) |
+| **Writer（报告写作）** | 根据研究简报、研究笔记、来源证据和用户补答生成报告草稿。研究员压缩失败时仍可使用已保存的原文材料。 | [`research_agent_full.py`](src/deep_research/research_agent_full.py) · `FINAL_REPORT` |
+| **Reviewer（报告审核）** | 对草稿中的事实断言、适用条件、来源摘录和用户补答归因进行逐项核对。审核不通过时保留原稿，只允许一次受约束的修订并再次审核。 | [`report_review.py`](src/deep_research/report_review.py) · `FINAL_REPORT` |
+| **网页摘要辅助模型** | 把 Tavily 返回的网页原文整理为摘要和关键摘录，供 Researcher 阅读，同时保留可核对的原文。 | [`utils.py`](src/deep_research/utils.py) · `SUMMARIZATION` |
+| **笔记压缩辅助模型** | 将 Researcher 的检索过程和证据压缩为结构化研究笔记。压缩失败时不丢弃已取得的来源材料。 | [`research_agent_skills.py`](src/deep_research/research_agent_skills.py) · `COMPRESSION` |
 
-    subgraph R["🧑‍🔬 研究员 ×N（独立并行）"]
-        direction TB
-        LLM["决定下一步<br/>（选一个工具，或收尾）"]:::res
-        Skill[/"📚 加载方法论<br/>渐进式披露 · 按需读 skill"/]:::tool
-        Search[/"🔍 联网搜索<br/>Tavily 抓取证据"/]:::tool
-        Think[/"🤔 反思<br/>复盘进展、规划下一步"/]:::tool
-        Comp["压缩汇总<br/>本路研究发现"]:::res
-        LLM --> Skill --> LLM
-        LLM --> Search --> LLM
-        LLM --> Think --> LLM
-        LLM -->|信息已足够| Comp
-    end
+### 并行研究与报告交付
 
-    Brief ==> Sup
-    SupTools ==>|并行派发子课题| LLM
-    Comp -.->|回传压缩结果| SupTools
-    SupTools ==>|研究完成| Report[/汇总成最终报告/]:::write
+以比较两款产品为例。研究员可以并行核查两款产品的价格、功能和适用条件。图中展示的是取得来源原文、进入审核的交付路径。
 
-    classDef sup fill:#ede7f6,stroke:#5e35b1,stroke-width:1px,color:#311b92;
-    classDef res fill:#f3e5f5,stroke:#8e24aa,stroke-width:1px,color:#4a148c;
-    classDef tool fill:#fff8e1,stroke:#f9a825,stroke-width:1px,color:#e65100;
-    classDef write fill:#e8f5e9,stroke:#43a047,stroke-width:1px,color:#1b5e20;
-    classDef io fill:#eceff1,stroke:#546e7a,stroke-width:1.5px,color:#263238;
+**收到补答请求时**，打开**收件箱**，找到对应问题并回答。系统用你的回答继续这项研究，其他已经完成的结果直接沿用。
 
-    style R fill:#fdf7fe,stroke:#ce93d8;
-```
+**草稿还没通过审核时**，可以先查看已取得的材料。如果页面提供 **重试审核** 或 **添加证据并重审**，可以用原稿继续核对。补充来源后，系统可能修订草稿再审核，通过后才会交付最终报告。
+
+<details>
+<summary>实现细节</summary>
+
+Manager 在启用任务持久化和调度的运行中工作，需要模型决策时复用 `SUPERVISOR` 配置。改派沿用原任务和来源约束，换一种取证方式再查。独立 Worker 从 SQLite 队列领取并执行同一个研究员子图。研究员按需加载 Skills，并可复用同轮、同一来源约束下对同一 URL 的原文读取。
+
+网页摘要和笔记压缩分别使用 `SUMMARIZATION` 与 `COMPRESSION` 配置。压缩失败时，保留的可核对原文仍可用于写作。有来源原文或子任务补答时触发审核，Writer 和 Reviewer 共用 `FINAL_REPORT` 配置。
+
+</details>
 
 ### LangGraph 图入口
 
-`langgraph.json` 注册了以下图入口。固定图可独立运行以便分阶段调试，已发布流程使用专用图工厂：
+[`langgraph.json`](langgraph.json) 注册了五个入口。前三个可用于分阶段运行和调试。
 
 | 图名 | 说明 | 实现文件 |
 |---|---|---|
-| `scope_research` | 仅范围界定阶段 | `research_agent_scope.py` |
-| `research_agent_skills` | 单个 skills 研究员（检索 + 压缩循环） | `research_agent_skills.py` |
-| `research_agent_supervisor` | supervisor 并行调度多个研究员 | `multi_agent_supervisor.py` |
-| `research_agent_full` | Scope → Research → Write 端到端全流程 | `research_agent_full.py` |
-| `research_workflow` | 执行工作台受理并绑定的已发布流程版本 | `workflow_runtime.py` |
+| `scope_research` | 澄清需求并生成研究简报 | [`research_agent_scope.py`](src/deep_research/research_agent_scope.py) |
+| `research_agent_skills` | 单个研究员的 Skills 加载、检索与压缩 | [`research_agent_skills.py`](src/deep_research/research_agent_skills.py) |
+| `research_agent_supervisor` | 主管并行调度研究员 | [`multi_agent_supervisor.py`](src/deep_research/multi_agent_supervisor.py) |
+| `research_agent_full` | 内置端到端研究流程 | [`research_agent_full.py`](src/deep_research/research_agent_full.py) |
+| `research_workflow` | 按工作台受理时绑定的版本执行已发布流程 | [`workflow_runtime.py`](src/deep_research/workflow_runtime.py) |
 
 ---
 
 ## 核心特性
 
-- **Skills 渐进式披露**：研究员先看到 skills 索引（仅 name + description），需要时用 `load_skill` 工具加载完整方法论正文（见 `skills/*.md`）。
-- **多智能体并行**：supervisor 把子课题并行派发给多个研究员，各研究员上下文隔离、互不干扰，显著缩短深度研究的墙钟时间。
-- **可配置模型路由**：每个逻辑角色（SCOPING / RESEARCHER / SUPERVISOR / SUMMARIZATION / COMPRESSION / FINAL_REPORT）都能独立指定模型、端点与 key。同一套图可无缝对接 OpenAI、Anthropic 或任意 OpenAI 兼容网关（详见 `model_config.py`）。
-- **[可视化研究流程](#可视化研究流程)**：编辑并发布可执行的研究画布；使用特定版本发起研究，并按该版本观察进度、回读历史。
-- **稳健性设计**：结构化输出带回退重试（`structured_output_fallback.py`）、Tavily 瞬时故障多级退避重试、网关 RPM 限速（`AGENT_RPM`，避免并发洪峰触发 WAF 封禁）。
-- **评估闭环**：scoping / research / supervisor 三套基于 LangSmith 的评估脚本，每套含「上传数据集 / 跑评估 / 回读结果」三件套。
-- **评估驱动的 Skill 持续优化**：从开发集失败证据诊断方法论问题，生成候选修订，经独立数据集配对验证后显式晋升或回退；首版支持 `product-comparison`，详见[功能说明](docs/skill-evolution.md)。
+- **Skills 渐进式披露**。研究员先看到名称和描述，执行时通过 `load_skill` 加载方法论正文。用户明确指定的 Skill 在检索前加载。
+- **按角色路由模型**。范围界定、研究主管、研究员、网页摘要、笔记压缩和最终报告可各自配置模型、端点和凭据。 [模型配置实现](src/deep_research/model_config.py)
+- **模型与搜索故障处理**。共享结构化输出回退、Tavily 瞬时故障重试和 `AGENT_RPM` 限流。 [维护说明](docs/maintenance.md#重试并发与失败输出)
+- **[分层评估](#评估)与 [Skill 优化](#评估驱动的-skill-持续优化)**。用 LangSmith 检查简报、单个研究员和主管委托决策。`product-comparison` 可从开发集失败证据生成修订，经独立数据集配对验证后显式晋升或回退。
 
 ### 内置 Skills
 
@@ -158,7 +147,7 @@ flowchart TB
 | `people-research` | 人物背景调研（履历、代表作、近况、所在机构） |
 | `product-comparison` | 产品/服务横向对比（在多个候选间做选择） |
 
-新增一个 skill 只需在 `skills/` 下放一个带 YAML frontmatter 的 markdown 文件（`name` 字段须与文件名主干一致），import 时会被自动扫描收录，无需改代码。
+在 [`src/deep_research/skills/`](src/deep_research/skills/) 添加带 `name` 和 `description` 的 YAML frontmatter Markdown 文件即可注册 Skill，`name` 须与文件名主干一致。重启后端会刷新导入时的正文快照。
 
 ---
 
@@ -235,59 +224,49 @@ python -m scripts.research_agent.skill_evolution schema --kind evidence
 
 ## 评估
 
-流水线的三个环节各有一套基于 [LangSmith](https://smith.langchain.com/) 的评估，**每套沿两个轴打分**——一轴看「覆盖/正确」，一轴看「质量/可信」：
+三套 LangSmith 评估分别检查研究简报、单个 Skills 研究员的压缩笔记、主管的单步委托。下表保留历史实验的均分，每套使用 10 条中文用例，分数取决于当时的模型、judge 和端点。最终报告的实际内容与恢复行为见[工作台验收记录](docs/super-agent-verification.md)。
 
 | 评估层 | 轴 A · 覆盖 / 正确 | 平均分 | 轴 B · 质量 / 可信 | 平均分 |
 |---|---|:---:|---|:---:|
 | **Scoping**（需求 → 简报） | **完整性** 简报是否覆盖用户说过的要点 | **1.00** | **忠实性** 是否零幻觉、不脑补假设 | **1.00** |
-| **Research**（端到端研究） | **覆盖度** 是否答全各子维度 | **0.96** | **引用可信** 每条声明是否有 `[N]` 来源支撑 | **0.97** |
-| **Supervisor**（并行调度） | **决策正确** 并行线程数是否匹配任务 | **1.00** | **委托质量** 子任务是否覆盖 / 不重叠 / 自包含 | **1.00** |
+| **Research**（单个研究员） | **覆盖度** `compressed_research` 是否覆盖要求的维度 | **0.96** | **引用对应** 抽查断言是否有编号及对应来源 URL | **0.97** |
+| **Supervisor**（单步委托） | **决策正确** `ConductResearch` 调用数是否符合预期 | **1.00** | **委托质量** 合计覆盖问题、互不重叠、各自包含所需上下文 | **1.00** |
 
-> 使用**LLM-as-judge** 评估分数，每个分数 = 该指标在 n=10 条用例上的平均分，为兼顾速度与性能，均为开启原生thinking
->
-> 条件：Scoping agent = Qwen3-235B-A22B / judge = gpt-5.4；Research agent =gpt-5.4 / judge = gpt-5.5；Supervisor agent = gpt-5.4 / judge = gpt-5.5；不同模型与端点会得到不同结果
+历史模型配置为 Scoping 使用 Qwen3-235B-A22B、judge 使用 GPT-5.4，Research 和 Supervisor 使用 GPT-5.4、judge 使用 GPT-5.5。Supervisor 的调用数由程序直接核对。
 
-**为什么逐层评，而不是只看最终报告？** 端到端只测最终报告时，一个低分无法定位是「需求理解错了」「检索不全」还是「调度没并行」。拆成三层后，每个指标直接对应一个可独立修复的环节，定位即修复点。
-
-**judge 与 agent 模型解耦**：评分默认走独立的 `JUDGE_MODEL`（可用 `--judge-role` 切换），既避免「自己评自己」的偏袒，也绕开部分 agent 端点不兼容 judge 所需参数的问题——例如 Qwen 系端点不支持 `enable_thinking`，直接复用作 judge 会产不出 feedback（上表 Scoping 那行 agent 是 Qwen3.5、judge 另用 gpt-5.4，正是这个原因）。
-
-极简跑法（首次需先 `upload_*` 建数据集；`run` 默认全量，加 `--limit N` 冒烟）：
+在仓库根目录运行。首次先用相应 `upload_*` 脚本创建数据集。评分默认使用 `JUDGE_MODEL`，可用 `--judge-role` 切换。运行后还需检查失败样本和缺失反馈。 [完整评估步骤](docs/evaluation.md)
 
 ```bash
-cd deep_research_skills
-python -m scripts.scoping.run_scoping_eval                 # 范围界定
-python -m scripts.research_agent.run_research_eval         # 端到端研究（最重）
-python -m scripts.supervisor.run_supervisor_eval           # 并行调度
+uv run --locked python -m scripts.scoping.run_scoping_eval --limit 1
+uv run --locked python -m scripts.research_agent.run_research_eval --limit 1
+uv run --locked python -m scripts.supervisor.run_supervisor_eval --limit 1
 ```
-
-> 完整 runbook（建数据集、CLI 参数、并发/限流调参、`fetch_last_*` 结果回读诊断）见 **[docs/evaluation.md](docs/evaluation.md)**。
 
 ---
 
 ## 目录结构
 
 ```
-deep_research_skills/
+.
 ├── src/deep_research/
-│   ├── research_agent_scope.py        # 阶段一：澄清 + 研究简报
-│   ├── research_agent_skills.py       # 单体研究员（skills + 检索循环）
-│   ├── multi_agent_supervisor.py      # supervisor 并行调度
-│   ├── research_agent_full.py         # 端到端全流程
-│   ├── skills_loader.py               # 扫描并加载 skills/*.md，暴露 load_skill 工具
-│   ├── skills/                        # 领域方法论 skill 文件
-│   ├── skill_evolution*.py             # Skill 优化契约、诊断、执行、证据与追溯
-│   ├── prompts.py                     # 各阶段提示词
-│   ├── model_config.py                # 按角色路由模型 / 端点 / 限流
-│   ├── state_*.py                     # 各图的状态定义
-│   ├── structured_output_fallback.py  # 结构化输出回退重试
-│   └── utils.py                       # Tavily 检索、压缩、工具函数
-├── examples/                          # 端到端示例报告 + 决策轨迹 runner（run_example.py）
-├── scripts/                           # LangSmith 评估脚本与 Skill 持续优化 CLI
-├── tests/                             # 单元测试
-├── frontend/                          # 星图工作台：React + TypeScript + Vite
-├── docs/                              # 评估、Skill 持续优化、维护说明与前端截图
-├── pyproject.toml                     # 项目配置 / 依赖
-└── langgraph.json                     # LangGraph 图注册
+│   ├── research_agent_full.py         # 内置端到端图
+│   ├── research_agent_scope.py        # 澄清与研究简报
+│   ├── multi_agent_supervisor.py      # 并行委派与汇总
+│   ├── research_agent_skills.py       # 研究员取证与笔记压缩
+│   ├── research_tasks.py              # 委派、任务补答和结果回执
+│   ├── research_manager.py            # 批次优先级与缺证改派
+│   ├── research_worker*.py            # 独立 Worker 与 SQLite 队列
+│   ├── atlas_api.py / submission_*.py  # 工作台接口、幂等受理与恢复
+│   ├── workflow_*.py                  # 可发布流程的存储、校验与执行
+│   ├── report_*.py / source_evidence.py # 草稿流式、原文证据与审核
+│   ├── skills/                        # 研究方法论
+│   └── skill_evolution*.py            # Skill 优化与验证
+├── frontend/                         # 星图工作台（React + TypeScript + Vite）
+├── examples/                         # 示例报告、决策与执行轨迹
+├── scripts/                          # 评估脚本与 Skill 优化 CLI
+├── tests/                            # 后端单元与集成测试
+├── docs/                             # 维护说明与验收记录
+└── langgraph.json                    # LangGraph 图与 Atlas HTTP 接口注册
 ```
 
 ---
@@ -307,8 +286,8 @@ curl -LsSf https://astral.sh/uv/install.sh | sh
 ### 安装
 
 ```bash
-git clone <你的仓库地址>
-cd deep_research_skills
+git clone <你的仓库地址> deep_research
+cd deep_research
 uv sync --locked --extra dev  # 安装运行、测试及 LangGraph 本地 API 依赖
 ```
 
@@ -335,8 +314,11 @@ SUMMARIZATION_MODEL=gpt-4o-mini
 COMPRESSION_MODEL=gpt-4o-mini
 FINAL_REPORT_MODEL=gpt-4o
 
-# ── 可选：agent 侧统一限速，避免并发洪峰触发网关 WAF ──
-# AGENT_RPM=60
+# ── 可选：研究员、摘要和压缩的共享限速 ──
+# AGENT_RPM=30
+
+# ── 可选：允许补证重审时读取的 HTTPS 站点，多个用逗号分隔 ──
+# ATLAS_REPORT_SOURCE_ORIGINS=https://docs.python.org
 
 # ── 可选：LangSmith 评估 / 追踪 ──
 # LANGSMITH_API_KEY=your_langsmith_api_key
@@ -387,6 +369,16 @@ async def main():
 asyncio.run(main())
 ```
 
+### 可选的独立研究 Worker
+
+在后端 `.env` 中设置 `ATLAS_RESEARCH_WORKERS=external`，重启 API 服务，并在同一项目目录用相同的受理库路径和后端模型配置启动一个或多个 Worker 进程。
+
+```bash
+uv run --locked python -m deep_research.research_worker
+```
+
+每个 Worker 同时处理一项任务，所有 Worker 共享 `ATLAS_RESEARCH_WORKER_CONCURRENCY` 配额（默认 3）。LangGraph 服务继续负责协调、检查点与写作。持久化路径及中断恢复边界见[独立研究 Worker](docs/maintenance.md#独立研究-worker)。
+
 ---
 
 ## 测试
@@ -399,5 +391,6 @@ uv run --locked --extra dev pytest
 
 - [本地开发与维护](docs/maintenance.md)：配置、网关兼容、重试与评估排障。
 - [架构约定](docs/architecture-decisions.md)：Skills 加载、证据过滤、失败信号和评估边界。
+- [任务恢复与报告审核验收](docs/super-agent-verification.md)记录受控中断、真实模型对照、补证修订及独立 Worker 的验证结果。
 - [Skill 持续优化](docs/skill-evolution.md)：证据诊断、候选修订、配对验证、成本记录与显式晋升／回退。
 - [历史评估记录](docs/evaluation-history.md)：提示词与摘要器调整的实验依据及局限。

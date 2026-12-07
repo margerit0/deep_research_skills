@@ -1,0 +1,586 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>报告卡片 · 演示稿</title>
+<style>
+:root { color-scheme: light; }
+:root[data-theme='dark'] { color-scheme: dark; }
+body {
+  margin: 0; min-height: 100vh;
+  --cw-bg: light-dark(#f5f5f7,#19191c); --cw-nav: light-dark(#ffffff96,#29292e96);
+  --cw-panel: light-dark(#ffffff70,#242429a3); --cw-card: light-dark(#ffffffc7,#36363cc7);
+  --cw-input: light-dark(#ffffffde,#2d2d33ed); --cw-text: light-dark(#1d1d1f,#f5f5f7);
+  --cw-muted: light-dark(#626269,#b6b6be); --cw-faint: light-dark(#6c6c74,#a7a7b1);
+  --cw-line: light-dark(#30303916,#e1e1ea1c); --cw-accent: light-dark(#0068d6,#70adff);
+  --cw-accent-soft: light-dark(#007aff12,#69a6ff20); --cw-accent-text: light-dark(#005bbb,#a0c7ff);
+  --cw-good: light-dark(#337458,#9bd7b9); --cw-good-soft: light-dark(#43836712,#71bc9c1e);
+  --cw-warn: light-dark(#8c6530,#dbbf8c); --cw-warn-soft: light-dark(#b5853514,#b58a4426);
+  --cw-shadow: light-dark(#20232b09,#00000038); --cw-menu-border: light-dark(#ffffffcc,#dedee829);
+  --cw-sheen: light-dark(#ffffffe6,#eeeef51c); --cw-solid: light-dark(#fcfcfd,#2b2b31);
+  --cw-glaze-soft: light-dark(#ffffff14,#dddde706); --cw-bubble: light-dark(#ffffff85,#b9becb16);
+  --cw-wall-silver: light-dark(#ced9e746,#45485638); --cw-wall-pearl: light-dark(#e8e7e538,#38363d29);
+  --cw-paper: light-dark(#ffffff,#232327);
+  --tone-blue: light-dark(#0068d6,#70adff); --tone-blue-soft: light-dark(#007aff14,#69a6ff22);
+  --tone-amber: light-dark(#9a6a1c,#e2c286); --tone-amber-soft: light-dark(#d79a2e18,#d7a24a26);
+  --tone-green: light-dark(#2f7a57,#9bd7b9); --tone-green-soft: light-dark(#3f8a6618,#71bc9c22);
+  background: radial-gradient(ellipse at 96% 5%,var(--cw-wall-silver),transparent 48%),radial-gradient(ellipse at 8% 82%,var(--cw-wall-pearl),transparent 39%),var(--cw-bg);
+  color: var(--cw-text);
+  font: 14px/1.6 -apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI","Microsoft YaHei",sans-serif;
+}
+* { box-sizing: border-box; }
+h1,h2,h3,h4,p,ul,ol { margin: 0; }
+button { font: inherit; color: inherit; border: 0; background: none; padding: 0; cursor: pointer; }
+svg.i { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.65; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* ---------- mockup chrome ---------- */
+.bar { position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; padding: 12px 22px; background: var(--cw-nav); backdrop-filter: blur(20px); border-bottom: 1px solid var(--cw-line); }
+.bar h1 { font-size: 14px; font-weight: 600; margin-right: 6px; }
+.seg { display: inline-flex; padding: 2px; border-radius: 9px; background: #7676801a; }
+.seg button { padding: 4px 11px; border-radius: 7px; font-size: 12px; color: var(--cw-muted); }
+.seg button[aria-pressed='true'] { background: var(--cw-input); color: var(--cw-text); box-shadow: 0 1px 3px var(--cw-shadow); }
+.note { max-width: 720px; margin: 20px auto 0; padding: 0 18px; font-size: 12px; color: var(--cw-muted); line-height: 1.8; }
+.note b { color: var(--cw-text); font-weight: 600; }
+.stage { max-width: 720px; margin: 0 auto; padding: 22px 18px 80px; display: flex; flex-direction: column; gap: 22px; }
+.user { align-self: flex-end; max-width: 78%; padding: 14px 16px; border-radius: 19px 19px 6px 19px; background: var(--cw-bubble); border: 1px solid var(--cw-menu-border); font-size: 13px; line-height: 1.9; }
+.agent { display: flex; gap: 11px; }
+.agent-icon { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 8px; background: linear-gradient(#515156,#242427); color: #fff; flex: none; }
+.agent-body { flex: 1; min-width: 0; }
+.agent-name { font-size: 12px; font-weight: 500; color: var(--cw-muted); margin: 3px 0 6px; }
+.agent-text { font-size: 13px; line-height: 1.8; }
+
+/* shared bits */
+.pill { display: inline-flex; align-items: center; gap: 4px; padding: 1px 8px; border-radius: 99px; font-size: 11px; line-height: 18px; white-space: nowrap; }
+.pill.good { background: var(--cw-good-soft); color: var(--cw-good); }
+.pill.warn { background: var(--cw-warn-soft); color: var(--cw-warn); }
+.pill.plain { background: var(--cw-accent-soft); color: var(--cw-accent-text); }
+.pill .dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.cite { display: inline-grid; place-items: center; min-width: 16px; height: 16px; padding: 0 4px; margin: 0 1px; border-radius: 5px; font-size: 10px; font-weight: 600; vertical-align: 1px; background: var(--cw-accent-soft); color: var(--cw-accent-text); text-decoration: none; }
+.cite:hover { background: var(--cw-accent); color: #fff; }
+code { font: 12px/1.5 ui-monospace,"Cascadia Code",Consolas,monospace; padding: 1px 5px; border-radius: 5px; background: #7676801c; overflow-wrap: anywhere; }
+.icon-btn { width: 28px; height: 28px; display: grid; place-items: center; border-radius: 8px; color: var(--cw-muted); }
+.icon-btn:hover { background: var(--cw-line); color: var(--cw-text); }
+.disclaimer { display: flex; gap: 7px; align-items: flex-start; font-size: 11px; line-height: 1.7; color: var(--cw-faint); }
+.disclaimer svg { width: 13px; height: 13px; margin-top: 2px; }
+
+/* ========== A · 文档卡片 ========== */
+.a-card { border-radius: 16px; border: 1px solid var(--cw-menu-border); background: linear-gradient(135deg,var(--cw-glaze-soft),transparent),var(--cw-card); box-shadow: inset 0 1px 0 var(--cw-sheen),0 6px 20px var(--cw-shadow); overflow: hidden; }
+.a-head { display: flex; gap: 12px; align-items: flex-start; padding: 16px 16px 14px 18px; }
+.a-tile { width: 34px; height: 38px; border-radius: 9px; display: grid; place-items: center; background: var(--cw-accent-soft); color: var(--cw-accent-text); flex: none; }
+.a-titles { flex: 1; min-width: 0; }
+.a-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 15px; font-weight: 600; }
+.a-topic { margin-top: 4px; font-size: 12px; color: var(--cw-muted); line-height: 1.7; }
+.a-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 9px; font-size: 11px; color: var(--cw-faint); }
+.a-meta span { display: inline-flex; align-items: center; gap: 4px; }
+.a-meta svg { width: 12px; height: 12px; }
+.a-actions { display: flex; gap: 2px; }
+.a-body { padding: 4px 18px 6px; border-top: 1px solid var(--cw-line); }
+.a-eyebrow { margin: 14px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--cw-faint); }
+.a-sec { display: grid; grid-template-columns: 34px minmax(0,1fr); gap: 0 12px; padding: 13px 0; }
+.a-sec + .a-sec { border-top: 1px dashed var(--cw-line); }
+.a-num { font: 600 13px/22px ui-monospace,"SF Mono",Consolas,monospace; color: var(--cw-accent); }
+.a-sec h3 { font-size: 14px; font-weight: 600; line-height: 22px; }
+.a-sec .txt { margin-top: 3px; font-size: 13px; line-height: 1.85; color: var(--cw-muted); }
+.a-sec .txt p + p, .a-sec .txt ul, .a-sec .txt p + ul, .a-sec .txt ul + p { margin-top: 8px; }
+.a-sec .txt ul { padding-left: 1.2em; }
+.a-sec .txt li + li { margin-top: 4px; }
+.a-sec .txt strong { color: var(--cw-text); font-weight: 600; }
+.a-next { display: flex; gap: 10px; margin: 6px 0 14px; padding: 11px 13px; border-radius: 11px; background: var(--cw-accent-soft); }
+.a-next svg { color: var(--cw-accent); margin-top: 3px; }
+.a-next b { display: block; font-size: 12px; font-weight: 600; color: var(--cw-accent-text); }
+.a-next p { font-size: 12.5px; line-height: 1.8; color: var(--cw-text); }
+.a-sources { padding: 12px 18px 14px; border-top: 1px solid var(--cw-line); }
+.a-sources h4 { font-size: 11px; font-weight: 600; letter-spacing: .08em; color: var(--cw-faint); margin-bottom: 6px; }
+.a-src { display: grid; grid-template-columns: 22px minmax(0,1fr); gap: 8px; padding: 5px 0; font-size: 12px; text-decoration: none; color: inherit; }
+.a-src:hover .t { color: var(--cw-accent); }
+.a-src .t { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.a-src .d { display: block; font-size: 11px; color: var(--cw-faint); }
+.a-foot { padding: 10px 18px; border-top: 1px solid var(--cw-line); background: #7676800a; }
+
+/* ========== B · 维度卡片 ========== */
+.b-wrap { display: flex; flex-direction: column; gap: 10px; }
+.b-head { display: flex; align-items: center; gap: 10px; padding: 2px 2px 0; }
+.b-head h3 { font-size: 16px; font-weight: 600; }
+.b-topic { font-size: 12px; color: var(--cw-muted); padding: 0 2px; }
+.b-grid { display: grid; grid-template-columns: repeat(auto-fit,minmax(190px,1fr)); gap: 10px; }
+.b-tile { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 14px 14px 12px; border-radius: 14px; border: 1px solid var(--cw-menu-border); background: var(--cw-card); box-shadow: inset 0 1px 0 var(--cw-sheen),0 4px 14px var(--cw-shadow); }
+.b-tile .ic { width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; }
+.b-tile[data-tone='blue'] .ic { background: var(--tone-blue-soft); color: var(--tone-blue); }
+.b-tile[data-tone='amber'] .ic { background: var(--tone-amber-soft); color: var(--tone-amber); }
+.b-tile[data-tone='green'] .ic { background: var(--tone-green-soft); color: var(--tone-green); }
+.b-tile .no { position: absolute; top: 14px; right: 14px; font: 600 11px ui-monospace,Consolas,monospace; color: var(--cw-faint); }
+.b-tile h4 { font-size: 14px; font-weight: 600; }
+.b-tile .txt { font-size: 12.5px; line-height: 1.8; color: var(--cw-muted); flex: 1; }
+.b-tile .txt p + p, .b-tile .txt ul { margin-top: 6px; }
+.b-tile .txt ul { padding-left: 1.1em; }
+.b-tile .txt strong { color: var(--cw-text); font-weight: 600; }
+.b-tile .ft { display: flex; gap: 6px; padding-top: 8px; border-top: 1px solid var(--cw-line); }
+.b-tile.wide { grid-column: 1 / -1; }
+.b-steps { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--cw-line); background: var(--cw-panel); flex-wrap: wrap; }
+.b-steps > b { font-size: 12px; font-weight: 600; margin-right: 4px; }
+.b-step { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--cw-muted); }
+.b-step i { width: 18px; height: 18px; border-radius: 50%; display: grid; place-items: center; font: 600 10px/1 ui-monospace,Consolas,monospace; font-style: normal; border: 1.5px solid var(--cw-line); }
+.b-step.now { color: var(--cw-text); }
+.b-step.now i { border-color: var(--cw-accent); color: var(--cw-accent); }
+.b-arrow { width: 18px; height: 1px; background: var(--cw-line); }
+.b-banner { padding: 9px 12px; border-radius: 10px; background: repeating-linear-gradient(-45deg,var(--cw-warn-soft) 0 8px,transparent 8px 16px); border: 1px dashed color-mix(in srgb,var(--cw-warn) 35%,transparent); }
+.b-banner .disclaimer { color: var(--cw-warn); }
+
+/* ========== C · 阅读纸张 ========== */
+.c-paper { position: relative; padding: 26px 30px 24px; border-radius: 6px 18px 18px 18px; background: var(--cw-paper); box-shadow: 0 1px 0 var(--cw-line),0 14px 40px var(--cw-shadow),0 2px 6px var(--cw-shadow); border: 1px solid var(--cw-line); }
+.c-paper::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; border-radius: 6px 0 0 18px; background: linear-gradient(var(--cw-accent),transparent 70%); }
+.c-eyebrow { display: flex; align-items: center; gap: 8px; font-size: 11px; font-weight: 600; letter-spacing: .12em; color: var(--cw-accent-text); }
+.c-eyebrow .sp { flex: 1; }
+.c-title { margin-top: 12px; font: 600 22px/1.45 "Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",serif; letter-spacing: .01em; }
+.c-meta { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--cw-faint); }
+.c-toc { display: flex; flex-wrap: wrap; gap: 6px; margin: 16px 0 6px; padding-bottom: 16px; border-bottom: 1px solid var(--cw-line); }
+.c-toc a { padding: 3px 10px; border-radius: 99px; font-size: 12px; color: var(--cw-muted); text-decoration: none; border: 1px solid var(--cw-line); }
+.c-toc a:hover { color: var(--cw-accent-text); border-color: var(--cw-accent); }
+.c-sec { padding-top: 18px; }
+.c-sec h3 { display: flex; align-items: baseline; gap: 10px; font: 600 17px/1.5 "Songti SC","Noto Serif SC","Source Han Serif SC","SimSun",serif; }
+.c-sec h3 small { font: 600 12px ui-monospace,Consolas,monospace; color: var(--cw-accent); }
+.c-sec .txt { margin-top: 8px; font-size: 14px; line-height: 1.95; color: var(--cw-text); }
+.c-sec .txt p + p, .c-sec .txt ul, .c-sec .txt p + ul, .c-sec .txt ul + p { margin-top: 10px; }
+.c-sec .txt ul { padding-left: 1.3em; }
+.c-sec .txt li::marker { color: var(--cw-accent); }
+.c-sec .txt strong { font-weight: 600; background: linear-gradient(transparent 62%,var(--cw-accent-soft) 62%); }
+.c-sec.next .txt { padding: 12px 16px; border-left: 3px solid var(--cw-good); background: var(--cw-good-soft); border-radius: 0 10px 10px 0; }
+.c-refs { margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--cw-line); }
+.c-refs h4 { font-size: 12px; font-weight: 600; color: var(--cw-muted); margin-bottom: 6px; }
+.c-refs ol { padding-left: 0; list-style: none; display: grid; gap: 6px; }
+.c-refs li { display: grid; grid-template-columns: 26px minmax(0,1fr); font-size: 12px; line-height: 1.6; }
+.c-refs li > span:first-child { color: var(--cw-accent-text); font-weight: 600; }
+.c-refs a { color: var(--cw-text); text-decoration: none; }
+.c-refs a:hover { color: var(--cw-accent); text-decoration: underline; }
+.c-refs .d { display: block; color: var(--cw-faint); font-size: 11px; }
+.c-stamp { margin-top: 18px; }
+
+/* ========== D · 摘要 + 展开 ========== */
+.d-card { border-radius: 16px; border: 1px solid var(--cw-menu-border); background: var(--cw-card); box-shadow: inset 0 1px 0 var(--cw-sheen),0 6px 20px var(--cw-shadow); overflow: hidden; }
+.d-top { padding: 15px 16px 12px; }
+.d-row { display: flex; align-items: center; gap: 8px; }
+.d-row h3 { font-size: 14px; font-weight: 600; }
+.d-topic { margin-top: 6px; font-size: 12px; color: var(--cw-muted); }
+.d-stats { display: grid; grid-template-columns: repeat(3,1fr); margin-top: 12px; border-radius: 11px; background: #7676800d; }
+.d-stat { padding: 9px 12px; }
+.d-stat + .d-stat { border-left: 1px solid var(--cw-line); }
+.d-stat b { display: block; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.d-stat span { font-size: 11px; color: var(--cw-faint); }
+.d-keys { margin-top: 12px; display: grid; gap: 2px; }
+.d-key { display: grid; grid-template-columns: 8px 76px minmax(0,1fr); gap: 10px; align-items: baseline; padding: 6px 2px; font-size: 12.5px; }
+.d-key i { width: 6px; height: 6px; border-radius: 50%; background: var(--cw-accent); transform: translateY(-1px); }
+.d-key b { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-key span { color: var(--cw-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.d-bar { display: flex; align-items: center; gap: 6px; padding: 9px 12px; border-top: 1px solid var(--cw-line); }
+.d-primary { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 9px; font-size: 12px; font-weight: 500; color: #fff; background: linear-gradient(#343438,#1d1d1f); }
+:root[data-theme='dark'] .d-primary { color: #1d1d1f; background: linear-gradient(#e7e7ee,#bcbcc8); }
+.d-primary svg { transition: transform .2s; }
+.d-card[data-open='true'] .d-primary svg { transform: rotate(180deg); }
+.d-ghost { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border-radius: 9px; font-size: 12px; color: var(--cw-muted); }
+.d-ghost:hover { background: var(--cw-line); color: var(--cw-text); }
+.d-full { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .3s ease; }
+.d-card[data-open='true'] .d-full { grid-template-rows: 1fr; }
+.d-full > div { overflow: hidden; }
+.d-full-in { padding: 4px 18px 16px; border-top: 1px solid var(--cw-line); }
+.d-full-in .a-sec { grid-template-columns: 28px minmax(0,1fr); }
+/* ---------- 真实 Markdown 内容的通用排版 ---------- */
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.clamp3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.src-note { color: var(--cw-faint); }
+.md > * + * { margin-top: 9px; }
+.md h3, .md h4 { margin-top: 16px; font-size: 13.5px; font-weight: 600; color: var(--cw-text); }
+.md h4 { font-size: 13px; }
+.md ul, .md ol { padding-left: 1.3em; }
+.md li + li { margin-top: 4px; }
+.md li > ul, .md li > ol { margin-top: 4px; }
+.md li::marker { color: var(--cw-faint); }
+.md strong { color: var(--cw-text); font-weight: 600; }
+.md a:not(.cite) { color: var(--cw-accent); text-decoration: none; }
+.md a:not(.cite):hover { text-decoration: underline; }
+.md blockquote { margin: 10px 0 0; padding: 6px 12px; border-left: 3px solid var(--cw-line); color: var(--cw-muted); }
+.md .tbl { overflow-x: auto; margin-top: 10px; border: 1px solid var(--cw-line); border-radius: 10px; }
+.md table { border-collapse: collapse; width: 100%; font-size: 12px; line-height: 1.6; }
+.md th { text-align: left; font-weight: 600; background: #7676800d; color: var(--cw-text); white-space: nowrap; }
+.md th, .md td { padding: 7px 10px; border-bottom: 1px solid var(--cw-line); vertical-align: top; }
+.md tr:last-child td { border-bottom: 0; }
+.md tbody tr:nth-child(even) td { background: #76768005; }
+.a-lead { padding: 14px 0 4px; font-size: 13px; line-height: 1.85; color: var(--cw-muted); }
+.a-next .md { font-size: 12.5px; line-height: 1.8; color: var(--cw-text); }
+.a-sources h4 span { margin-left: 8px; font-weight: 400; letter-spacing: 0; }
+.a-sources { max-height: 260px; overflow: auto; }
+.b-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.b-chips svg { width: 12px; height: 12px; }
+.b-lead { padding: 2px 2px 0; font-size: 13px; line-height: 1.85; color: var(--cw-muted); }
+.b-tile.concl { border-color: color-mix(in srgb,var(--cw-good) 30%,transparent); }
+.b-src { display: grid !important; gap: 2px; }
+.c-toc .more { padding: 3px 6px; font-size: 12px; color: var(--cw-faint); }
+.c-toc a { max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-lead { margin-top: 16px; font-size: 14px; line-height: 1.95; }
+.c-sec .txt h3, .c-sec .txt h4 { font-family: inherit; font-size: 15px; margin-top: 18px; }
+.c-sec .txt li::marker { color: var(--cw-accent); }
+.d-stats { grid-template-columns: repeat(4,1fr) !important; }
+.d-tldr { margin-top: 12px; padding: 10px 12px; border-radius: 11px; background: var(--cw-good-soft); }
+.d-tldr b { font-size: 12px; color: var(--cw-good); }
+.d-tldr p { margin-top: 3px; font-size: 12.5px; line-height: 1.75; }
+.d-key { grid-template-columns: 8px minmax(0,1fr) !important; gap: 0 10px !important; padding: 7px 2px !important; }
+.d-key i { grid-row: 1; margin-top: 8px; }
+.d-key b { grid-column: 2; white-space: normal !important; }
+.d-key span { grid-column: 2; font-size: 12px; }
+.d-more { padding: 4px 20px; font-size: 11px; color: var(--cw-faint); }
+/* ---------- E · 推荐混合 ---------- */
+.e-card { border-radius: 16px; border: 1px solid var(--cw-menu-border); background: linear-gradient(135deg,var(--cw-glaze-soft),transparent),var(--cw-card); box-shadow: inset 0 1px 0 var(--cw-sheen),0 6px 20px var(--cw-shadow); overflow: hidden; }
+.e-tldr, .e-concl { display: flex; gap: 10px; padding: 12px 14px; border-radius: 12px; background: var(--cw-good-soft); border: 1px solid color-mix(in srgb,var(--cw-good) 22%,transparent); }
+.e-tldr { margin: 0 18px 14px; }
+.e-card[data-expanded='true'] .e-tldr { display: none; }
+.e-tldr > svg, .e-concl > svg { color: var(--cw-good); margin-top: 3px; }
+.e-tldr b, .e-concl b { display: block; margin-bottom: 2px; font-size: 12.5px; font-weight: 600; color: var(--cw-good); }
+.e-tldr .md, .e-concl .md { font-size: 13.5px; line-height: 1.85; color: var(--cw-text); }
+.clamp4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.clamp4 > * + * { margin-top: 0 !important; }
+.e-body { position: relative; padding: 2px 18px 6px; border-top: 1px solid var(--cw-line); }
+.e-card[data-expanded='false'] .e-body { max-height: 640px; overflow: hidden; }
+.e-card[data-expanded='false'] .e-body::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 150px; background: linear-gradient(transparent,var(--cw-solid) 88%); pointer-events: none; }
+.e-lead { padding-top: 14px; font-size: 13.5px; line-height: 1.85; }
+.e-sec { display: grid; grid-template-columns: 30px minmax(0,1fr); gap: 0 10px; padding: 16px 0; }
+.e-sec + .e-sec { border-top: 1px solid var(--cw-line); }
+.e-sec h3 { font-size: 15px; font-weight: 600; line-height: 22px; }
+.e-txt { margin-top: 6px; font-size: 13.5px; line-height: 1.85; color: var(--cw-text); }
+.e-concl { margin: 4px 0 12px; }
+.e-more { position: relative; z-index: 1; display: flex; justify-content: center; margin-top: -22px; padding-bottom: 16px; }
+.e-more button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 99px; font-size: 12px; font-weight: 500; background: var(--cw-input); border: 1px solid var(--cw-line); box-shadow: 0 2px 10px var(--cw-shadow); }
+.e-more button:hover { color: var(--cw-accent-text); }
+.e-more em { font-style: normal; color: var(--cw-faint); }
+.e-more svg { transition: transform .2s; }
+.e-card[data-expanded='true'] .e-more { margin-top: 0; padding-top: 4px; }
+.e-card[data-expanded='true'] .e-more svg { transform: rotate(180deg); }
+.e-sources { padding: 12px 18px; border-top: 1px solid var(--cw-line); }
+.e-sources h4 { margin-bottom: 4px; font-size: 11px; font-weight: 600; letter-spacing: .06em; color: var(--cw-faint); }
+.e-sources h4 span { margin-left: 8px; font-weight: 400; letter-spacing: 0; }
+.e-sources .a-src { margin: 0 -6px; padding: 5px 6px; border-radius: 8px; }
+.e-sources:not([data-all='true']) .is-extra { display: none; }
+.e-src-more { margin-top: 4px; padding: 3px 0; font-size: 12px; color: var(--cw-accent-text); }
+.flash { animation: cw-flash 1.8s ease-out; }
+@keyframes cw-flash { 0%, 45% { background: var(--cw-accent-soft); box-shadow: 0 0 0 1px var(--cw-accent); } 100% { background: transparent; box-shadow: none; } }
+</style>
+</head>
+<body>
+<div class="bar">
+  <h1>最终报告卡片 · 演示稿（冻结真实数据）</h1>
+  <div class="seg" id="ver" role="group" aria-label="方案"></div>
+  <div class="seg" id="content" role="group" aria-label="内容"></div>
+  <div class="seg" id="theme" role="group" aria-label="主题"></div>
+</div>
+<p class="note" id="note"></p>
+<main class="stage" id="stage"></main>
+
+<script src="report-data.js"></script>
+<script>
+const I = {
+  file: '<path d="M4 22h14a2 2 0 0 0 2-2V7l-5-5H6a2 2 0 0 0-2 2v4"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="m3 15 2 2 4-4"/>',
+  cpu: '<rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2M15 20v2M2 15h2M2 9h2M20 15h2M20 9h2M9 2v2M9 20v2"/>',
+  wallet: '<path d="M19 7V4a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h15a1 1 0 0 1 1 1v4h-3a2 2 0 0 0 0 4h3a1 1 0 0 0 1-1v-2a1 1 0 0 0-1-1"/><path d="M3 5v14a2 2 0 0 0 2 2h15a1 1 0 0 0 1-1v-4"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  arrow: '<path d="M5 12h14"/><path d="m12 5 7 7-7 7"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  asterisk: '<path d="M12 6v12"/><path d="M17.196 9 6.804 15"/><path d="m6.804 9 10.392 6"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  branch: '<path d="M6 3v12"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><path d="M18 9a9 9 0 0 1-9 9"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>',
+  bot: '<path d="M12 8V4H8"/><rect width="16" height="12" x="4" y="8" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
+}
+const svg = (n) => `<svg class="i" viewBox="0 0 24 24">${I[n]}</svg>`
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c])
+const num = (i) => String(i + 1).padStart(2, '0')
+const host = (u) => { try { return new URL(u).host.replace(/^www\./, '') } catch { return u } }
+const TONES = [['blue', 'layers'], ['amber', 'cpu'], ['green', 'shield'], ['blue', 'target'], ['amber', 'wallet'], ['green', 'layers']]
+const CONCLUSION = /结论|总结|最终建议|试用建议|建议$|下一步|Conclusion/i
+const SOURCES_HEAD = /^(来源|参考来源|参考资料|引用来源|Sources|References)\s*$/i
+
+/* 把真实报告（micromark+GFM 渲染出的 HTML）切成：标题 / 导语 / 分节 / 结论 / 来源 */
+function normalize(r) {
+  const tpl = document.createElement('template')
+  tpl.innerHTML = r.html
+  let title = ''
+  const intro = []
+  const secs = []
+  let cur = null
+  let srcNodes = null
+  for (const n of [...tpl.content.children]) {
+    const tag = n.tagName
+    const text = n.textContent.trim()
+    if (tag === 'H1' && !title) { title = text; continue }
+    if (/^H[1-4]$/.test(tag) && SOURCES_HEAD.test(text)) { srcNodes = []; continue }
+    if (srcNodes) { srcNodes.push(n); continue }
+    if (tag === 'HR') continue
+    if (tag === 'H2') { cur = { h: text, nodes: [] }; secs.push(cur); continue }
+    ;(cur ? cur.nodes : intro).push(n)
+  }
+  // 纯段落报告：首段短句当标题，「小标题：正文」段落当分节
+  if (!secs.length) {
+    const first = intro[0]
+    if (!title && first?.tagName === 'P' && first.textContent.length < 50 && !/[。.]$/.test(first.textContent.trim())) title = intro.shift().textContent.trim()
+    cur = null
+    for (const p of intro.splice(0)) {
+      const m = p.tagName === 'P' && p.innerHTML.match(/^([^<：:]{2,24})[：:]\s*([\s\S]*)$/)
+      if (m) {
+        const body = document.createElement('p')
+        body.innerHTML = m[2]
+        cur = { h: m[1], nodes: [body] }
+        secs.push(cur)
+      } else (cur ? cur.nodes : intro).push(p)
+    }
+  }
+  // 来源：优先报告自带的编号来源段，否则用检索来源，再否则用正文链接
+  let sources = []
+  const srcText = (srcNodes ?? []).map((n) => n.textContent).join('\n')
+  for (const m of srcText.matchAll(/\[(\d+)\]\s*(.+?)\s*[:：，,]?\s*(https?:\/\/[^\s<]+)/g)) sources.push({ n: m[1], title: m[2].replace(/[\s:：，,]+$/, ''), url: m[3] })
+  let sourceNote = '报告文末来源'
+  if (!sources.length && r.sources.length) { sources = r.sources.map((s, i) => ({ n: String(i + 1), ...s })); sourceNote = '检索来源' }
+  if (!sources.length) {
+    const seen = new Map()
+    for (const a of tpl.content.querySelectorAll('a[href^="http"]')) if (!seen.has(a.href)) seen.set(a.href, { n: String(seen.size + 1), title: a.textContent.trim(), url: a.href })
+    sources = [...seen.values()]
+    sourceNote = '正文内链接'
+  }
+  const html = (nodes) => {
+    const box = document.createElement('div')
+    nodes.forEach((n) => box.append(n.cloneNode(true)))
+    box.querySelectorAll('table').forEach((t) => { const w = document.createElement('div'); w.className = 'tbl'; t.replaceWith(w); w.append(t) })
+    box.querySelectorAll('a').forEach((a) => { a.target = '_blank'; a.rel = 'noopener' })
+    return box.innerHTML.replace(/\[(\d+)\]/g, '<a class="cite" href="#src-$1" title="来源 $1">$1</a>')
+  }
+  const plain = (nodes) => nodes.map((n) => n.textContent).join(' ').replace(/\[\d+\]/g, '').replace(/\s+/g, ' ').trim()
+  const sections = secs.map((s, i) => ({
+    h: s.h.replace(/^(\d+(\.\d+)*[.、)）]\s*|\d+(\.\d+)+\s+|[一二三四五六七八九十]+、)/, ''),
+    html: html(s.nodes), key: plain(s.nodes.filter((n) => /^(P|UL|OL)$/.test(n.tagName)).slice(0, 2)) || plain(s.nodes),
+    tone: TONES[i % TONES.length][0], icon: TONES[i % TONES.length][1],
+  }))
+  let conclusion = null
+  if (sections.length > 1 && CONCLUSION.test(sections.at(-1).h)) conclusion = sections.pop()
+  return {
+    title: title || '研究报告', topic: r.prompt, sections, conclusion, sources, sourceNote,
+    status: r.kind === 'demo' ? 'demo' : 'done',
+    lead: intro.length ? html(intro) : '',
+    meta: { lanes: r.lanes, sources: sources.length, time: r.time ? (r.time < 60 ? `${r.time} 秒` : `${Math.floor(r.time / 60)} 分 ${r.time % 60} 秒`) : null, model: r.model, date: r.date, chars: r.markdown.length },
+    disclaimer: r.kind === 'demo' ? '这是本地报告占位内容。尚未检索真实来源，也未生成真实研究结论。' : r.kind === 'recording' ? `${r.label} | 报告正文与来源均来自真实调用的离线回放。` : '示例报告由智能体自动生成，未经人工校订，事实细节可能有误或过时。',
+  }
+}
+
+const statusPill = (d) => d.status === 'demo'
+  ? '<span class="pill warn"><span class="dot"></span>模拟内容</span>'
+  : '<span class="pill good"><span class="dot"></span>已完成</span>'
+const metaBits = (d) => [
+  d.meta.lanes && ['branch', `${d.meta.lanes} 个研究方向`],
+  ['link', d.meta.sources ? `${d.meta.sources} 条来源` : '暂无来源'],
+  d.meta.time && ['clock', d.meta.time],
+  d.meta.model && ['bot', d.meta.model],
+].filter(Boolean)
+const srcRows = (d) => d.sources.map((s) => `<a class="a-src" id="src-${s.n}" href="${esc(s.url)}" target="_blank" rel="noopener"><span class="cite">${s.n}</span><span><span class="t">${esc(s.title || s.url)}</span><span class="d">${host(s.url)}</span></span></a>`).join('')
+const actions = `<button class="icon-btn" title="复制 Markdown">${svg('copy')}</button><button class="icon-btn" title="下载 .md">${svg('download')}</button>`
+
+/* ---------------- A ---------------- */
+function renderA(d) {
+  return `<div class="a-card">
+    <div class="a-head">
+      <span class="a-tile">${svg('file')}</span>
+      <div class="a-titles">
+        <div class="a-title">${esc(d.title)} ${statusPill(d)}</div>
+        <p class="a-topic clamp">${esc(d.topic)}</p>
+        <div class="a-meta">${metaBits(d).map(([i, t]) => `<span>${svg(i)}${esc(t)}</span>`).join('')}</div>
+      </div>
+      <div class="a-actions">${actions}</div>
+    </div>
+    <div class="a-body">
+      ${d.lead ? `<div class="a-lead md">${d.lead}</div>` : ''}
+      ${d.sections.map((s, i) => `<section class="a-sec"><span class="a-num">${num(i)}</span><div><h3>${esc(s.h)}</h3><div class="txt md">${s.html}</div></div></section>`).join('')}
+      ${d.conclusion ? `<div class="a-next">${svg('arrow')}<div><b>${esc(d.conclusion.h)}</b><div class="md">${d.conclusion.html}</div></div></div>` : ''}
+    </div>
+    ${d.sources.length ? `<div class="a-sources"><h4>来源 ${d.sources.length}<span>${d.sourceNote}</span></h4>${srcRows(d)}</div>` : ''}
+    <div class="a-foot"><p class="disclaimer">${svg('info')}${esc(d.disclaimer)}</p></div>
+  </div>`
+}
+
+/* ---------------- B ---------------- */
+function renderB(d) {
+  const tile = (s, i, extra = '') => `<article class="b-tile${s.html.length > 320 || d.sections.length > 4 ? ' wide' : ''}${extra}" data-tone="${s.tone}">
+      <span class="ic">${svg(s.icon)}</span>${i == null ? '' : `<span class="no">${num(i)}</span>`}
+      <h4>${esc(s.h)}</h4><div class="txt md">${s.html}</div>
+      ${i == null ? '' : `<div class="ft"><span class="pill plain">${(s.html.match(/class="cite"/g) || []).length} 处引用</span></div>`}
+    </article>`
+  return `<div class="b-wrap">
+    <div class="b-head">${svg('file')}<h3>${esc(d.title)}</h3>${statusPill(d)}<span style="flex:1"></span>${actions}</div>
+    <p class="b-topic clamp">${esc(d.topic)}</p>
+    <div class="b-chips">${metaBits(d).map(([i, t]) => `<span class="pill plain">${svg(i)}${esc(t)}</span>`).join('')}</div>
+    ${d.lead ? `<div class="b-lead md">${d.lead}</div>` : ''}
+    <div class="b-grid">${d.sections.map((s, i) => tile(s, i)).join('')}</div>
+    ${d.conclusion ? tile({ ...d.conclusion, tone: 'green', icon: 'target' }, null, ' wide concl') : ''}
+    ${d.sources.length ? `<div class="b-steps b-src"><b>来源 ${d.sources.length}</b>${srcRows(d)}</div>` : ''}
+    <div class="b-banner"><p class="disclaimer">${svg('info')}${esc(d.disclaimer)}</p></div>
+  </div>`
+}
+
+/* ---------------- C ---------------- */
+function renderC(d) {
+  const all = [...d.sections, ...(d.conclusion ? [{ ...d.conclusion, concl: true }] : [])]
+  const shown = all.slice(0, 8)
+  const metaLine = [...metaBits(d).map(([, t]) => t), d.meta.date].filter(Boolean)
+  return `<article class="c-paper">
+    <div class="c-eyebrow">DEEP RESEARCH | 研究报告<span class="sp"></span>${statusPill(d)}</div>
+    <h2 class="c-title">${esc(d.title)}</h2>
+    <div class="c-meta">${metaLine.map((t) => `<span>${esc(t)}</span>`).join('<span>/</span>')}</div>
+    ${all.length > 1 ? `<nav class="c-toc">${shown.map((s, i) => `<a href="#c-${i}">${esc(s.h)}</a>`).join('')}${all.length > shown.length ? `<span class="more">+${all.length - shown.length} 节</span>` : ''}</nav>` : ''}
+    ${d.lead ? `<div class="c-lead md">${d.lead}</div>` : ''}
+    ${all.map((s, i) => `<section class="c-sec${s.concl ? ' next' : ''}" id="c-${i}"><h3>${s.concl ? '' : `<small>${num(i)}</small>`}${esc(s.h)}</h3><div class="txt md">${s.html}</div></section>`).join('')}
+    ${d.sources.length ? `<div class="c-refs"><h4>参考来源（${d.sourceNote}）</h4><ol>${d.sources.map((s) => `<li id="src-${s.n}"><span>[${s.n}]</span><span><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || s.url)}</a><span class="d">${host(s.url)}</span></span></li>`).join('')}</ol></div>` : ''}
+    <p class="disclaimer c-stamp">${svg('info')}${esc(d.disclaimer)}</p>
+  </article>`
+}
+
+/* ---------------- D ---------------- */
+function renderD(d) {
+  const keys = d.sections.slice(0, 6)
+  return `<div class="d-card" data-open="false">
+    <div class="d-top">
+      <div class="d-row">${svg('file')}<h3>${esc(d.title)}</h3>${statusPill(d)}</div>
+      <p class="d-topic clamp">${esc(d.topic)}</p>
+      <div class="d-stats">
+        <div class="d-stat"><b>${d.meta.lanes ?? '-'}</b><span>研究方向</span></div>
+        <div class="d-stat"><b>${d.meta.sources}</b><span>可核验来源</span></div>
+        <div class="d-stat"><b>${d.sections.length + (d.conclusion ? 1 : 0)}</b><span>章节</span></div>
+        <div class="d-stat"><b>${(d.meta.chars / 1000).toFixed(1)}k</b><span>字符</span></div>
+      </div>
+      ${d.conclusion ? `<div class="d-tldr"><b>${esc(d.conclusion.h)}</b><p class="clamp3">${esc(d.conclusion.key)}</p></div>` : ''}
+      <div class="d-keys">${keys.map((s) => `<div class="d-key"><i></i><b>${esc(s.h)}</b><span>${esc(s.key)}</span></div>`).join('')}
+        ${d.sections.length > keys.length ? `<div class="d-more">还有 ${d.sections.length - keys.length} 节</div>` : ''}</div>
+    </div>
+    <div class="d-full"><div><div class="d-full-in">
+      ${d.lead ? `<div class="a-lead md">${d.lead}</div>` : ''}
+      ${d.sections.map((s, i) => `<section class="a-sec"><span class="a-num">${num(i)}</span><div><h3>${esc(s.h)}</h3><div class="txt md">${s.html}</div></div></section>`).join('')}
+      ${d.conclusion ? `<div class="a-next">${svg('arrow')}<div><b>${esc(d.conclusion.h)}</b><div class="md">${d.conclusion.html}</div></div></div>` : ''}
+      ${d.sources.length ? `<div class="a-eyebrow">来源 ${d.sources.length}</div>${srcRows(d)}` : ''}
+      <p class="disclaimer" style="margin-top:10px">${svg('info')}${esc(d.disclaimer)}</p>
+    </div></div></div>
+    <div class="d-bar">
+      <button class="d-primary" data-toggle><span>阅读完整报告</span> ${svg('chevron')}</button>
+      <button class="d-ghost">${svg('copy')}复制 Markdown</button>
+      <button class="d-ghost">${svg('download')}下载</button>
+    </div>
+  </div>`
+}
+
+/* ---------------- E · 推荐混合：A 的卡片 + C 的阅读排版/引用 + 长报告折叠 ---------------- */
+const SRC_SHOW = 5
+function renderE(d) {
+  const long = d.meta.chars > 3000 || d.sections.length > 6
+  return `<div class="e-card" data-expanded="${!long}">
+    <div class="a-head">
+      <span class="a-tile">${svg('file')}</span>
+      <div class="a-titles">
+        <div class="a-title">${esc(d.title)} ${statusPill(d)}</div>
+        <p class="a-topic clamp">${esc(d.topic)}</p>
+        <div class="a-meta">${metaBits(d).map(([i, t]) => `<span>${svg(i)}${esc(t)}</span>`).join('')}</div>
+      </div>
+      <div class="a-actions">${actions}</div>
+    </div>
+    ${long && d.conclusion ? `<div class="e-tldr">${svg('target')}<div><b>${esc(d.conclusion.h)}</b><div class="md clamp4">${d.conclusion.html}</div></div></div>` : ''}
+    <div class="e-body">
+      ${d.lead ? `<div class="e-lead md">${d.lead}</div>` : ''}
+      ${d.sections.map((s, i) => `<section class="e-sec"><span class="a-num">${num(i)}</span><div><h3>${esc(s.h)}</h3><div class="e-txt md">${s.html}</div></div></section>`).join('')}
+      ${d.conclusion ? `<div class="e-concl e-sec-end">${svg('target')}<div><b>${esc(d.conclusion.h)}</b><div class="md">${d.conclusion.html}</div></div></div>` : ''}
+    </div>
+    ${long ? `<div class="e-more"><button data-expand>${svg('chevron')}<span>展开全文</span><em></em></button></div>` : ''}
+    ${d.sources.length ? `<div class="e-sources"><h4>来源 ${d.sources.length}<span>${d.sourceNote}</span></h4>
+      ${d.sources.map((s, i) => `<a class="a-src${i >= SRC_SHOW ? ' is-extra' : ''}" id="src-${s.n}" href="${esc(s.url)}" target="_blank" rel="noopener"><span class="cite">${s.n}</span><span><span class="t">${esc(s.title || s.url)}</span><span class="d">${host(s.url)}</span></span></a>`).join('')}
+      ${d.sources.length > SRC_SHOW ? `<button class="e-src-more" data-src-more>显示全部 ${d.sources.length} 条来源</button>` : ''}</div>` : ''}
+    <div class="a-foot"><p class="disclaimer">${svg('info')}${esc(d.disclaimer)}</p></div>
+  </div>`
+}
+function setupE() {
+  const card = document.querySelector('.e-card')
+  const body = card.querySelector('.e-body')
+  const btn = card.querySelector('[data-expand]')
+  const srcBox = card.querySelector('.e-sources')
+  const setExpanded = (open) => {
+    card.dataset.expanded = open
+    if (btn) btn.querySelector('span').textContent = open ? '收起全文' : '展开全文'
+    if (btn) btn.querySelector('em').hidden = open
+  }
+  if (btn) {
+    const cutoff = body.clientHeight
+    const hidden = [...body.querySelectorAll('.e-sec, .e-sec-end')].filter((s) => s.offsetTop + 60 > cutoff).length
+    btn.querySelector('em').textContent = hidden ? `还有 ${hidden} 节` : ''
+    btn.onclick = () => {
+      const open = card.dataset.expanded !== 'true'
+      setExpanded(open)
+      if (!open) card.scrollIntoView({ block: 'start', behavior: 'smooth' })
+    }
+  }
+  card.querySelector('[data-src-more]')?.addEventListener('click', (e) => {
+    const all = srcBox.dataset.all !== 'true'
+    srcBox.dataset.all = all
+    e.currentTarget.textContent = all ? '收起来源' : `显示全部 ${srcBox.querySelectorAll('.a-src').length} 条来源`
+  })
+  // 点正文角标：展开正文与来源，滚到对应来源并闪一下
+  card.querySelectorAll('.e-body .cite, .e-tldr .cite').forEach((a) => a.addEventListener('click', (e) => {
+    e.preventDefault()
+    const target = card.querySelector(a.getAttribute('href'))
+    if (!target) return
+    if (srcBox) {
+      srcBox.dataset.all = 'true'
+      const more = srcBox.querySelector('[data-src-more]')
+      if (more) more.textContent = '收起来源'
+    }
+    target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+    target.classList.remove('flash'); void target.offsetWidth; target.classList.add('flash')
+  }))
+}
+
+const VERSIONS = {
+  E: { label: 'E 推荐混合', render: renderE, note: '<b>E 推荐混合</b>：A 的卡片外壳（标题 + 状态 + 元信息 + 复制/下载）；正文改用主文字色、13.5px、行高 1.85（取自 C）；引用 [n] 为可点角标，点击滚到来源并高亮；来源默认显示 5 条，可展开全部；结论框仅在末节标题含「结论 / 总结 / 建议 / 下一步」时出现。长报告（&gt;3000 字或 &gt;6 节）默认折叠：头部先给出结论摘要，正文渐隐，「展开全文 · 还有 N 节」。' },
+  A: { label: 'A 文档卡片', render: renderA, note: '<b>A 文档卡片</b>：在现有卡片上做「排版升级」。头部 = 图标 + 标题 + 状态胶囊 + 元信息行（方向数 / 来源数 / 用时 / 模型）+ 复制、下载；各节用编号栏对齐，结论做成强调色提示条，来源列表带域名，免责声明沉到底部灰条。' },
+  B: { label: 'B 维度卡片', render: renderB, note: '<b>B 维度卡片</b>：每个章节一张带色彩图标的独立小卡，短报告横向并排、长报告自动变成整宽卡片堆叠；每卡底部统计引用数，结论单独一张绿色卡。' },
+  C: { label: 'C 阅读纸张', render: renderC, note: '<b>C 阅读纸张</b>：报告像一页文档——衬线大标题、元信息行、目录胶囊可跳转、正文用主文字色加大字号行高，引用 [n] 变成可点角标并链接到文末参考来源。' },
+  D: { label: 'D 摘要+展开', render: renderD, note: '<b>D 摘要+展开</b>：聊天流里先放紧凑摘要卡（统计格 + 结论摘要 + 每节一行要点），点「阅读完整报告」原地展开全文（正文排版同 A）。' },
+}
+const CONTENT = Object.fromEntries(Object.entries(window.REPORTS).map(([k, r]) => [k, { label: r.label, raw: r, data: normalize(r) }]))
+const state = { v: 'E', c: 'deepseek', t: 'light' }
+
+function seg(el, opts, key) {
+  el.innerHTML = Object.entries(opts).map(([k, o]) => `<button data-k="${k}" aria-pressed="${state[key] === k}">${o.label ?? o}</button>`).join('')
+  el.onclick = (e) => { const b = e.target.closest('button'); if (!b) return; state[key] = b.dataset.k; draw() }
+}
+function draw() {
+  seg(document.getElementById('ver'), VERSIONS, 'v')
+  seg(document.getElementById('content'), CONTENT, 'c')
+  seg(document.getElementById('theme'), { light: '浅色', dark: '深色' }, 't')
+  document.documentElement.dataset.theme = state.t
+  const { raw, data } = CONTENT[state.c]
+  const origin = raw.kind === 'demo' ? 'frontend/src/data/demo.ts 的 demoReport（改写为 Markdown）' : raw.kind === 'recording' ? `frontend/src/data 冻结实录（${raw.date}）` : `examples/ 发布示例（${raw.date}）`
+  document.getElementById('note').innerHTML = `${VERSIONS[state.v].note}<br><span class="src-note">数据：${esc(origin)}，报告原文 ${raw.markdown.length} 字符，未改动。</span>`
+  document.getElementById('stage').innerHTML = `
+    <div class="user">${esc(raw.prompt)}</div>
+    <div class="agent"><span class="agent-icon">${svg('asterisk')}</span><div class="agent-body">
+      <div class="agent-name">Deep Research</div>
+      ${VERSIONS[state.v].render(data)}
+    </div></div>`
+  if (state.v === 'E') setupE()
+  document.querySelectorAll('[data-toggle]').forEach((b) => b.onclick = () => {
+    const card = b.closest('.d-card')
+    const open = card.dataset.open !== 'true'
+    card.dataset.open = open
+    b.querySelector('span').textContent = open ? '收起报告' : '阅读完整报告'
+  })
+}
+const q = new URLSearchParams(location.search)
+for (const k of ['v', 'c', 't']) if (q.get(k)) state[k] = q.get(k)
+draw()
+if (q.get('open')) document.querySelector('[data-toggle]')?.click()
+</script>
+</body>
+</html>

@@ -1,0 +1,376 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 924" width="1520" height="924" role="img" aria-labelledby="title desc">
+  <title id="title">内置研究流程与并行研究、报告交付的关系</title>
+  <desc id="desc">外层展示内置研究流程 research_agent_full 的三阶段顺序：01 范围界定（Scope）、02 并行研究（Research）、03 报告交付（Write &amp; Review）。内层展开各阶段协作：范围界定支持多轮澄清；并行研究由 Supervisor 编排、可选 Manager 分批调度，多个上下文隔离的 Researcher 并行加载 Skills 与检索取证并汇总回流；报告交付由 Writer 生成草稿，Reviewer 逐项核验原文与补答，必要时修订一次后交付。</desc>
+
+  <defs>
+    <!-- Soft stage surface gradients -->
+    <linearGradient id="bgScope" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F5F9FF"/>
+      <stop offset="100%" stop-color="#EAF3FF"/>
+    </linearGradient>
+    <linearGradient id="bgResearch" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F8F6FF"/>
+      <stop offset="100%" stop-color="#EFEAFF"/>
+    </linearGradient>
+    <linearGradient id="bgDelivery" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#F3FCF6"/>
+      <stop offset="100%" stop-color="#E6F7EC"/>
+    </linearGradient>
+
+    <!-- Accent pills / terminals -->
+    <linearGradient id="dispatchGrad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#6D4AFF"/>
+      <stop offset="100%" stop-color="#583CE0"/>
+    </linearGradient>
+    <linearGradient id="finalGrad" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#21834E"/>
+      <stop offset="100%" stop-color="#17693D"/>
+    </linearGradient>
+
+    <!-- Subtle elevation shadows -->
+    <filter id="outerShadow" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.06"/>
+    </filter>
+    <filter id="cardShadow" x="-8%" y="-8%" width="116%" height="122%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#0F172A" flood-opacity="0.05"/>
+    </filter>
+
+    <!-- Crisp userSpaceOnUse arrow markers -->
+    <marker id="arrowMain" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" refX="9.5" refY="6" orient="auto">
+      <path d="M1,1.5 L10,6 L1,10.5 L3.2,6 Z" fill="#475569"/>
+    </marker>
+    <marker id="arrowBlue" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M1,1.3 L8.5,5 L1,8.7 L2.8,5 Z" fill="#2563EB"/>
+    </marker>
+    <marker id="arrowBlueSoft" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M1,1.3 L8.5,5 L1,8.7 L2.8,5 Z" fill="#3B82F6"/>
+    </marker>
+    <marker id="arrowPurple" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M1,1.3 L8.5,5 L1,8.7 L2.8,5 Z" fill="#6D4AFF"/>
+    </marker>
+    <marker id="arrowPurpleSoft" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M1,1.3 L8.5,5 L1,8.7 L2.8,5 Z" fill="#8B6CE0"/>
+    </marker>
+    <marker id="arrowGreen" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M1,1.3 L8.5,5 L1,8.7 L2.8,5 Z" fill="#1E7E4A"/>
+    </marker>
+    <marker id="arrowGreenSoft" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+      <path d="M1,1.3 L8.5,5 L1,8.7 L2.8,5 Z" fill="#3A9663"/>
+    </marker>
+
+    <style>
+      .t { font-family: Inter, -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif; }
+      .h1 { font-size: 24px; font-weight: 700; fill: #0F172A; letter-spacing: -0.02em; }
+      .sub { font-size: 13.5px; font-weight: 400; fill: #475569; }
+      .bar-title { font-size: 13.5px; font-weight: 700; fill: #1E3A8A; }
+      .bar-sub { font-size: 12.5px; font-weight: 400; fill: #526075; }
+      .stage-num { font-size: 12.5px; font-weight: 700; fill: #FFFFFF; }
+      .stage-title { font-size: 16px; font-weight: 700; }
+      .stage-sub { font-size: 12.2px; font-weight: 400; }
+      .node-title { font-size: 15px; font-weight: 700; fill: #0F172A; }
+      .node-sub { font-size: 12.8px; font-weight: 400; fill: #334155; }
+      .node-muted { font-size: 12px; font-weight: 400; fill: #526075; }
+      .badge { font-size: 11px; font-weight: 600; }
+      .edge-small { font-size: 11.5px; font-weight: 600; }
+      .foot-title { font-size: 13px; font-weight: 700; fill: #1E293B; }
+      .foot-copy { font-size: 12px; font-weight: 400; fill: #475569; }
+      .legend-txt { font-size: 12px; font-weight: 500; fill: #334155; }
+    </style>
+  </defs>
+
+  <!-- Canvas card background (safe on both GitHub Light & Dark themes) -->
+  <rect x="1" y="1" width="1518" height="922" rx="20" fill="#F6F8FC" stroke="#DCE3EE" stroke-width="1.5"/>
+
+  <!-- Top Header -->
+  <text x="36" y="54" class="t h1">内置研究流程与多 Agent 协作架构</text>
+  <text x="36" y="82" class="t sub">外层按三阶段推进（research_agent_full），内层展开范围澄清、并行取证与原文审核交付</text>
+
+  <!-- Legend pill (balanced left/right padding) -->
+  <rect x="1104" y="38" width="380" height="44" rx="12" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1.2"/>
+  <g class="t legend-txt">
+    <line x1="1126" y1="60" x2="1158" y2="60" stroke="#475569" stroke-width="2" marker-end="url(#arrowMain)"/>
+    <text x="1167" y="64">主流程</text>
+
+    <line x1="1226" y1="60" x2="1258" y2="60" stroke="#6D4AFF" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#arrowPurpleSoft)"/>
+    <text x="1267" y="64">条件 / 回环</text>
+
+    <rect x="1358" y="51" width="24" height="18" rx="5" fill="#FFFFFF" stroke="#8B6CE0" stroke-width="1.5" stroke-dasharray="4 2.5"/>
+    <text x="1390" y="64">可选组件</text>
+  </g>
+
+  <!-- Outer Frame: Built-in Pipeline -->
+  <rect x="36" y="108" width="1448" height="670" rx="20" fill="#FFFFFF" stroke="#D8E1EE" stroke-width="1.5" filter="url(#outerShadow)"/>
+
+  <!-- Outer Frame Header Strip -->
+  <circle cx="64" cy="138" r="5" fill="#2563EB"/>
+  <text x="78" y="143" class="t bar-title">外层 · 内置研究流程（research_agent_full）</text>
+  <rect x="378" y="126" width="268" height="24" rx="12" fill="#F1F5F9"/>
+  <text x="512" y="142" text-anchor="middle" class="t" font-size="11.5" font-weight="600" fill="#475569">01 范围界定  →  02 并行研究  →  03 报告交付</text>
+  <text x="1458" y="143" text-anchor="end" class="t bar-sub">各阶段卡片内展开内部协作与回环机制</text>
+  <line x1="56" y1="162" x2="1464" y2="162" stroke="#EDF1F7" stroke-width="1.2"/>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 01: SCOPE  (x = 60..340, w = 280, y = 180..754, h = 574, xc=200)-->
+  <!-- ===================================================================== -->
+  <rect x="60" y="180" width="280" height="574" rx="16" fill="url(#bgScope)" stroke="#B9D7F8" stroke-width="1.5"/>
+
+  <!-- Stage 01 Header -->
+  <rect x="78" y="198" width="30" height="24" rx="7" fill="#2563EB"/>
+  <text x="93" y="214" text-anchor="middle" class="t stage-num">01</text>
+  <text x="116" y="216" class="t stage-title" fill="#1E3A8A">Scope · 范围界定</text>
+  <text x="78" y="239" class="t stage-sub" fill="#43638D">澄清开放式问题，确定研究边界</text>
+  <line x1="78" y1="254" x2="322" y2="254" stroke="#CBE0FA" stroke-width="1.2"/>
+
+  <!-- Node 1a: User Question -->
+  <rect x="116" y="274" width="168" height="42" rx="21" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5" filter="url(#cardShadow)"/>
+  <circle cx="139" cy="295" r="9" fill="#EFF6FF"/>
+  <circle cx="139" cy="292.5" r="2.8" fill="#2563EB"/>
+  <path d="M134.2,300.2 C135.2,297.6 142.8,297.6 143.8,300.2" fill="none" stroke="#2563EB" stroke-width="1.5" stroke-linecap="round"/>
+  <text x="155" y="300" class="t" font-size="13.5" font-weight="600" fill="#1E3A8A">用户提出研究问题</text>
+
+  <!-- Arrow 1a -> 1b -->
+  <line x1="200" y1="316" x2="200" y2="364" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- Node 1b: Clarification -->
+  <rect x="86" y="366" width="228" height="88" rx="14" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5" filter="url(#cardShadow)"/>
+  <text x="102" y="393" class="t node-title">需求澄清</text>
+  <rect x="230" y="376" width="72" height="22" rx="11" fill="#EFF6FF"/>
+  <text x="266" y="391" text-anchor="middle" class="t badge" fill="#2563EB">SCOPING</text>
+  <text x="102" y="418" class="t node-sub">判断需求是否完整清晰</text>
+  <text x="102" y="438" class="t node-muted">任务级追问留给下游研究员</text>
+
+  <!-- Multi-turn clarification loop (1b -> 1a) -->
+  <path d="M314,394 L325,394 Q330,394 330,389 L330,300 Q330,295 325,295 L286,295"
+        fill="none" stroke="#3B82F6" stroke-width="1.6" stroke-dasharray="5 3.5" marker-end="url(#arrowBlueSoft)"/>
+  <!-- Loop badge visually anchored to the right dashed feedback loop -->
+  <rect x="218" y="328" width="106" height="24" rx="12" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.2" stroke-dasharray="3.5 2.5"/>
+  <text x="271" y="344" text-anchor="middle" class="t edge-small" fill="#2563EB">需澄清 · 多轮追问</text>
+
+  <!-- Arrow 1b -> 1c -->
+  <line x1="200" y1="454" x2="200" y2="512" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+  <rect x="164" y="471" width="72" height="22" rx="11" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1.2"/>
+  <text x="200" y="486" text-anchor="middle" class="t edge-small" fill="#1D4ED8">范围明确</text>
+
+  <!-- Node 1c: Write Brief -->
+  <rect x="86" y="514" width="228" height="90" rx="14" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5" filter="url(#cardShadow)"/>
+  <text x="102" y="542" class="t node-title">生成研究简报</text>
+  <text x="102" y="567" class="t node-sub">将已确认对话整理为研究目标</text>
+  <text x="102" y="588" class="t node-muted">固定来源白名单与用户约束</text>
+
+  <!-- Arrow 1c -> 1d -->
+  <line x1="200" y1="604" x2="200" y2="646" stroke="#2563EB" stroke-width="1.8" marker-end="url(#arrowBlue)"/>
+
+  <!-- Node 1d: Stage Output (clean inset accent bar) -->
+  <rect x="86" y="648" width="228" height="82" rx="14" fill="#DBEAFE" stroke="#60A5FA" stroke-width="1.5"/>
+  <rect x="97" y="660" width="4" height="58" rx="2" fill="#2563EB"/>
+  <text x="111" y="672" class="t badge" fill="#1D4ED8">阶段输出</text>
+  <text x="111" y="695" class="t node-title" fill="#1E3A8A">研究简报 (Research Brief)</text>
+  <text x="111" y="716" class="t node-muted" fill="#335586">与来源约束一并传入并行研究</text>
+
+  <!-- ===================================================================== -->
+  <!-- CHANNEL A: 01 -> 02  (x = 340..416, w = 76, xc = 378)                 -->
+  <!-- ===================================================================== -->
+  <line x1="340" y1="467" x2="413" y2="467" stroke="#475569" stroke-width="2.4" marker-end="url(#arrowMain)"/>
+  <rect x="345" y="434" width="66" height="23" rx="11.5" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="378" y="450" text-anchor="middle" class="t edge-small" fill="#334155">研究简报</text>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 02: RESEARCH  (x = 416..1052, w = 636, y = 180..754, h = 574)   -->
+  <!-- Inner main column: x = 468..1032 (w = 564, xc = 750)                  -->
+  <!-- Left loop corridor: x = 428..466 (loop vertical line at x = 442)      -->
+  <!-- ===================================================================== -->
+  <rect x="416" y="180" width="636" height="574" rx="16" fill="url(#bgResearch)" stroke="#C8B7F3" stroke-width="1.5"/>
+
+  <!-- Stage 02 Header -->
+  <rect x="434" y="198" width="30" height="24" rx="7" fill="#6D4AFF"/>
+  <text x="449" y="214" text-anchor="middle" class="t stage-num">02</text>
+  <text x="472" y="216" class="t stage-title" fill="#3B1E8A">Research · 并行研究子流程</text>
+  <rect x="932" y="198" width="100" height="24" rx="12" fill="#EDE7FF"/>
+  <text x="982" y="214" text-anchor="middle" class="t badge" fill="#5B3FD9">内层协作展开</text>
+  <text x="434" y="239" class="t stage-sub" fill="#52467E">Supervisor 拆解并委派，可选 Manager 分批调度，多个 Researcher 隔离取证</text>
+  <line x1="434" y1="254" x2="1034" y2="254" stroke="#DDD1FA" stroke-width="1.2"/>
+
+  <!-- Layer 1: Supervisor (x = 468..714, w = 246, xc = 591) & Manager (x = 786..1032, w = 246, xc = 909) -->
+  <!-- Supervisor Card -->
+  <rect x="468" y="274" width="246" height="96" rx="14" fill="#FFFFFF" stroke="#9F86E6" stroke-width="1.6" filter="url(#cardShadow)"/>
+  <circle cx="493" cy="301" r="13" fill="#6D4AFF"/>
+  <text x="493" y="306" text-anchor="middle" class="t" font-size="13" font-weight="700" fill="#FFFFFF">S</text>
+  <text x="514" y="306" class="t node-title">Supervisor</text>
+  <rect x="614" y="289" width="88" height="22" rx="11" fill="#F3EEFF"/>
+  <text x="658" y="304" text-anchor="middle" class="t badge" fill="#6D4AFF">SUPERVISOR</text>
+  <text x="484" y="334" class="t node-sub">拆分子课题 · 委派研究员</text>
+  <text x="484" y="355" class="t node-muted">汇总结果，决定继续研究或收尾</text>
+
+  <!-- Supervisor -> Manager optional handoff -->
+  <line x1="714" y1="322" x2="783" y2="322" stroke="#8B6CE0" stroke-width="1.8" stroke-dasharray="5 3.5" marker-end="url(#arrowPurpleSoft)"/>
+  <text x="750" y="311" text-anchor="middle" class="t edge-small" fill="#6D4AFF">启用调度</text>
+
+  <!-- Manager Card (Optional, dashed border) -->
+  <rect x="786" y="274" width="246" height="96" rx="14" fill="#FFFFFF" stroke="#A891E6" stroke-width="1.6" stroke-dasharray="6 4" filter="url(#cardShadow)"/>
+  <rect x="802" y="289" width="42" height="22" rx="11" fill="#EFEAFF"/>
+  <text x="823" y="304" text-anchor="middle" class="t badge" fill="#6D4AFF">可选</text>
+  <text x="852" y="306" class="t node-title">Manager</text>
+  <text x="802" y="334" class="t node-sub">按优先级与并发配额安排批次</text>
+  <text x="802" y="355" class="t node-muted">缺证任务沿原约束改派一次</text>
+
+  <!-- Layer 1 -> Layer 2 orthogonal routing -->
+  <path d="M591,370 L591,386 Q591,394 599,394 L687,394 Q695,394 695,402 L695,414"
+        fill="none" stroke="#6D4AFF" stroke-width="1.9" marker-end="url(#arrowPurple)"/>
+  <text x="580" y="395" text-anchor="end" class="t edge-small" fill="#5B3FD9">直接委派</text>
+
+  <path d="M909,370 L909,386 Q909,394 901,394 L813,394 Q805,394 805,402 L805,414"
+        fill="none" stroke="#8B6CE0" stroke-width="1.8" stroke-dasharray="5 3.5" marker-end="url(#arrowPurpleSoft)"/>
+  <text x="920" y="395" text-anchor="start" class="t edge-small" fill="#7C5CE6">按批派发</text>
+
+  <!-- Layer 2: Dispatch Bus Pill (centered at xc = 750) -->
+  <rect x="630" y="416" width="240" height="40" rx="12" fill="url(#dispatchGrad)" filter="url(#cardShadow)"/>
+  <text x="750" y="441" text-anchor="middle" class="t" font-size="14" font-weight="700" fill="#FFFFFF">任务批次 · 并行派发</text>
+
+  <!-- Layer 2 -> Layer 3 Orthogonal Fan-out Bus (556, 750, 944) -->
+  <line x1="750" y1="456" x2="750" y2="474" stroke="#6D4AFF" stroke-width="1.9"/>
+  <line x1="556" y1="474" x2="944" y2="474" stroke="#6D4AFF" stroke-width="1.9"/>
+  <line x1="556" y1="474" x2="556" y2="493" stroke="#6D4AFF" stroke-width="1.9" marker-end="url(#arrowPurple)"/>
+  <line x1="750" y1="474" x2="750" y2="493" stroke="#6D4AFF" stroke-width="1.9" marker-end="url(#arrowPurple)"/>
+  <line x1="944" y1="474" x2="944" y2="493" stroke="#6D4AFF" stroke-width="1.9" marker-end="url(#arrowPurple)"/>
+
+  <!-- Layer 3: Three Parallel Researcher Cards (w = 176, h = 132, y = 495..627) -->
+  <!-- Researcher A -->
+  <rect x="468" y="495" width="176" height="132" rx="14" fill="#FFFFFF" stroke="#B7A1EC" stroke-width="1.5" filter="url(#cardShadow)"/>
+  <text x="482" y="520" class="t" font-size="14" font-weight="700" fill="#1E1B4B">Researcher A</text>
+  <text x="630" y="519" text-anchor="end" class="t badge" fill="#6D4AFF">子课题 1</text>
+  <line x1="482" y1="530" x2="630" y2="530" stroke="#EFEAFF" stroke-width="1.2"/>
+  <text x="482" y="551" class="t node-sub">按需加载 Skill · 检索</text>
+  <text x="482" y="572" class="t node-muted">留存原文 · 摘要与压缩</text>
+  <rect x="482" y="588" width="148" height="25" rx="7" fill="#F5F3FF"/>
+  <text x="556" y="605" text-anchor="middle" class="t badge" fill="#5B3FD9">独立上下文 · 并行取证</text>
+
+  <!-- Researcher B -->
+  <rect x="662" y="495" width="176" height="132" rx="14" fill="#FFFFFF" stroke="#B7A1EC" stroke-width="1.5" filter="url(#cardShadow)"/>
+  <text x="676" y="520" class="t" font-size="14" font-weight="700" fill="#1E1B4B">Researcher B</text>
+  <text x="824" y="519" text-anchor="end" class="t badge" fill="#6D4AFF">子课题 2</text>
+  <line x1="676" y1="530" x2="824" y2="530" stroke="#EFEAFF" stroke-width="1.2"/>
+  <text x="676" y="551" class="t node-sub">按需加载 Skill · 检索</text>
+  <text x="676" y="572" class="t node-muted">留存原文 · 摘要与压缩</text>
+  <rect x="676" y="588" width="148" height="25" rx="7" fill="#FFF7ED"/>
+  <text x="750" y="605" text-anchor="middle" class="t badge" fill="#C2410C">可经收件箱定向补答</text>
+
+  <!-- Researcher C -->
+  <rect x="856" y="495" width="176" height="132" rx="14" fill="#FFFFFF" stroke="#B7A1EC" stroke-width="1.5" filter="url(#cardShadow)"/>
+  <text x="870" y="520" class="t" font-size="14" font-weight="700" fill="#1E1B4B">Researcher C</text>
+  <text x="1018" y="519" text-anchor="end" class="t badge" fill="#6D4AFF">子课题 3</text>
+  <line x1="870" y1="530" x2="1018" y2="530" stroke="#EFEAFF" stroke-width="1.2"/>
+  <text x="870" y="551" class="t node-sub">按需加载 Skill · 检索</text>
+  <text x="870" y="572" class="t node-muted">留存原文 · 摘要与压缩</text>
+  <rect x="870" y="588" width="148" height="25" rx="7" fill="#F1F5F9"/>
+  <text x="944" y="605" text-anchor="middle" class="t badge" fill="#334155">可由独立 Worker 领取</text>
+
+  <!-- Layer 3 -> Layer 4 Orthogonal Fan-in Bus -->
+  <line x1="556" y1="627" x2="556" y2="646" stroke="#6D4AFF" stroke-width="1.9"/>
+  <line x1="750" y1="627" x2="750" y2="646" stroke="#6D4AFF" stroke-width="1.9"/>
+  <line x1="944" y1="627" x2="944" y2="646" stroke="#6D4AFF" stroke-width="1.9"/>
+  <line x1="556" y1="646" x2="944" y2="646" stroke="#6D4AFF" stroke-width="1.9"/>
+  <line x1="750" y1="646" x2="750" y2="665" stroke="#6D4AFF" stroke-width="1.9" marker-end="url(#arrowPurple)"/>
+
+  <!-- Layer 4: Supervisor Aggregation Card (centered at xc = 750, y = 667..730, h = 63) -->
+  <rect x="572" y="667" width="356" height="63" rx="14" fill="#FFFFFF" stroke="#8B6CE0" stroke-width="1.6" filter="url(#cardShadow)"/>
+  <text x="750" y="694" text-anchor="middle" class="t node-title" fill="#3B1E8A">Supervisor 汇总研究结果与证据</text>
+  <text x="750" y="716" text-anchor="middle" class="t node-muted">合并研究笔记、来源原文、用户补答与任务回执</text>
+
+  <!-- Left iterative feedback loop: Aggregation -> Supervisor -->
+  <path d="M572,698 L452,698 Q442,698 442,688 L442,332 Q442,322 452,322 L465,322"
+        fill="none" stroke="#8B6CE0" stroke-width="1.6" stroke-dasharray="5 3.5" marker-end="url(#arrowPurpleSoft)"/>
+  <rect x="458" y="687" width="96" height="22" rx="11" fill="#FFFFFF" stroke="#C8B7F3" stroke-width="1.2"/>
+  <text x="506" y="702" text-anchor="middle" class="t edge-small" fill="#6D4AFF">继续下轮委派</text>
+
+  <!-- ===================================================================== -->
+  <!-- CHANNEL B: 02 -> 03  (x = 1052..1132, w = 80, xc = 1092)              -->
+  <!-- ===================================================================== -->
+  <line x1="1052" y1="467" x2="1129" y2="467" stroke="#475569" stroke-width="2.4" marker-end="url(#arrowMain)"/>
+  <rect x="1055" y="434" width="74" height="23" rx="11.5" fill="#F1F5F9" stroke="#CBD5E1" stroke-width="1"/>
+  <text x="1092" y="450" text-anchor="middle" class="t edge-small" fill="#334155">笔记与证据</text>
+
+  <!-- ===================================================================== -->
+  <!-- STAGE 03: WRITE & REVIEW (x = 1132..1460, w = 328, y = 180..754)      -->
+  <!-- Main node column: x = 1150..1374 (w = 224, xc = 1262)                 -->
+  <!-- Right revision loop corridor: x = 1374..1460 (loop line at x = 1416)  -->
+  <!-- ===================================================================== -->
+  <rect x="1132" y="180" width="328" height="574" rx="16" fill="url(#bgDelivery)" stroke="#A5DBB9" stroke-width="1.5"/>
+
+  <!-- Stage 03 Header -->
+  <rect x="1150" y="198" width="30" height="24" rx="7" fill="#1E7E4A"/>
+  <text x="1165" y="214" text-anchor="middle" class="t stage-num">03</text>
+  <text x="1188" y="216" class="t stage-title" fill="#14532D">Write &amp; Review · 报告交付</text>
+  <text x="1150" y="239" class="t stage-sub" fill="#35664B">汇总成稿并对照原文逐项核验</text>
+  <line x1="1150" y1="254" x2="1442" y2="254" stroke="#C5E9D3" stroke-width="1.2"/>
+
+  <!-- Node 3a: Writer (y = 274..388, h = 114, cy = 331) -->
+  <rect x="1150" y="274" width="224" height="114" rx="14" fill="#FFFFFF" stroke="#7BC49A" stroke-width="1.6" filter="url(#cardShadow)"/>
+  <text x="1166" y="302" class="t node-title">Writer</text>
+  <rect x="1264" y="285" width="98" height="22" rx="11" fill="#E8F7EE"/>
+  <text x="1313" y="300" text-anchor="middle" class="t badge" fill="#1E7E4A">FINAL_REPORT</text>
+  <text x="1166" y="330" class="t node-sub">依据简报、笔记与原文证据</text>
+  <text x="1166" y="350" class="t node-sub">融合用户补答生成报告草稿</text>
+  <text x="1166" y="372" class="t node-muted">压缩失败时仍可直接用原文</text>
+
+  <!-- Arrow 3a -> 3b -->
+  <line x1="1262" y1="388" x2="1262" y2="444" stroke="#1E7E4A" stroke-width="1.9" marker-end="url(#arrowGreen)"/>
+  <rect x="1228" y="405" width="68" height="22" rx="11" fill="#FFFFFF" stroke="#B6E2C8" stroke-width="1.2"/>
+  <text x="1262" y="420" text-anchor="middle" class="t edge-small" fill="#1E7E4A">报告草稿</text>
+
+  <!-- Node 3b: Reviewer (y = 446..560, h = 114, cy = 503) -->
+  <rect x="1150" y="446" width="224" height="114" rx="14" fill="#FFFFFF" stroke="#7BC49A" stroke-width="1.6" filter="url(#cardShadow)"/>
+  <text x="1166" y="474" class="t node-title">Reviewer</text>
+  <rect x="1294" y="457" width="68" height="22" rx="11" fill="#E8F7EE"/>
+  <text x="1328" y="472" text-anchor="middle" class="t badge" fill="#1E7E4A">来源审核</text>
+  <text x="1166" y="502" class="t node-sub">逐项核对事实断言与条件</text>
+  <text x="1166" y="522" class="t node-sub">比对原文摘录与补答归因</text>
+  <text x="1166" y="544" class="t node-muted">未过时支持重试或补证重审</text>
+
+  <!-- Revision loop: Reviewer -> Writer (strictly inside Stage 03 right corridor) -->
+  <path d="M1374,503 L1406,503 Q1416,503 1416,493 L1416,341 Q1416,331 1406,331 L1377,331"
+        fill="none" stroke="#3A9663" stroke-width="1.6" stroke-dasharray="5 3.5" marker-end="url(#arrowGreenSoft)"/>
+  <rect x="1382" y="397" width="68" height="38" rx="9" fill="#FFFFFF" stroke="#8ECEAA" stroke-width="1.2"/>
+  <text x="1416" y="413" text-anchor="middle" class="t edge-small" fill="#1E7E4A">未通过</text>
+  <text x="1416" y="429" text-anchor="middle" class="t edge-small" fill="#35664B">修订一次</text>
+
+  <!-- Arrow 3b -> 3c -->
+  <line x1="1262" y1="560" x2="1262" y2="626" stroke="#1E7E4A" stroke-width="1.9" marker-end="url(#arrowGreen)"/>
+  <rect x="1228" y="582" width="68" height="22" rx="11" fill="#FFFFFF" stroke="#B6E2C8" stroke-width="1.2"/>
+  <text x="1262" y="597" text-anchor="middle" class="t edge-small" fill="#1E7E4A">审核通过</text>
+
+  <!-- Node 3c: Final Approved Report (y = 628..730, h = 102) -->
+  <rect x="1150" y="628" width="224" height="102" rx="14" fill="url(#finalGrad)" filter="url(#cardShadow)"/>
+  <circle cx="1177" cy="659" r="11" fill="#FFFFFF" fill-opacity="0.18"/>
+  <path d="M1172.2,659.2 L1175.6,662.6 L1182.2,655.6" fill="none" stroke="#FFFFFF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="1196" y="665" class="t" font-size="15.5" font-weight="700" fill="#FFFFFF">已审核的最终报告</text>
+  <text x="1166" y="693" class="t" font-size="12.2" fill="#DCFCE7">正文可直达已核验来源网页</text>
+  <text x="1166" y="714" class="t" font-size="12.2" fill="#BBF7D0">用户定向补答单独标注归因</text>
+
+  <!-- ===================================================================== -->
+  <!-- FOOTER STRIP: 3 balanced columns (x = 36..1484, w = 1448, y=796..896) -->
+  <!-- Col 1: 60..500 | Div 518 | Col 2: 544..984 | Div 1002 | Col 3: 1028..1464 -->
+  <!-- ===================================================================== -->
+  <rect x="36" y="796" width="1448" height="100" rx="16" fill="#FFFFFF" stroke="#D8E1EE" stroke-width="1.4"/>
+
+  <!-- Column 1 -->
+  <circle cx="64" cy="826" r="4.5" fill="#6D4AFF"/>
+  <text x="77" y="831" class="t foot-title">执行方式与原文共享</text>
+  <text x="60" y="856" class="t foot-copy">Researcher 可由后端直接执行，也可由独立 Worker 从队列领取，</text>
+  <text x="60" y="877" class="t foot-copy">共享并发配额；同轮且同来源约束的任务可复用已读网页原文。</text>
+
+  <line x1="518" y1="816" x2="518" y2="878" stroke="#E8EDF5" stroke-width="1.2"/>
+
+  <!-- Column 2 -->
+  <circle cx="548" cy="826" r="4.5" fill="#1E7E4A"/>
+  <text x="561" y="831" class="t foot-title">辅助模型与压缩降级</text>
+  <text x="544" y="856" class="t foot-copy">网页摘要（SUMMARIZATION）与笔记压缩（COMPRESSION）辅助整理；</text>
+  <text x="544" y="877" class="t foot-copy">压缩失败时，已保存的可核对来源原文仍回流给 Writer 与 Reviewer。</text>
+
+  <line x1="1002" y1="816" x2="1002" y2="878" stroke="#E8EDF5" stroke-width="1.2"/>
+
+  <!-- Column 3 -->
+  <circle cx="1032" cy="826" r="4.5" fill="#2563EB"/>
+  <text x="1045" y="831" class="t foot-title">自定义流程扩展点</text>
+  <text x="1028" y="856" class="t foot-copy">已发布流程可在 01→02 插入「研究计划优化」、02→03 插入「材料整理」；</text>
+  <text x="1028" y="877" class="t foot-copy">从发布页发起研究后，会话受理即绑定该不可变流程版本。</text>
+</svg>
