@@ -1,0 +1,275 @@
+"""Offline scoping decisions and public tool responses only."""
+
+import asyncio
+import json
+from unittest.mock import AsyncMock, Mock
+
+import httpx
+from langchain_core.messages import HumanMessage
+import pytest
+
+from deep_research import scoping_service as service, scoping_reads as reads
+from deep_research.scoping_contract import Edit, Start
+
+START = Start(action="start", version=1)
+STATE = dict(
+    active_research_id="r",
+    active_turn_id="t",
+    messages=[HumanMessage(content="对比 Claude Code 和 Orca")],
+)
+LOOKUP = dict(
+    action="lookup",
+    queries=["Orca coding"],
+    read_ids=[],
+    objects=[],
+    directions=[],
+    excluded=[],
+    notice=None,
+)
+READY = dict(
+    action="ready",
+    queries=[],
+    read_ids=[],
+    objects=[
+        dict(
+            slot="right",
+            name="Orca",
+            status="recommended",
+            selected="a",
+            candidates=[
+                dict(id="a", name="Orca", description="编程工具", source_ids=["s1"]),
+                dict(id="b", name="Orca Systems", description="另一项目", source_ids=["s2"]),
+            ],
+        )
+    ],
+    directions=[dict(id="d", title="架构", checked=True)],
+    excluded=[],
+    notice=None,
+)
+HITS = [
+    dict(title=name, content=name + " 文档", url=f"https://example.org/{i}")
+    for i, name in enumerate(["Orca", "Orca Systems"])
+]
+
+
+def simulate(monkeypatch, decisions, state=STATE, op=START, hits=HITS):
+    search = AsyncMock(return_value=hits)
+    monkeypatch.setattr(reads, "search_once", search)
+    queue = iter(decisions)
+    monkeypatch.setattr(service, "decide", lambda schema, prompt: schema.model_validate(next(queue)))
+    result = asyncio.run(service.generate(state, op, Mock()))
+    return result, search
+
+
+def test_lookup_revision_failure_and_no_formal_sources(monkeypatch):
+    result, search = simulate(monkeypatch, [LOOKUP, READY])
+    assert search.await_count == 1 and result.status == "ready"
+    assert result.sources[0].via == "search" and "content" not in result.sources[0].model_dump()
+    state = {
+        **STATE,
+        "scoping": result.model_dump(),
+        "active_turn_id": "t2",
+        "messages": [*STATE["messages"], HumanMessage(content="只关注架构")],
+    }
+    op = Edit(
+        version=1,
+        action="revise",
+        base_turn_id="t",
+        selection=dict(objects={"right": "a"}, direction_ids=["d"], custom_directions=["工具调度"]),
+    )
+    failed, search = simulate(monkeypatch, [], state, op)
+    assert failed.status == "needs_input" and failed.draft == op.selection
+    assert failed.objects == result.objects and failed.proposal_turn_id == "t2"
+    assert search.await_count == 0
+    retry = op.model_copy(update={"base_turn_id": "t2"})
+    done, search = simulate(monkeypatch, [READY], {**state, "scoping": failed.model_dump()}, retry)
+    assert done.status == "ready" and done.draft.custom_directions == ["工具调度"]
+
+
+def test_no_lookup_and_no_candidates(monkeypatch):
+    ready = {**READY, "objects": []}
+    result, search = simulate(
+        monkeypatch, [ready], {**STATE, "messages": [HumanMessage(content="禁止联网，分析抽象概念")]}
+    )
+    assert result.status == "ready" and not search.called
+    incomplete = {**ready, "action": "needs_input", "notice": "请补充链接"}
+    result, search = simulate(
+        monkeypatch, [LOOKUP, {**LOOKUP, "queries": ["Orca project"]}, incomplete], hits=[]
+    )
+    assert result.status == "needs_input" and search.await_count == 2 and not result.sources
+
+
+@pytest.mark.parametrize(
+    "decision", [READY, {**LOOKUP, "queries": ["sk-private"]}, {**LOOKUP, "read_ids": ["unknown"]}]
+)
+def test_untrusted_tools_or_fabricated_sources(monkeypatch, decision):
+    result, search = simulate(monkeypatch, [decision])
+    assert result.status == "needs_input" and not search.called
+
+
+def test_attempts_deadline_and_late_results(monkeypatch):
+    now = [0]
+    budget = reads.Reads({}, Mock(), lambda: now[0])
+
+    async def consume(left):
+        assert left() == 300
+        now[0] += 298
+        return True
+
+    assert asyncio.run(budget.perform(consume))
+    now[0] += 500
+
+    async def late(left):
+        assert left() == 2
+        now[0] += 3
+        return "late"
+
+    assert asyncio.run(budget.perform(late)) is None and budget.remaining == 0
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    for errors, count in [
+        ([TimeoutError()] * 5 + ["ok"], 6),
+        ([TimeoutError()] * 6, 6),
+        ([ValueError()], 1),
+    ]:
+        read = AsyncMock(side_effect=errors)
+        result = asyncio.run(reads.Reads({}, Mock()).perform(read))
+        assert read.await_count == count
+        assert result == ("ok" if errors[-1] == "ok" else None)
+
+
+def test_cutoff_cancels_pending_io():
+    budget = reads.Reads({}, Mock())
+    budget.remaining = 0.02
+    cancelled = []
+
+    async def hang(left):
+        try:
+            await asyncio.sleep(10)
+        finally:
+            cancelled.append(True)
+
+    assert asyncio.run(budget.perform(hang)) is None and cancelled == [True]
+
+
+def test_scope_and_material_limits():
+    budget = reads.Reads({"allowed_source_urls": [HITS[0]["url"]]}, Mock())
+    with pytest.raises(ValueError):
+        budget.add(HITS[1], "search")
+    budget = reads.Reads({}, Mock())
+    for n in range(8):
+        budget.add(dict(title="heading", url=f"https://example.org/{n}", content="x" * 8000), "search")
+    assert sum(len(row["content"]) for row in budget.evidence()) == 16000
+
+
+@pytest.mark.parametrize("redirect", [True, False])
+def test_only_read_pinned_permitted_pages(monkeypatch, redirect):
+    allowed = "https://example.org/page"
+    hits = []
+    now = [0]
+
+    def handle(request):
+        hits.append(request.url.path)
+        assert request.headers["host"] == "example.org"
+        assert request.extensions["timeout"]["read"] <= 3
+        now[0] += 1
+        if redirect:
+            return httpx.Response(302, headers={"location": "https://elsewhere.org/"})
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            text="<title>Orca</title><script>SECRET</script><p>Orca</p>",
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(reads.httpx, "AsyncClient", lambda **kwargs: client)
+    monkeypatch.setattr(
+        reads, "pinned", AsyncMock(return_value=(httpx.URL("https://8.8.8.8/page"), httpx.URL(allowed)))
+    )
+    search = AsyncMock()
+    monkeypatch.setattr(reads, "search_once", search)
+    budget = reads.Reads({"allowed_source_urls": [allowed]}, Mock(), lambda: now[0])
+    budget.remaining = 3
+    key = budget.add(dict(url=allowed, title="Orca", content=allowed), "user")
+    asyncio.run(budget.collect(["Orca"], [key]))
+    assert hits == ["/page"] and not search.called and budget.remaining == 2
+    assert budget.sources[key].via == ("user" if redirect else "read")
+    assert "SECRET" not in str(budget.evidence())
+
+
+def test_model_correction_preserves_validated_tool_work(monkeypatch):
+    from tests.test_structured_output_stream import model_for, stream
+
+    sent = []
+    fake = {
+        **READY,
+        "objects": [
+            {
+                **READY["objects"][0],
+                "candidates": [
+                    dict(id="a", name="Orca", description="untrusted", source_ids=["nonexistent"])
+                ],
+            }
+        ],
+    }
+    replies = iter([LOOKUP, fake, READY])
+
+    def handle(request):
+        sent.append(request.content)
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, text=stream(json.dumps(next(replies)))
+        )
+
+    model = model_for(handle)
+    search = AsyncMock(return_value=HITS)
+    monkeypatch.setattr(reads, "search_once", search)
+    monkeypatch.setattr(
+        service,
+        "decide",
+        lambda schema, prompt: service.invoke_with_validated_output(model, schema, prompt),
+    )
+    result = asyncio.run(service.generate(STATE, START, Mock()))
+    assert result.status == "ready" and search.await_count == 1 and len(sent) == 3
+    assert b"untrusted" not in sent[-1] and b"nonexistent" not in sent[-1]
+
+
+def test_backoff_is_charged_and_cut_off(monkeypatch):
+    budget = reads.Reads({}, Mock())
+    budget.remaining = 0.03
+    operation = AsyncMock(side_effect=TimeoutError())
+    assert asyncio.run(budget.perform(operation)) is None
+    assert budget.remaining == 0 and operation.await_count == 1
+
+
+def test_failed_switch_retries_with_new_choice(monkeypatch):
+    p, _ = simulate(monkeypatch, [LOOKUP, READY])
+    op = Edit(
+        version=1,
+        action="switch",
+        base_turn_id="t",
+        selection=dict(objects={"right": "b"}, direction_ids=["d"], custom_directions=[]),
+    )
+    result, _ = simulate(
+        monkeypatch, [], {**STATE, "active_turn_id": "t2", "scoping": p.model_dump()}, op
+    )
+    assert result.status == "needs_input" and result.objects[0].selected == "b"
+    result.check(Edit(version=1, action="revise", base_turn_id="t2", selection=result.draft))
+
+
+def test_method_failure_blocks_all_network_and_model_calls(monkeypatch):
+    load = Mock(side_effect=ValueError("not allowed"))
+    monkeypatch.setattr(service, "load_methods", load)
+    state = {**STATE, "messages": [HumanMessage(content="加载 missing-skill")]}
+    result, search = simulate(monkeypatch, [LOOKUP], state)
+    assert load.call_args.args[0]["required_skills"] == ["missing-skill"]
+    assert not search.called and "Skill" in result.notice
+    assert result.status == "needs_input"
+
+
+def test_search_error_payload_does_not_become_a_source(monkeypatch):
+    result, search = simulate(
+        monkeypatch,
+        [LOOKUP, READY],
+        hits=[{**HITS[0], "content": "403 Forbidden"}, {**HITS[1], "error": "invalid"}],
+    )
+    assert result.status == "needs_input" and not result.sources
+    assert search.await_count == 1

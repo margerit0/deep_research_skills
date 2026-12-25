@@ -1,4 +1,5 @@
 import { researchEventSchema, reportEventSchema } from '../data/liveSchema'
+import { scopingEventSchema, type ScopingEvent } from '../data/scoping'
 import type { LiveThread, ResearchEvent, ReportEvent } from '../data/liveSchema'
 import { ApiError } from './errors'
 import { workflowNodeEventSchema } from '../data/workflowSchema'
@@ -11,6 +12,7 @@ interface StreamOptions {
   onCursor: (id: string) => void
   onEvent: (event: ResearchEvent) => void
   onReportEvent?: (event: ReportEvent) => void
+  onScopingEvent?: (event: ScopingEvent) => void
   onWorkflowEvent?: (event: WorkflowNodeEvent) => void
 }
 
@@ -42,7 +44,10 @@ export async function streamResearchEvents(
 
 export async function readResearchEvents(
   body: ReadableStream<Uint8Array>,
-  options: Pick<StreamOptions, 'onCursor' | 'onEvent' | 'onReportEvent' | 'onWorkflowEvent'>,
+  options: Pick<
+    StreamOptions,
+    'onCursor' | 'onEvent' | 'onReportEvent' | 'onWorkflowEvent' | 'onScopingEvent'
+  >,
 ) {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -80,6 +85,16 @@ export async function readResearchEvents(
             ) {
               const parsed = researchEventSchema.safeParse(payload.event)
               if (parsed.success) options.onEvent(parsed.data)
+            }
+            if (
+              payload &&
+              typeof payload === 'object' &&
+              'type' in payload &&
+              payload.type === 'atlas.scoping_event' &&
+              'event' in payload
+            ) {
+              const parsed = scopingEventSchema.safeParse(payload.event)
+              if (parsed.success) options.onScopingEvent?.(parsed.data)
             }
             if (
               payload &&

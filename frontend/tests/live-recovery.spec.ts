@@ -3,6 +3,38 @@ import type { Page } from '@playwright/test'
 import type { EventRecovery, ResearchEvent } from '../src/data/liveSchema'
 import type { ServerRun } from '../src/api/langgraph'
 import { fakeLangGraph } from './langgraph-fixture'
+import { choices, proposalSchema } from '../src/data/scoping'
+import { turnSchema } from '../src/data/liveSchema'
+
+test('proposal draft belongs only to its own checkpoint version', () => {
+  const proposal = proposalSchema.parse({
+    version: 1,
+    research_id: 'r',
+    proposal_turn_id: 'a',
+    objects: [],
+    directions: [{ id: 'd', title: '架构', checked: true }],
+    status: 'ready',
+    sources: [],
+  })
+  const turn = turnSchema.parse({
+    id: 'a',
+    text: '研究',
+    transport: 'accepted',
+    submittedAt: 'now',
+    proposal,
+    scopeDraft: { objects: {}, direction_ids: [], custom_directions: ['调度'] },
+  })
+  expect(choices(turn).custom_directions).toEqual(['调度'])
+  const next = turnSchema.parse({
+    id: 'b',
+    text: '修改',
+    transport: 'accepted',
+    submittedAt: 'later',
+    proposal: { ...proposal, proposal_turn_id: 'b' },
+  })
+  expect(choices(next).custom_directions).toEqual([])
+  expect(choices(next).direction_ids).toEqual(['d'])
+})
 
 const taskId = 'b9f7ef8b-1c6a-4c73-a0a4-0a4f2bb2d855'
 const refresh = (page: Page) => page.getByRole('button', { name: '刷新状态', exact: true }).click()

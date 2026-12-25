@@ -8,6 +8,7 @@ import { currentLiveNode, getLiveNodes } from '../data/live'
 import { useLiveResearch } from './useLiveResearch'
 import type { LiveUpdate } from './useLiveResearch'
 import type { RunSelection } from '../data/liveSchema'
+import type { ScopeSelection, ScopeLog } from '../data/scoping'
 import type { WorkflowRevision } from '../data/workflowSchema'
 import { getWorkflowNodes, workflowNodeId, mergeWorkflowEvents } from '../data/workflowRuntime'
 import { mergeResearchEvents } from '../data/researchEvents'
@@ -17,6 +18,7 @@ import { mergeReportEvents } from '../data/reportEvents'
 
 export const STORAGE_KEY = 'atlas-workspace:v1'
 type Action =
+  | { type: 'scope-draft'; turnId: string; selection: ScopeSelection }
   | { type: 'live-config'; selection: RunSelection }
   | { type: 'config'; config: Partial<Config> }
   | { type: 'theme'; theme: Workspace['theme'] }
@@ -177,6 +179,78 @@ function reducer(state: Workspace, action: Action): Workspace {
         { selectedNode: currentNode(next) },
       )
     }
+    case 'scope-draft': {
+      const run = thread.live?.researches.at(-1)
+      if (
+        !thread.live ||
+        !run ||
+        run.status !== 'awaiting_input' ||
+        run.turns.at(-1)?.id !== action.turnId
+      )
+        return state
+      const turns = run.turns.map((t) =>
+        t.id === action.turnId ? { ...t, scopeDraft: action.selection } : t,
+      )
+      return update({
+        ...thread,
+        live: {
+          ...thread.live,
+          researches: thread.live.researches.map((r) => (r === run ? { ...r, turns } : r)),
+        },
+      })
+    }
+    case 'live-scope-events': {
+      const target = state.threads.find((t) => t.id === action.threadId)
+      const run = target?.live?.researches.at(-1)
+      const turn = run?.turns.at(-1)
+      if (
+        !target?.live ||
+        target.live.serverUrl !== action.serverUrl ||
+        !run ||
+        run.id !== action.researchId ||
+        !turn?.scope ||
+        turn.id !== action.turnId ||
+        !(
+          turn.runId === action.runId ||
+          run.execution?.attempts.some((a) => a.run_id === action.runId)
+        )
+      )
+        return state
+      const previous = turn.scopeLogs?.find((l) => l.runId === action.runId)
+      const log: ScopeLog = {
+        runId: action.runId,
+        sequence: 0,
+        gap: false,
+        sealed: false,
+        ...previous,
+        ...action.replay,
+        events: [...(previous?.events ?? [])],
+      }
+      for (const event of action.events) {
+        if (
+          event.thread_id !== target.live.threadId ||
+          event.run_id !== log.runId ||
+          event.research_id !== run.id ||
+          event.turn_id !== turn.id
+        )
+          continue
+        const duplicate = log.events.find((e) => e.id === event.id || e.sequence === event.sequence)
+        if (!duplicate) log.events.push(event)
+        else if (duplicate.id !== event.id || duplicate.sequence !== event.sequence) log.gap = true
+      }
+      log.events.sort((a, b) => a.sequence - b.sequence)
+      if (log.sealed && log.events.some((e, i) => e.sequence !== i + 1)) log.gap = true
+      if (JSON.stringify(previous) === JSON.stringify(log)) return state
+      const scopeLogs = [...(turn.scopeLogs ?? []).filter((l) => l !== previous), log]
+      const turns = run.turns.map((t) => (t === turn ? { ...t, scopeLogs } : t))
+      return update({
+        ...target,
+        live: {
+          ...target.live,
+          researches: target.live.researches.map((r) => (r === run ? { ...r, turns } : r)),
+        },
+      })
+    }
     case 'live-workflow-events': {
       const target = state.threads.find((item) => item.id === action.threadId)
       const existing = target?.live?.researches.at(-1)
@@ -308,6 +382,12 @@ function reducer(state: Workspace, action: Action): Workspace {
                   r.id === action.research.id
                     ? {
                         ...action.research,
+                        turns: action.research.turns.map((t) => {
+                          const old = r.turns.find((o) => o.id === t.id)
+                          return old
+                            ? { ...t, scopeDraft: old.scopeDraft, scopeLogs: old.scopeLogs }
+                            : t
+                        }),
                         events: action.submission
                           ? action.research.events
                           : mergeResearchEvents(action.research, r.events),

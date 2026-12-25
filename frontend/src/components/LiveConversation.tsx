@@ -11,6 +11,7 @@ import {
 import { executionMessage } from '../data/executionRecovery'
 import { taskStatusCaption } from '../data/researchEvents'
 import { Composer } from './Composer'
+import { ScopeCard } from './ScopeCard'
 import { Icon } from './Icon'
 import { LazyReportCard } from './LazyReportCard'
 import { LiveReportDraft } from './LiveReportDraft'
@@ -43,6 +44,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
         <div className="cw-date">
           真实研究<span>·</span>
           <span>LangGraph</span>
+          {connection.config && !connection.config.scoping_proposal_version && (
+            <span>旧版澄清模式</span>
+          )}
         </div>
         {researches.length > 0 && (!sync || sync.state === 'loading') && (
           <p className="cw-sync-note" role="status">
@@ -154,6 +158,28 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                 </div>
               ),
             )}
+            {run.turns.map(
+              (turn, i) =>
+                turn.proposal && (
+                  <ScopeCard
+                    key={turn.id}
+                    controller={controller}
+                    turn={turn}
+                    index={i + 1}
+                    active={
+                      !controller.demo.active &&
+                      thread.source === 'live' &&
+                      run === researches.at(-1) &&
+                      run.status === 'awaiting_input' &&
+                      run.phase === 'clarify' &&
+                      turn === run.turns.at(-1) &&
+                      turn.proposal.research_id === run.id &&
+                      turn.proposal.proposal_turn_id === turn.id &&
+                      run.execution?.status === 'completed'
+                    }
+                  />
+                ),
+            )}
             <div className="cw-agent-message">
               <span className="cw-agent-icon">
                 <Icon name="asterisk" />
@@ -167,17 +193,24 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                         ? '执行已中断'
                         : run.execution?.status === 'blocked'
                           ? '执行状态待核实'
-                          : liveStatusText[run.status]}
+                          : run.status === 'awaiting_input' && run.turns.at(-1)?.proposal
+                            ? '等待确认'
+                            : liveStatusText[run.status]}
                     </span>
                   </div>
                   <p className="cw-muted">
-                    {run.status === 'awaiting_input'
-                      ? run.execution?.tasks?.some((task) => task.status === 'awaiting_input')
-                        ? '请在下方回答待答子任务。'
-                        : '请在下方回答澄清问题，继续本轮研究。'
-                      : run.turns.at(-1)?.transport === 'sending'
-                        ? '正在提交研究问题…'
-                        : livePhaseText[run.phase]}
+                    {run.status === 'awaiting_input' &&
+                    run.turns.at(-1)?.proposal?.status === 'needs_input'
+                      ? '请查看提案中的补充提示。'
+                      : run.status === 'awaiting_input'
+                        ? run.execution?.tasks?.some((task) => task.status === 'awaiting_input')
+                          ? '请在下方回答待答子任务。'
+                          : run.turns.at(-1)?.proposal
+                            ? '等待你确认研究范围。'
+                            : '请在下方回答澄清问题，继续本轮研究。'
+                        : run.turns.at(-1)?.transport === 'sending'
+                          ? '正在提交研究问题…'
+                          : livePhaseText[run.phase]}
                   </p>
                   <button
                     type="button"

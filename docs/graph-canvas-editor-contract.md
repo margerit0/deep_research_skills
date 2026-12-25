@@ -1,5 +1,7 @@
 # Graph 流程编辑器 v1 契约
 
+提案模式仅受理含 `clarify_with_user` 的修订。缺少时在写入绑定前返回 409 `workflow_scoping_required`。v1 仍允许保存和发布跳过澄清的流程。初始化和澄清节点读取及替换可选 `scoping`，简报和计划优化读取确认范围。仅存在此字段时纳入恢复摘要，保留原修订身份。
+
 行为场景见[流程管理](../openspec/specs/workflow-management/spec.md)与[流程执行](../openspec/specs/workflow-execution/spec.md)。本文保留 v1 数据结构、接口和分阶段验收细节。
 
 冻结日期：2026-11-15（Asia/Shanghai）。用户已对[独立设计稿](graph-canvas-editor-design-review.md)明确回复“确认设计稿”。本契约作为 M2 编辑与版本管理、M3 编译与执行接入的共同依据。

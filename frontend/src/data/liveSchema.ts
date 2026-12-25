@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { proposalSchema, scopeSelectionSchema, scopeActionSchema, scopeLogSchema } from './scoping'
 import {
   workflowBindingSchema,
   workflowNodeEventSchema,
@@ -39,6 +40,9 @@ export const backendConfigSchema = z.object({
   report_events_version: z.literal(1).optional(),
   report_event_replay_version: z.literal(1).optional(),
   submission_recovery_version: z.literal(1).optional(),
+  scoping_proposal_version: z.literal(1).optional(),
+  scoping_events_version: z.literal(1).optional(),
+  scoping_event_replay_version: z.literal(1).optional(),
   configuration_version: z.literal(1).optional(),
   workflow_editor_version: z.literal(1).optional(),
   workflow_execution_version: z.literal(1).optional(),
@@ -294,6 +298,7 @@ const researchTaskSchema = z.object({
   source_evidence: z.array(z.object({ url: z.string(), text: z.string() })),
 })
 export const submissionReceiptSchema = z.object({
+  scope: scopeActionSchema.optional(),
   version: z.literal(1),
   configuration: backendConfigSchema.optional(),
   workflow_binding: workflowBindingSchema.optional(),
@@ -330,6 +335,10 @@ export const submissionReceiptSchema = z.object({
 })
 export type SubmissionReceipt = z.infer<typeof submissionReceiptSchema>
 export const turnSchema = z.object({
+  scope: scopeActionSchema.optional(),
+  proposal: proposalSchema.optional().catch(undefined),
+  scopeDraft: scopeSelectionSchema.optional().catch(undefined),
+  scopeLogs: z.array(scopeLogSchema).optional().catch(undefined),
   id: z.string(),
   text: z.string(),
   submittedAt: z.string(),
@@ -401,6 +410,7 @@ export type LiveTurn = z.infer<typeof turnSchema>
 
 // Deliberately ignore raw tool traces and provider errors from native API payloads.
 export const graphValuesSchema = z.object({
+  scoping: proposalSchema.nullish(),
   workflow_binding: workflowBindingSchema.optional(),
   organized_notes: z.string().nullable().optional(),
   active_research_id: z.string().optional(),

@@ -92,6 +92,9 @@ test('native workflow: editor publication changes execution and keeps old histor
       .getByRole('textbox', { name: '研究问题或补充要求' })
       .fill('比较 Python 3.13 free-threaded 与默认构建。')
     await page.getByRole('button', { name: '发送消息' }).click()
+    const confirm = page.getByRole('button', { name: '确认并开始研究' })
+    await expect(confirm).toBeEnabled({ timeout: 30000 })
+    await confirm.click()
     await expect(page.getByTestId('live-status').last()).toHaveAttribute(
       'data-status',
       'succeeded',
@@ -134,6 +137,9 @@ test('native workflow: editor publication changes execution and keeps old histor
     await publish()
     expect(submissions).toEqual([])
     const first = await run()
+    const log = first.researches[0].turns[0].scopeLogs?.[0]
+    expect(log?.events.filter((e) => e.kind === 'hit')).toHaveLength(3)
+    expect(new Set(log?.events.map((e) => e.id)).size).toBe(log?.events.length)
     const firstRevision = first.workflow!
     const organizeId = firstRevision.document.definition.nodes.find(
       (node) => node.type === 'organize_notes',
@@ -162,7 +168,9 @@ test('native workflow: editor publication changes execution and keeps old histor
       const revision: WorkflowRevision = live.workflow!
       expect(state.values.workflow_binding.workflow_ref.revision_id).toBe(revision.revision_id)
       expect(state.values.research_status).toBe('succeeded')
-      expect(runs).toHaveLength(1)
+      expect(runs).toHaveLength(2)
+      expect(state.values.scoping.status).toBe('confirmed')
+      expect(state.values.research_brief).toContain('最终确认范围')
       histories.push({ thread_id: live.threadId, revision: revision.revision_id, runs, state })
     }
     await page.reload()
@@ -185,7 +193,7 @@ test('native workflow: editor publication changes execution and keeps old histor
       )
       expect(calls.filter((item: { name: string }) => item.name === 'writer')).toHaveLength(1)
     }
-    expect(submissions).toHaveLength(2)
+    expect(submissions).toHaveLength(4)
     expect(errors).toEqual([])
     await page.screenshot({ path: info.outputPath('native-workflow-v2.png'), fullPage: true })
   } finally {

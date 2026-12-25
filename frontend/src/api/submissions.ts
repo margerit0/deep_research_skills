@@ -40,6 +40,7 @@ async function request(thread: LiveThread, research: LiveResearch, suffix = '', 
       'report_source_origin_not_allowed',
       'report_source_unavailable',
       'invalid_submission',
+      'scope_changed', 'scope_required', 'invalid_scope_selection', 'workflow_scoping_required', 'thread_changed',
     ].includes(error.reason)
       ? error.reason
       : 'request_failed'
@@ -88,6 +89,7 @@ export const submitResearch = (thread: LiveThread, research: LiveResearch) => {
     text: turn.text,
     expected_turn_id: turn.expectedTurnId ?? null,
     ...(turn.taskId ? { task_id: turn.taskId } : {}),
+    ...(turn.scope ? {scope:turn.scope} : {}),
     ...(turn.selection ? { selection: turn.selection } : {}),
     ...(turn.workflowRef ? { workflow_ref: turn.workflowRef } : {}),
   })

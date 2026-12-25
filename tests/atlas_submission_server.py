@@ -48,6 +48,7 @@ def main():
         "LANGSMITH_TRACING": "false",
         "NO_PROXY": "*",
         "ATLAS_SUBMISSIONS_ENABLED": "true",
+        "ATLAS_SCOPING_PROPOSAL_ENABLED": "true" if (directory / "scope-fixture").exists() else "false",
         "ATLAS_EVENT_DB": str(directory / "events.sqlite3"),
         "ATLAS_SUBMISSION_DB": str(directory / "submissions.sqlite3"),
         "ATLAS_SUBMISSION_FIXTURE_DIR": str(directory),

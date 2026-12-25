@@ -5,6 +5,7 @@ recovery fixture. No production .env is loaded and no model or search request is
 made by this graph.
 """
 
+import json
 import os
 from types import SimpleNamespace
 
@@ -33,6 +34,37 @@ from deep_research import research_agent_scope as scope
 from deep_research import multi_agent_supervisor as supervisor
 from deep_research import research_agent_skills as researcher
 from deep_research.utils import format_search_output
+from deep_research import scoping_service, scoping_reads
+
+
+async def proposal_search(query, timeout):
+    return [dict(title=name, content=name + " 文档", url=f"https://example.org/{i}")
+            for i, name in enumerate(("Claude Code", "Orca Editor", "Orca Assistant"))]
+
+
+def proposal_decision(schema, prompt):
+    context = json.loads(prompt.removeprefix(scoping_service.INSTRUCTIONS))
+    operation = context["操作"]
+    chosen = operation.get("selection", {}).get("objects", {}).get("right", "a")
+    if operation["action"] in ("start", "switch") and not context["查询已使用"]:
+        return schema(action="lookup", queries=["Claude Code Orca " + chosen], read_ids=[],
+                      objects=[], directions=[], excluded=[], notice=None)
+    def candidate(key, name, source):
+        return dict(id=key, name=name, description="离线测试候选", source_ids=[source])
+    revised = operation["action"] == "revise"
+    directions = [dict(id="architecture", title="底层架构", checked=True)]
+    if not revised:
+        directions.append(dict(id="price", title="价格", checked=True))
+    return schema(action="ready", queries=[], read_ids=[], objects=[
+        dict(slot="left", name="Claude Code", selected="cc", status="identified",
+             candidates=[candidate("cc", "Claude Code", "s1")]),
+        dict(slot="right", name="Orca", selected=chosen, status="recommended",
+             candidates=[candidate("a", "Orca Editor", "s2"), candidate("b", "Orca Assistant", "s3")]),
+    ], directions=directions, excluded=["价格"] if revised else [], notice=None)
+
+
+scoping_reads.search_once = proposal_search
+scoping_service.decide = proposal_decision
 
 
 REPORT = """# Python 对比报告（API 测试替身）

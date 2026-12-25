@@ -267,6 +267,34 @@ for (const width of [1440, 390, 320]) {
   })
 }
 
+test('scoping custom events use an independent versioned stream', async () => {
+  const seen: string[] = []
+  const record = {
+    id: crypto.randomUUID(),
+    version: 1,
+    thread_id: 'thread',
+    run_id: 'r',
+    research_id: 's',
+    turn_id: 't',
+    at: new Date().toISOString(),
+    kind: 'query',
+    query: 'Orca',
+    sequence: 1,
+  }
+  const data = [record, { ...record, version: 2 }, { ...record, raw_content: 'private' }]
+    .map(
+      (event) =>
+        'event: custom\ndata: ' + JSON.stringify({ type: 'atlas.scoping_event', event }) + '\n\n',
+    )
+    .join('')
+  await readResearchEvents(new Response(data).body!, {
+    onCursor: () => {},
+    onEvent: () => seen.push('research'),
+    onScopingEvent: (e) => seen.push(e.id),
+  })
+  expect(seen).toEqual([record.id])
+})
+
 test('SSE parsing survives UTF-8 fragments, CRLF, multiline data and unrelated payloads', async () => {
   const run: ServerRun = {
     run_id: 'run',

@@ -1,4 +1,5 @@
 import type { GraphValues, LiveResearch } from './liveSchema'
+import { scopeTimeline } from './scoping'
 import { sameSelection } from './liveSchema'
 import type { NodeDetail, NodeStatus } from './schema'
 import type { ServerRun } from '../api/langgraph'
@@ -63,7 +64,9 @@ export function reportDetails(run: LiveResearch) {
     run.status === 'succeeded' ? 'done' : run.status === 'partial' ? 'partial' : 'unconfirmed'
   return {
     status,
-    topic: [...run.turns].reverse().find((turn) => !turn.taskId)?.text ?? run.prompt,
+    topic: run.turns[0].scope
+      ? run.prompt
+      : ([...run.turns].reverse().find((turn) => !turn.taskId)?.text ?? run.prompt),
     lanes: run.execution?.tasks?.length ?? new Set(delegated.map((event) => event.task_id)).size,
     retrievedCount: run.sources.length,
     reportReview: run.reportReview,
@@ -111,6 +114,17 @@ export function applySnapshot(
   if (matches) {
     next.config = values.effective_config ?? run.config
     next.phase = values.research_phase ?? run.phase
+    const proposal = values.scoping
+    if (
+      proposal &&
+      proposal.research_id === run.id &&
+      turn.scope &&
+      proposal.proposal_turn_id === turn.id &&
+      !apiRunning &&
+      values.research_status === 'awaiting_input'
+    ) {
+      next.turns = next.turns.map((t) => (t.id === turn.id ? { ...t, proposal } : t))
+    }
     next.brief = values.research_brief ?? ''
     if (run.workflow) next.organizedNotes = values.organized_notes
     next.notes = (values.notes ?? []).filter(
@@ -328,19 +342,21 @@ export function getLiveNodes(run?: LiveResearch): NodeDetail[] {
           ? '本阶段未返回完整结果。'
           : '等待节点返回结果。'),
       events:
-        id === 'supervisor' && run?.events.length
-          ? eventTimeline(
-              run.events.filter((event) =>
-                ['delegated', 'completed', 'failed'].includes(event.kind),
-              ),
-            )
-          : (run?.observations ?? [])
-              .filter((event) => currentLiveNode({ ...run!, phase: event.phase }) === id)
-              .map((event) => [
-                new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false }),
-                `回读：${liveStatusText[event.status]}`,
-                livePhaseText[event.phase],
-              ]),
+        id === 'clarify' && run && scopeTimeline(run).length
+          ? scopeTimeline(run)
+          : id === 'supervisor' && run?.events.length
+            ? eventTimeline(
+                run.events.filter((event) =>
+                  ['delegated', 'completed', 'failed'].includes(event.kind),
+                ),
+              )
+            : (run?.observations ?? [])
+                .filter((event) => currentLiveNode({ ...run!, phase: event.phase }) === id)
+                .map((event) => [
+                  new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false }),
+                  `回读：${liveStatusText[event.status]}`,
+                  livePhaseText[event.phase],
+                ]),
       researcher: false,
     }
   })

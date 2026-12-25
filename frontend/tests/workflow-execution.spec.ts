@@ -536,6 +536,37 @@ test('wrong revision snapshots and events never confirm a report or node', async
   expect(f.submissions).toHaveLength(1)
 })
 
+test('scoping history stays on clarification and does not inflate research counts', async () => {
+  const { revision } = await published()
+  const { research, thread } = runData(revision)
+  const turn = research.turns[0]
+  const sources = research.sources.length
+  turn.scopeLogs = [
+    {
+      runId: 'scope-run',
+      sequence: 2,
+      sealed: true,
+      gap: false,
+      events: (['hit', 'read'] as const).map((kind, i) => ({
+        kind,
+        sequence: i + 1,
+        id: crypto.randomUUID(),
+        at: new Date().toISOString(),
+        thread_id: thread.threadId,
+        version: 1,
+        run_id: 'scope-run',
+        turn_id: turn.id,
+        research_id: research.id,
+        url: 'https://example.org/',
+      })),
+    },
+  ]
+  const nodes = getWorkflowNodes(research)
+  const logs = nodes.find((n) => n.id === 'clarify_with_user')!.events
+  expect(logs.map((row) => row[1])).toEqual(['第 1 次提交 · 搜索命中', '第 1 次提交 · 已读正文'])
+  expect(research.sources).toHaveLength(sources)
+})
+
 test('workflow stream rejects cross-attempt events, gaps and conflicting UUIDs', async () => {
   const { revision, plan } = await published()
   const { thread, research, events, receipt } = runData(revision)

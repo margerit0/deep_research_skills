@@ -1,0 +1,114 @@
+#atlas-conversation-workspace .scope-card {
+  margin: 14px 0;
+  padding: clamp(12px, 3vw, 20px);
+  border: 1px solid var(--cw-line);
+  border-radius: var(--cw-radius);
+  background: var(--cw-card);
+  color: var(--cw-text);
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  box-shadow: 0 4px 16px var(--cw-shadow);
+
+  h3,
+  h4 {
+    margin: 0;
+    font-size: 1em;
+  }
+  h3 {
+    font-size: 17px;
+  }
+  section,
+  h4 {
+    margin-top: 12px;
+  }
+  p,
+  small {
+    color: var(--cw-muted);
+    font-size: 12px;
+    margin: 5px 0;
+  }
+  .scope-notice {
+    color: var(--cw-warn);
+  }
+  summary {
+    cursor: pointer;
+    font-size: 13px;
+  }
+  .scope-row,
+  .scope-add,
+  label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .scope-row {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+  .scope-option {
+    border: 1px solid var(--cw-line);
+    padding: 12px;
+    border-radius: 10px;
+    margin: 7px 0;
+  }
+  .scope-option[data-chosen='true'] {
+    background: var(--cw-accent-soft);
+  }
+  a,
+  button {
+    color: var(--cw-accent-text);
+    font-size: 13px;
+  }
+  a {
+    display: block;
+  }
+  label {
+    min-height: 34px;
+    cursor: pointer;
+  }
+  input[type='checkbox'] {
+    width: 16px;
+    height: 16px;
+    accent-color: var(--cw-accent);
+    flex-shrink: 0;
+  }
+  .scope-add {
+    margin: 10px 0;
+  }
+  .scope-add input {
+    flex: 1;
+    min-width: 0;
+    padding: 9px;
+    border-radius: 8px;
+    background: var(--cw-input);
+    border: 1px solid var(--cw-edge);
+    color: inherit;
+  }
+  button {
+    min-height: 32px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    font-weight: 500;
+  }
+  button:hover {
+    background: var(--cw-accent-soft);
+  }
+  .scope-start {
+    display: block;
+    width: 100%;
+    background: var(--cw-accent-text);
+    color: var(--cw-bg);
+    padding: 11px;
+    margin-top: 12px;
+    font-size: 14px;
+    text-align: center;
+  }
+  .scope-start:hover {
+    background: var(--cw-accent);
+  }
+  button:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+}

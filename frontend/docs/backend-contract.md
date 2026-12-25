@@ -1,5 +1,15 @@
 # 星图工作台后端接口约定 · v1
 
+## 研究范围提案
+
+提案提交的回执包含原 `scope`。发生跨页面冲突时，客户端回读最新 turn 的回执与精确终态检查点，旧草稿只保留在原版本。回读本身不发送提案操作。
+
+实时预研按 `scoping_events_version: 1` 识别 `atlas.scoping_event`。声明 `scoping_event_replay_version: 1` 时，使用同级 GET `/atlas/threads/{thread_id}/runs/{run_id}/scoping-events`，参数及分页与研究员回放相同，日志和序号独立。事件含 id、version、sequence、at、四项执行归属与 kind（started/query/hit/read/completed/limited/ready），可选 query、url、attempts、reason。仅从检查点恢复提案。
+
+仅在配置声明 `scoping_proposal_version: 1` 时为新研究启用。沿用 submissions POST 和受理回执。首次附带 `scope: {version: 1, action: "start"}`。后续 `revise`、`switch`、`confirm` 均在 scope 内附带生成该版的 `base_turn_id` 与 `selection: {objects: {槽位: 候选ID}, direction_ids: [], custom_directions: []}`。外层 selection 仍为模型和 Skill。修改用真实意见，重试生成用「重新生成提案」，切换和确认分别使用固定 text「切换研究对象」「确认并开始研究」。不得混用 task_id。旧请求省略 scope。
+
+检查点的 `scoping` 按版本替换。状态为 needs_input、ready 或 confirmed，只有 ready 可以确认并固定 confirmed_scope。选择错误返回 400 invalid_scope_selection，格式错误返回 400 invalid_submission。409 scope_required、scope_changed、thread_changed 需升级客户端或重新读取原会话。重复相同 turn 与内容复用回执，更改内容返回 409 submission_payload_conflict。缺少澄清节点返回 409 workflow_scoping_required，不创建执行。
+
 工作台默认使用 `research_agent_full`，已绑定的发布流程使用 `research_workflow`。自定义接口提供配置、事件回放、幂等受理和受限执行恢复。会话、运行、检查点与 SSE 仍由 LangGraph 管理。前端不持有模型、Tavily 或 LangSmith 凭据。各接口对应的验收场景见 [OpenSpec 索引](../../openspec/README.md)。
 
 ## 报告正文事件扩展 · 2026-10-14

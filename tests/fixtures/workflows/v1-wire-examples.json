@@ -431,7 +431,8 @@
             "turn_id",
             "active_research_id",
             "active_turn_id",
-            "research_status"
+            "research_status",
+            "scoping"
           ],
           "state_writes": {
             "active_research_id": "replace",
@@ -455,6 +456,7 @@
             "research_iterations": "replace",
             "research_phase": "replace",
             "research_status": "replace",
+            "scoping": "replace",
             "source_evidence": "replace",
             "sources": "replace",
             "supervisor_messages": "overwrite",
@@ -496,7 +498,8 @@
           "safe_recovery": true,
           "state_reads": [
             "messages",
-            "research_errors"
+            "research_errors",
+            "scoping"
           ],
           "state_writes": {
             "final_report": "replace",
@@ -504,7 +507,8 @@
             "report_research_id": "replace",
             "research_errors": "replace",
             "research_phase": "replace",
-            "research_status": "replace"
+            "research_status": "replace",
+            "scoping": "replace"
           },
           "successor_types": [
             "write_research_brief"
@@ -539,7 +543,8 @@
           "safe_recovery": true,
           "state_reads": [
             "messages",
-            "research_errors"
+            "research_errors",
+            "scoping"
           ],
           "state_writes": {
             "final_report": "replace",
@@ -603,7 +608,8 @@
           "state_reads": [
             "research_brief",
             "user_requirements",
-            "research_constraints"
+            "research_constraints",
+            "scoping"
           ],
           "state_writes": {
             "research_brief": "replace",

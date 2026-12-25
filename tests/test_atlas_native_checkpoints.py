@@ -20,6 +20,17 @@ class OtherValue:
     value: str
 
 
+def test_optional_scope_roundtrip_and_recovery_digest():
+    from deep_research.submission_journal import state_digest
+
+    original = {"messages": []}
+    waiting = {**original, "scoping": {"proposal_turn_id": "t1", "status": "ready"}}
+    codec = JsonPlusSerializer()
+    assert codec.loads_typed(codec.dumps_typed(waiting)) == waiting
+    assert state_digest(original) != state_digest(waiting)
+    assert state_digest(waiting) != state_digest({**waiting, "scoping": {"proposal_turn_id": "t2"}})
+
+
 def test_read_serializer_preserves_only_checkpoint_overwrite():
     writer = JsonPlusSerializer()
     reader = JsonPlusSerializer(

@@ -7,7 +7,7 @@ import sqlite3
 from json import JSONDecodeError
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
 
@@ -48,6 +48,7 @@ from deep_research.workflow_contract import is_research_note, merge_sources
 from deep_research.workflow_definition import WorkflowRef
 from deep_research.workflow_store import WorkflowStore, WorkflowStoreError
 from deep_research.workflow_validation import WorkflowContractError
+from deep_research.scoping_contract import CONFIRM, SWITCH, Operation, Proposal
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +61,67 @@ class Submission(BaseModel):
     selection: Selection | None = None
     workflow_ref: WorkflowRef | None = None
     task_id: str | None = Field(default=None, min_length=1, max_length=128)
+    scope: Operation | None = None
+
+    @model_validator(mode="after")
+    def check_operation(self):
+        if self.scope:
+            button = {"confirm": CONFIRM, "switch": SWITCH}.get(self.scope.action)
+            if self.task_id or (button and self.text != button):
+                raise ValueError("Invalid scope operation")
+        return self
+
+    def payload(self):
+        body = self.model_dump()
+        for key in ("selection", "workflow_ref", "task_id", "scope"):
+            if body[key] is None:
+                del body[key]
+        if "selection" in body:
+            body["selection"] = normalize_selection(body["selection"])
+        return body
+
+
+def check_scope(submission, values, previous=None):
+    """Run after duplicate reconciliation and before allocating any identities."""
+    op = submission.scope
+    same = submission.research_id == values.get("active_research_id")
+    saved = values.get("scoping")
+    active = saved or (previous or {}).get("payload", {}).get("scope")
+    if submission.task_id:
+        if active and (not saved or Proposal.model_validate(saved).status != "confirmed"):
+            raise SubmissionConflict("scope_required")
+        return
+    if not same:
+        if active and values.get("research_status") == "awaiting_input":
+            raise SubmissionConflict("scope_required")
+        if op and op.action != "start":
+            raise SubmissionConflict("scope_changed")
+        return
+    if not op:
+        if active:
+            raise SubmissionConflict("scope_required")
+        return
+    if (op.action == "start" or not saved or values.get("research_phase") != "clarify"
+            or values.get("research_status") != "awaiting_input"
+            or values.get("active_turn_id") != op.base_turn_id):
+        raise SubmissionConflict("scope_changed")
+    if previous and (
+        previous["turn_id"] != op.base_turn_id
+        or previous["research_id"] != submission.research_id
+        or not previous["payload"].get("scope")
+        or previous["payload_hash"] != digest(previous["payload"])
+    ):
+        raise SubmissionConflict("scope_changed")
+    proposal = Proposal.model_validate(saved)
+    if (proposal.research_id != submission.research_id
+            or proposal.proposal_turn_id != op.base_turn_id or proposal.status == "confirmed"):
+        raise SubmissionConflict("scope_changed")
+    proposal.check(op)
+
+
+def check_scope_workflow(operation, revision):
+    if operation and not any(n.type == "clarify_with_user" for n in revision.document.definition.nodes):
+        raise SubmissionConflict("workflow_scoping_required")
 
 
 class Recovery(BaseModel):
@@ -181,6 +243,14 @@ def recovery_boundary(record, snapshot):
     # Reject rolled-back, partially persisted, or externally edited checkpoints.
     if attempt["last_node"] != node or attempt["state_hash"] != state_digest(values):
         return denied
+    if "payload" in record and digest(record["payload"]) != record["payload_hash"]:
+        return denied
+    if record.get("payload", {}).get("scope"):
+        try:
+            from deep_research.scoping_contract import verify_progress
+            verify_progress(record, values, node)
+        except ValueError:
+            return denied
     if effective := values.get("effective_config"):
         from deep_research.model_config import public_model_config
 
@@ -307,6 +377,7 @@ async def receipt(conn, record):
             for item in reversed(record["attempts"])
             if item["checkpoint_node"] != "final_report_generation"
         ),
+        **({"scope": record["payload"]["scope"]} if record.get("payload", {}).get("scope") else {}),
         "attempts": [
             {key: item[key] for key in ("attempt_id", "run_id", "kind")}
             for item in record["attempts"]
@@ -603,15 +674,8 @@ async def handle(request, operation):
         )
         body = None
         if operation == "submit":
-            body = Submission.model_validate(await request.json()).model_dump()
-            if body["selection"] is None:
-                del body["selection"]
-            else:
-                body["selection"] = normalize_selection(body["selection"])
-            if body["workflow_ref"] is None:
-                del body["workflow_ref"]
-            if body["task_id"] is None:
-                del body["task_id"]
+            submission = Submission.model_validate(await request.json())
+            body = submission.payload()
             if not body["text"].strip():
                 return response({"reason": "invalid_submission"}, 400)
         elif operation == "recover":
@@ -687,6 +751,12 @@ async def handle(request, operation):
                         raise SubmissionConflict("task_not_awaiting_input")
                     if same_research and pending and not task_id:
                         raise SubmissionConflict("task_answer_requires_target")
+                    try:
+                        check_scope(submission, snapshot.values, latest)
+                    except SubmissionConflict:
+                        raise
+                    except ValueError:
+                        return response({"reason": "invalid_scope_selection"}, 400)
                     store = WorkflowStore(journal)
                     has_history = bool(
                         latest
@@ -708,6 +778,7 @@ async def handle(request, operation):
                     if candidate:
                         from deep_research.workflow_runtime import require_executable
 
+                        check_scope_workflow(submission.scope, candidate[1])
                         if not workflow_graph_registered():
                             raise WorkflowContractError("workflow_runtime_unavailable")
                         require_executable(candidate[1])

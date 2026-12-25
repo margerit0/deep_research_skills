@@ -65,7 +65,9 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
               ? lastLive?.status === 'awaiting_input'
                 ? taskId
                   ? '回答待答子任务'
-                  : '回答澄清问题，继续本轮研究'
+                  : lastLive.turns.at(-1)?.proposal
+                    ? '发送修改意见后将更新提案'
+                    : '回答澄清问题，继续本轮研究'
                 : lastLive?.status === 'running'
                   ? '研究进行中，可先保存补充草稿'
                   : '选择本次研究的模型与 Skills'
@@ -149,7 +151,9 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
               ? lastLive?.status === 'awaiting_input'
                 ? taskId
                   ? `回答 ${pending.find((task) => task.id === taskId)?.topic} 的问题…`
-                  : '回答研究助手的澄清问题…'
+                  : lastLive.turns.at(-1)?.proposal
+                    ? '修改研究方向或补充对象线索…'
+                    : '回答研究助手的澄清问题…'
                 : '你想研究什么？'
               : thread.runs.length
                 ? '补充研究要求，或追问一个问题…'

@@ -151,6 +151,7 @@ _NODE_TYPES = (
             "active_research_id",
             "active_turn_id",
             "research_status",
+            "scoping",
         ),
         writes={
             **dict.fromkeys(
@@ -177,6 +178,7 @@ _NODE_TYPES = (
                     "report_reviews",
                     "research_events",
                     "organized_notes",
+                    "scoping",
                 ),
                 "replace",
             ),
@@ -193,9 +195,10 @@ _NODE_TYPES = (
         output_label="明确的研究要求",
         successors=("write_research_brief",),
         roles=("SCOPING",),
-        reads=("messages", "research_errors"),
+        reads=("messages", "research_errors", "scoping"),
         writes={
             **_FAILURE_WRITES,
+            "scoping": "replace",
             "messages": "merge_messages",
             "research_phase": "replace",
         },
@@ -208,7 +211,7 @@ _NODE_TYPES = (
         output_label="研究简报",
         successors=("optimize_plan", "supervisor_subgraph"),
         roles=("SCOPING",),
-        reads=("messages", "research_errors"),
+        reads=("messages", "research_errors", "scoping"),
         writes={
             **_FAILURE_WRITES,
             "research_brief": "replace",
@@ -227,7 +230,7 @@ _NODE_TYPES = (
         output_label="优化后的研究简报",
         successors=("optimize_plan", "supervisor_subgraph"),
         roles=("SCOPING",),
-        reads=("research_brief", "user_requirements", "research_constraints"),
+        reads=("research_brief", "user_requirements", "research_constraints", "scoping"),
         writes={"research_brief": "replace", "supervisor_messages": "overwrite"},
         instructions="补充研究维度与验证路径，保留用户原始要求，标明待验证的信息。",
     ),

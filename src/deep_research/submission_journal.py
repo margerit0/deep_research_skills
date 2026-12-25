@@ -102,6 +102,7 @@ def state_digest(state) -> str:
                     "report_reviews",
                     "workflow_binding",
                     "organized_notes",
+                    "scoping",
                 )
                 if key in state
             },
@@ -479,6 +480,8 @@ class SubmissionJournal:
             ):
                 raise SubmissionConflict("configuration_snapshot_mismatch")
             record = self.get_in_connection(db, thread_id, row["turn_id"])
+            if digest(record["payload"]) != record["payload_hash"]:
+                raise SubmissionConflict("submission_payload_conflict")
             binding = record.get("workflow_binding")
             if binding is not None:
                 from deep_research.workflow_store import WorkflowStore

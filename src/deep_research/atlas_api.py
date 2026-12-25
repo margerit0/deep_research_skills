@@ -4,6 +4,7 @@ LangGraph loads the root .env before importing apps/graphs. Standalone scripts
 must do the same before importing graph modules.
 """
 
+import os
 import sys
 from contextlib import asynccontextmanager
 
@@ -19,6 +20,7 @@ from deep_research.atlas_runtime import (
 from deep_research.event_journal import EventIdentity, get_event_journal
 from deep_research.model_config import MODEL_ROLES, public_model_config
 from deep_research.report_streaming import get_report_journal
+from deep_research.scoping_events import get_scoping_journal
 from deep_research.submission_api import get_receipt, recover, submit
 from deep_research.workflow_api import routes as workflow_routes
 from deep_research.workflow_events import events as workflow_events
@@ -45,6 +47,11 @@ async def config(request):
     except Exception:
         # A storage failure must not remove existing research capabilities.
         pass
+    if (payload.get("submission_recovery_version") == 1
+            and os.getenv("ATLAS_SCOPING_PROPOSAL_ENABLED", "true").lower() != "false"):
+        payload.update(scoping_proposal_version=1, scoping_events_version=1)
+        if payload.get("research_event_replay_version") == 1:
+            payload["scoping_event_replay_version"] = 1
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})
 
 
@@ -70,11 +77,10 @@ async def events(request):
         turn_id,
     )
     try:
-        journal = (
-            get_report_journal()
-            if request.url.path.endswith("/report-events")
-            else get_event_journal()
-        )
+        journal = {
+            "report-events": get_report_journal,
+            "scoping-events": get_scoping_journal,
+        }.get(request.url.path.rsplit("/", 1)[-1], get_event_journal)()
         if journal is None:
             return JSONResponse(
                 {"detail": "Event replay is disabled."}, status_code=404
@@ -130,6 +136,11 @@ app = Starlette(
         Route(
             "/atlas/threads/{thread_id:uuid}/runs/{run_id:uuid}/workflow-events",
             workflow_events,
+            methods=["GET"],
+        ),
+        Route(
+            "/atlas/threads/{thread_id:uuid}/runs/{run_id:uuid}/scoping-events",
+            events,
             methods=["GET"],
         ),
         Route(

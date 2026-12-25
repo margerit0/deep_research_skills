@@ -39,6 +39,19 @@ def reserve(journal):
     )
 
 
+def test_confirmation_identity_and_recovery_intent(journal):
+    payload = {"research_id": "r", "text": "确认并开始研究", "expected_turn_id": "p",
+               "scope": {"version": 1, "action": "confirm", "base_turn_id": "p",
+                         "selection": {"objects": {}, "direction_ids": ["one"], "custom_directions": []}}}
+    first = journal.reserve("thread", "turn", payload)
+    assert journal.reserve("thread", "turn", payload)["attempts"] == first["attempts"]
+    with pytest.raises(SubmissionConflict):
+        journal.reserve("thread", "turn", {**payload, "scope": {}})
+    record, snapshot = snapshot_fixture(journal, "clarify_with_user", "clarify")
+    record["payload"]["scope"] = payload["scope"]
+    assert not recovery_boundary(record, snapshot)["allowed"]
+
+
 def test_same_submission_commits_one_identity_even_under_concurrent_acceptance(journal):
     thread, turn = str(uuid4()), str(uuid4())
     payload = {"research_id": "study", "text": "Question", "expected_turn_id": None}

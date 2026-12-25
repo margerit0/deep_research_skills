@@ -4,6 +4,7 @@ A LangGraph run ending is not proof that research completed. Consumers check
 research_status and the active/report research identifiers before showing a report.
 """
 
+import asyncio
 import hashlib
 import logging
 from uuid import uuid4
@@ -39,6 +40,10 @@ from deep_research.research_requirements import (
     report_requirements_context,
 )
 from deep_research.utils import get_today_str
+from deep_research import scoping_service
+from deep_research.scoping_contract import Proposal
+from deep_research.scoping_events import ScopingEvents
+from deep_research.submission_journal import atlas_run_config
 from deep_research.workflow_contract import (
     is_research_note,
     log_node_failure,
@@ -65,6 +70,8 @@ def _failure(state, node, code, text):
 def prepare_research(state: AgentState) -> Command:
     """Start a clean batch or continue exactly the pending clarification."""
     guard_execution(state, "prepare_research")
+    if state.get("scoping") and state.get("research_status") == "awaiting_input" and not atlas_run_config():
+        raise SubmissionConflict("scope_required")
     humans = [m for m in state.get("messages", []) if isinstance(m, HumanMessage)]
     if not humans or not message_text(humans[-1].content):
         return Command(
@@ -130,17 +137,40 @@ def prepare_research(state: AgentState) -> Command:
         "research_events": [],
     }
     if not same_research:
+        if state.get("scoping"):
+            update["scoping"] = None
         # Prior studies remain in frontend history, not in the next scoping prompt.
         update["messages"] = Overwrite([humans[-1]])
     return Command(goto="clarify_with_user", update=update)
 
 
 @configured_node
-def clarify_with_user(state: AgentState) -> Command:
+async def clarify_with_user(state: AgentState) -> Command:
     """Keep the shared structured-output/Qwen fallback and mark END as waiting."""
     guard_execution(state, "clarify_with_user")
     try:
-        result = scope_clarify(state)
+        operation = scoping_service.accepted(state, "clarify_with_user")
+        if operation:
+            if operation.action == "confirm":
+                proposal = Proposal.model_validate(state["scoping"])
+                proposal.confirmed_scope = proposal.snapshot(operation.selection, state["active_turn_id"])
+                proposal.status = "confirmed"
+                return Command(goto="write_research_brief", update={
+                    "scoping": proposal.model_dump(), "research_phase": "brief",
+                    "messages": [AIMessage(content="研究范围已确认，正在生成研究简报。")],
+                })
+            events = ScopingEvents(state)
+            try:
+                proposal = await scoping_service.generate(state, operation, events.emit)
+            finally:
+                events.close()
+            return Command(goto=END, update={
+                "scoping": proposal.model_dump(), "research_phase": "clarify",
+                "research_status": "awaiting_input",
+                "messages": [AIMessage(content="请核对研究对象和方向。" if proposal.status == "ready"
+                                       else "研究范围尚需补充。")],
+            })
+        result = await asyncio.to_thread(scope_clarify, state)
         waiting = result.goto == END
         if not result.update["messages"] or not message_text(
             result.update["messages"][0].content
@@ -172,6 +202,15 @@ def write_research_brief(state: AgentState) -> Command:
     """Checkpoint the real brief before entering the research subgraph."""
     guard_execution(state, "write_research_brief")
     try:
+        operation = scoping_service.accepted(state, "write_research_brief")
+        if operation:
+            effective, fixed, constraints = scoping_service.confirmed_requirements(state)
+            result = scope_brief({"messages": [HumanMessage(content=effective)]})
+            brief = scoping_service.fixed_brief(result["research_brief"], fixed)
+            return Command(goto="supervisor_subgraph", update={
+                **brief, "research_phase": "research",
+                "user_requirements": effective, "research_constraints": constraints,
+            })
         result = scope_brief(state)
         if not result["research_brief"].strip():
             raise ValueError("Empty research brief")

@@ -62,6 +62,12 @@ def optimize_plan(state, *, instructions):
     optimized = result.research_brief.strip()
     if not optimized:
         raise ValueError("Empty optimized brief")
+    if state.get("scoping"):
+        from deep_research.scoping_service import confirmed_requirements, fixed_brief
+        _, fixed, _ = confirmed_requirements(state)
+        result = fixed_brief(optimized, fixed)
+        result["supervisor_messages"] = Overwrite(result["supervisor_messages"])
+        return result
     return {
         "research_brief": optimized,
         "supervisor_messages": Overwrite([HumanMessage(content=optimized)]),

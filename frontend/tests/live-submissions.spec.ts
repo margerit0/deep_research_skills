@@ -231,6 +231,20 @@ async function prepared(page: Page) {
   return fake
 }
 
+test('scoping outbox reuses the saved start across a lost response and reload', async ({
+  page,
+}) => {
+  const f = await managedBackend(page)
+  f.config.scoping_proposal_version = 1
+  f.control.loseSubmit = true
+  await send(page)
+  await expect.poll(async () => (await research(page)).turns[0].runId).toBeTruthy()
+  await page.reload()
+  await expect(status(page)).toHaveAttribute('data-status', 'running')
+  expect(f.posts).toHaveLength(1)
+  expect(f.posts[0].body).toMatchObject({ scope: { action: 'start', version: 1 } })
+})
+
 test('task inbox restores both researches and answers only the selected task', async ({ page }) => {
   const fake = await managedBackend(page)
   const taskA = crypto.randomUUID()

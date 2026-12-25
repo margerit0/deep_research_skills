@@ -31,6 +31,7 @@ async function fixture(
   parallel = false,
   supplement = false,
   externalWorkerSearchPort?: number,
+  scope = false,
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
@@ -39,6 +40,7 @@ async function fixture(
   const parent = join(root, '.local', 'atlas-submission-api')
   await mkdir(parent, { recursive: true })
   const directory = await mkdtemp(join(parent, 'case-'))
+  if(scope) await writeFile(join(directory,'scope-fixture'),'1')
   if (configuration) await writeFile(join(directory, 'configuration-fixture'), '1')
   if (streaming) await writeFile(join(directory, 'report-streaming-fixture'), '1')
   if (supplement) await writeFile(join(directory, 'report-supplement-fixture'), '1')
@@ -258,6 +260,174 @@ async function fixture(
     changeDefaults: () => writeFile(join(directory, 'configuration-revision'), 'v2'),
   }
 }
+
+test('native proposal waits for explicit confirmation across switch, revision and reload', async ({
+  page,
+}, info) => {
+  const f = await fixture(page.request, info, false, false, false, false, undefined, true)
+  try {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
+    const card = page.getByRole('region', { name: '研究范围提案' })
+    const start = card.getByRole('button', { name: '确认并开始研究' })
+    await input.fill('对比 Claude Code 和 Orca')
+    await page.getByRole('button', { name: '发送消息' }).click()
+    await expect(start).toBeEnabled({ timeout: 30000 })
+    await expect(card.getByRole('link')).toHaveCount(3)
+    await expect(card).toContainText('待确认')
+    await card.getByRole('button', { name: '切换至此对象' }).click()
+    await expect(card).toContainText('第 2 版', { timeout: 20000 })
+    await card.getByLabel('价格').uncheck()
+    const custom = card.getByLabel('自定义研究方向')
+    await custom.fill('工具调度')
+    await custom.press('Enter')
+    await page.reload()
+    await expect(start).toBeEnabled({ timeout: 15000 })
+    await expect(card.getByLabel('价格')).not.toBeChecked()
+    await expect(card).toContainText('工具调度')
+    await input.fill('开始，只看底层架构，去掉价格')
+    await expect(start).toBeDisabled()
+    await input.press('Enter')
+    await expect(card).toContainText('第 3 版', { timeout: 20000 })
+    await expect(card.getByLabel('价格')).toHaveCount(0)
+    const calls = await f.counts()
+    for (const key of ['brief', 'supervisor', 'writer']) expect(calls[key] ?? 0).toBe(0)
+    expect(await card.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await page.screenshot({ path: info.outputPath('proposal.png') })
+    await start.click()
+    await expect(page.getByTestId('live-status').last()).toHaveAttribute(
+      'data-status',
+      'succeeded',
+      { timeout: 30000 },
+    )
+    const live = await cache(page)
+    const run = live.researches[0]
+    expect(run.turns.map((t) => t.scope?.action)).toEqual(['start', 'switch', 'revise', 'confirm'])
+    expect(run.brief).toContain('Orca Assistant')
+    expect(run.brief).toContain('工具调度')
+    expect(run.brief).toContain('明确排除：价格')
+    expect(run.turns[0].scopeLogs?.[0].events.some((e) => e.kind === 'hit')).toBe(true)
+    expect((await f.counts()).brief).toBe(1)
+    expect(await f.runs(live.threadId)).toHaveLength(4)
+  } finally {
+    await f.finish()
+  }
+})
+
+test('native proposal reconciles a stale tab without replaying confirmation', async ({
+  page,
+}, info) => {
+  const f = await fixture(page.request, info, false, false, false, false, undefined, true)
+  try {
+    await page.goto('/')
+    await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('对比 Claude Code 和 Orca')
+    await page.getByRole('button', { name: '发送消息' }).click()
+    const confirm = page.getByRole('button', { name: '确认并开始研究' })
+    await expect(confirm).toBeEnabled({ timeout: 30000 })
+    const live = await cache(page)
+    const run = live.researches[0]
+    const path = '/atlas/threads/' + live.threadId + '/submissions/' + crypto.randomUUID()
+    expect(
+      (
+        await f.post(path, {
+          research_id: run.id,
+          text: '只看架构',
+          expected_turn_id: run.turns[0].id,
+          scope: {
+            version: 1,
+            action: 'revise',
+            base_turn_id: run.turns[0].id,
+            selection: {
+              objects: { left: 'cc', right: 'a' },
+              direction_ids: ['architecture'],
+              custom_directions: [],
+            },
+          },
+        })
+      ).ok(),
+    ).toBe(true)
+    await f.completed(path)
+    await confirm.click()
+    await expect(page.getByRole('region', { name: '研究范围提案' })).toContainText('第 2 版', {
+      timeout: 15000,
+    })
+    expect(await f.runs(live.threadId)).toHaveLength(2)
+    expect((await f.counts()).brief ?? 0).toBe(0)
+  } finally {
+    await f.finish()
+  }
+})
+
+test('native proposal confirmation is idempotent and brief recovery keeps scope', async ({
+  request,
+}, info) => {
+  const f = await fixture(request, info, false, false, false, false, undefined, true)
+  try {
+    const first = await f.newSubmission('对比 Claude Code 和 Orca')
+    const start = { ...first.body, scope: { version: 1, action: 'start' } }
+    expect((await f.post(first.path, start)).ok()).toBe(true)
+    await f.completed(first.path)
+    const path = () => `/atlas/threads/${first.thread}/submissions/${crypto.randomUUID()}`
+    const body = {
+      research_id: start.research_id,
+      expected_turn_id: first.turn,
+      text: '确认并开始研究',
+      scope: {
+        version: 1,
+        action: 'confirm',
+        base_turn_id: first.turn,
+        selection: {
+          objects: { left: 'cc', right: 'a' },
+          direction_ids: ['architecture'],
+          custom_directions: ['恢复验证'],
+        },
+      },
+    }
+    expect((await f.post(path(), { ...body, scope: undefined })).status()).toBe(409)
+    expect(
+      (await f.post(path(), { ...body, scope: { ...body.scope, base_turn_id: 'stale' } })).status(),
+    ).toBe(409)
+    expect(
+      (
+        await f.post(path(), {
+          ...body,
+          scope: {
+            ...body.scope,
+            selection: { ...body.scope.selection, direction_ids: ['foreign'] },
+          },
+        })
+      ).status(),
+    ).toBe(400)
+    await f.pause('brief')
+    const confirm = path()
+    const before = await f.post(confirm, body)
+    expect(before.ok()).toBe(true)
+    await f.entered('brief')
+    expect((await (await f.post(confirm, body)).json()).run_id).toBe((await before.json()).run_id)
+    expect(await f.runs(first.thread)).toHaveLength(2)
+    await f.stop()
+    await f.start()
+    const interrupted = await (await f.get(confirm)).json()
+    expect(interrupted.recovery).toMatchObject({ allowed: true, node: 'write_research_brief' })
+    await f.release('brief')
+    const recovery = {
+      research_id: body.research_id,
+      parent_run_id: interrupted.run_id,
+      checkpoint_id: interrupted.recovery.checkpoint_id,
+    }
+    expect((await f.post(confirm + '/recoveries/' + crypto.randomUUID(), recovery)).ok()).toBe(true)
+    await f.completed(confirm)
+    const state = (await (await f.get('/threads/' + first.thread + '/state')).json()).values
+    expect(state.scoping.confirmed_scope.custom_directions).toEqual(['恢复验证'])
+    expect(state.research_status).toBe('succeeded')
+    expect((await f.counts()).writer).toBe(1)
+    expect((await f.post(path(), body)).status()).toBe(409)
+    expect(await f.runs(first.thread)).toHaveLength(3)
+  } finally {
+    await f.finish()
+  }
+})
 
 const cache = (page: Page): Promise<LiveThread> =>
   page.evaluate(() => {

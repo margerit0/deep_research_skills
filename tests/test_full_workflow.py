@@ -127,6 +127,40 @@ def harness():
         )
 
 
+def test_scoping_proposal_waits_until_explicit_confirmation(harness, monkeypatch):
+    from deep_research import scoping_service as service
+    from deep_research.scoping_contract import Start, Edit
+    op = Start(version=1, action="start")
+    monkeypatch.setattr(full, "atlas_run_config", lambda: {"managed": True})
+    monkeypatch.setattr(service, "accepted", lambda *_: op)
+    monkeypatch.setattr(full, "ScopingEvents", Mock())
+    def decide(schema, prompt):
+        return schema(action="ready", queries=[], read_ids=[], notice=None, objects=[],
+                      directions=[dict(id="d", title="架构", checked=True),
+                                  dict(id="price", title="价格", checked=True)], excluded=[])
+    decision = Mock(side_effect=decide)
+    monkeypatch.setattr(service, "decide", decision)
+    def submit(text, turn):
+        return invoke(harness.graph.ainvoke(request(text, "r", turn), harness.config))
+    first = submit("比较架构", "p")
+    assert first["scoping"]["status"] == "ready" and first["research_status"] == "awaiting_input"
+    op = Edit(version=1, action="revise", base_turn_id="p", selection=dict(
+        objects={}, direction_ids=["d"], custom_directions=["工具调度"]))
+    second = submit("开始，只看底层架构", "p2")
+    assert second["research_status"] == "awaiting_input"
+    harness.scoping.assert_not_called()
+    harness.planner.assert_not_awaited()
+    harness.writer.assert_not_awaited()
+    op = op.model_copy(update={"action": "confirm", "base_turn_id": "p2"})
+    final = submit("确认并开始研究", "p3")
+    assert final["research_status"] == "succeeded"
+    assert "架构、工具调度" in final["research_brief"] and "明确排除：价格" in final["research_brief"]
+    assert "确认并开始研究" not in final["user_requirements"] and decision.call_count == 2
+    op = None
+    fresh = invoke(harness.graph.ainvoke(request("新问题", "new", "p4"), harness.config))
+    assert fresh["scoping"] is None
+
+
 def test_clarification_continues_same_thread_and_duplicate_input_is_a_noop(harness):
     h = harness
     original = h.scoping.side_effect

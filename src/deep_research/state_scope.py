@@ -65,6 +65,7 @@ class AgentState(MessagesState):
     report_reviews: list[dict]
     effective_config: dict
     research_events: list[ResearchEvent]
+    scoping: NotRequired[dict | None]
 
 # ===== 结构化输出模式 (STRUCTURED OUTPUT SCHEMAS) =====
 

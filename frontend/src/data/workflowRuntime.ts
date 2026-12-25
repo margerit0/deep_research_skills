@@ -1,4 +1,5 @@
 import type { LiveResearch, LiveThread, WorkflowStream } from './liveSchema'
+import { scopeTimeline } from './scoping'
 import type { NodeDetail, NodeStatus } from './schema'
 import { getResearcherNodes } from './researchEvents'
 import { workflowNodeEventSchema } from './workflowSchema'
@@ -326,15 +327,18 @@ export function getWorkflowNodes(
         status === 'pending'
           ? '尚未执行，暂无输出。'
           : output || (status === 'completed' ? '节点执行已确认。' : '等待可确认的节点结果。'),
-      events: observations.map((event) => [
-        new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false }),
-        event.kind === 'started'
-          ? '开始执行'
-          : event.kind === 'awaiting_input'
-            ? '等待补充回答'
-            : captions[event.kind],
-        `${event.elapsed_ms} ms`,
-      ]),
+      events: [
+        ...observations.map((event): [string, string, string] => [
+          new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false }),
+          event.kind === 'started'
+            ? '开始执行'
+            : event.kind === 'awaiting_input'
+              ? '等待补充回答'
+              : captions[event.kind],
+          `${event.elapsed_ms} ms`,
+        ]),
+        ...(node.type === 'clarify_with_user' && research ? scopeTimeline(research) : []),
+      ],
     }
   })
   return [...nodes, ...getResearcherNodes(research)]

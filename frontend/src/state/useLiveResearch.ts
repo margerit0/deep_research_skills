@@ -18,8 +18,28 @@ import type { WorkflowReplay } from '../data/workflowRuntime'
 import type { WorkflowNodeEvent } from '../data/workflowSchema'
 import { sameWorkflowDocument } from '../data/workflowSchema'
 import { workflowApi } from '../api/workflows'
+import {
+  choices,
+  scopingEventSchema,
+  type ScopeAction,
+  type ScopingEvent,
+  type ScopeLog,
+} from '../data/scoping'
+import { eventPageSchema } from '../data/liveSchema'
+
+const scopePage = eventPageSchema.extend({ events: scopingEventSchema.array().max(100) })
 
 export type LiveUpdate =
+  | {
+      type: 'live-scope-events'
+      threadId: string
+      researchId: string
+      turnId: string
+      serverUrl: string
+      runId: string
+      events: ScopingEvent[]
+      replay?: Omit<ScopeLog, 'runId' | 'events'>
+    }
   | {
       type: 'live-workflow-events'
       threadId: string
@@ -108,6 +128,90 @@ export function useLiveResearch(
   const [reportReplayStates, setReportReplayStates] = useState<Record<string, ReportReplayState>>(
     {},
   )
+
+  async function recoverScope(thread: Thread, research: LiveResearch) {
+    const live = thread.live
+    const turn = research.turns.at(-1)!
+    if (
+      !live ||
+      !turn.scope ||
+      turn.scope.action === 'confirm' ||
+      research.turns[0].scope?.action !== 'start' ||
+      (research.config.scoping_event_replay_version ??
+        capabilities.current.get(live.serverUrl)?.scoping_event_replay_version) !== 1
+    )
+      return
+    for (const attempt of research.execution?.attempts ?? []) {
+      const runId = attempt.run_id
+      const old = turn.scopeLogs?.find((l) => l.runId === runId)
+      if (old?.sealed && !old.gap) continue
+      const action = {
+        type: 'live-scope-events' as const,
+        threadId: thread.id,
+        researchId: research.id,
+        turnId: turn.id,
+        serverUrl: live.serverUrl,
+        runId,
+      }
+      let sequence = old?.sequence ?? 0
+      let journalId = old?.journalId
+      try {
+        for (let i = 0; i < 4; i++) {
+          const query = new URLSearchParams({
+            turn_id: turn.id,
+            research_id: research.id,
+            after: String(sequence),
+            limit: '50',
+          })
+          if (journalId) query.set('journal_id', journalId)
+          const response = await fetch(
+            `${live.serverUrl}/atlas/threads/${live.threadId}/runs/${runId}/scoping-events?${query}`,
+            { cache: 'no-store', signal: AbortSignal.timeout(10000) },
+          )
+          if (!response.ok) throw new Error('Scoping log unavailable')
+          const page = scopePage.parse(await response.json())
+          if (!mounted.current) return
+          if (
+            page.thread_id !== live.threadId ||
+            page.run_id !== runId ||
+            page.research_id !== research.id ||
+            page.turn_id !== turn.id ||
+            page.next_sequence > page.last_sequence ||
+            page.events.some(
+              (e, j) =>
+                e.run_id !== runId ||
+                e.thread_id !== live.threadId ||
+                e.turn_id !== turn.id ||
+                e.research_id !== research.id ||
+                e.sequence > page.next_sequence ||
+                e.sequence <= (j ? page.events[j - 1].sequence : page.reset ? 0 : sequence),
+            )
+          )
+            throw new Error('Scoping log mismatch')
+          const replay = {
+            sequence: page.next_sequence,
+            journalId: page.journal_id ?? undefined,
+            sealed: page.sealed,
+            gap:
+              page.gap ||
+              page.reset ||
+              (research.status !== 'running' && (!page.sealed || page.status !== 'ready')),
+          }
+          if (!commitRef.current({ ...action, events: page.events, replay }, true)) return
+          sequence = replay.sequence
+          journalId = replay.journalId
+          if (!page.has_more) break
+        }
+      } catch {
+        if (mounted.current && research.status !== 'running')
+          commitRef.current({
+            ...action,
+            events: [],
+            replay: { sequence, journalId, sealed: false, gap: true },
+          })
+      }
+    }
+  }
 
   async function recoverWorkflowEvents(thread: Thread, research: LiveResearch, force: boolean) {
     if (
@@ -561,6 +665,25 @@ export function useLiveResearch(
             events: [event],
           })
         },
+        onScopingEvent: (event) => {
+          if (
+            !mounted.current ||
+            controller.signal.aborted ||
+            !turn.scope ||
+            (research.config.scoping_events_version ??
+              capabilities.current.get(thread.live!.serverUrl)?.scoping_events_version) !== 1
+          )
+            return
+          commitRef.current({
+            type: 'live-scope-events',
+            threadId: thread.id,
+            serverUrl: thread.live!.serverUrl,
+            researchId: research.id,
+            turnId: turn.id,
+            runId: turn.runId!,
+            events: [event],
+          })
+        },
         onReportEvent: (event) => {
           if (!mounted.current || controller.signal.aborted) return
           stream.failures = 0
@@ -640,6 +763,67 @@ export function useLiveResearch(
     if (mounted.current) setSync((previous) => ({ ...previous, [id]: value }))
   }
 
+  async function readNewerProposal(thread: Thread, research: LiveResearch) {
+    const live = thread.live!
+    const snapshot = await api.getState(live)
+    const turnId = snapshot.values.active_turn_id
+    if (
+      !turnId ||
+      snapshot.values.active_research_id !== research.id ||
+      research.turns.some((t) => t.id === turnId)
+    )
+      return false
+    const original = research.turns.at(-1)!
+    const text = snapshot.values.messages?.find(
+      (m) => m.id === turnId && m.type === 'human',
+    )?.content
+    if (typeof text !== 'string') return false
+    const turns = research.turns.slice(0, -1)
+    const next = {
+      ...research,
+      execution: undefined,
+      turns: [
+        ...turns,
+        {
+          id: turnId,
+          text,
+          submittedAt: new Date().toISOString(),
+          transport: 'accepted' as const,
+          selection: original.selection,
+          workflowRef: original.workflowRef,
+          submissionVersion: 1 as const,
+        },
+      ],
+    }
+    const receipt = await submissions.getReceipt(live, next)
+    if (!receipt.scope || receipt.scope.action === 'start' || !receipt.checkpoint_id) return false
+    const exact = await api.getState(live, receipt.checkpoint_id)
+    const latest = current.current.threads.find((t) => t.id === thread.id)?.live?.researches.at(-1)
+    if (!mounted.current || latest?.turns.at(-1)?.id !== original.id) return false
+    const restored = applyReceipt(
+      {
+        ...next,
+        turns: [
+          ...turns,
+          {
+            ...next.turns.at(-1)!,
+            scope: receipt.scope,
+            expectedTurnId: receipt.scope.base_turn_id,
+          },
+        ],
+      },
+      receipt,
+      exact.values,
+    )
+    commitRef.current({ type: 'live', threadId: thread.id, research: restored, submission: true })
+    updateSync(thread.id, {
+      state: 'ready',
+      message: '已读取其他页面提交的新版本，旧版草稿保留在历史提案中。',
+    })
+    await recoverScope(thread, restored)
+    return true
+  }
+
   async function refresh(threadId: string, force = true) {
     if (!mounted.current) return
     if (syncing.current.has(threadId) || sending.current.has(threadId)) return
@@ -655,6 +839,12 @@ export function useLiveResearch(
     syncing.current.add(threadId)
     try {
       if (research.turns.at(-1)!.submissionVersion === 1) {
+        if (
+          research.turns.at(-1)?.scope &&
+          research.turns.at(-1)?.transport === 'rejected' &&
+          (await readNewerProposal(thread, research))
+        )
+          return
         const receipt = await submissions.getReceipt(thread.live, research)
         const snapshot =
           receipt.run && !['blocked', 'rejected'].includes(receipt.status)
@@ -674,6 +864,7 @@ export function useLiveResearch(
           recoverEvents(thread, next, force),
           recoverReports(thread, next, force),
           recoverWorkflowEvents(thread, next, force),
+          recoverScope(thread, next),
         ])
         return
       }
@@ -738,7 +929,7 @@ export function useLiveResearch(
     }
   }
 
-  async function send(thread: Thread, taskId?: string, reply?: string) {
+  async function send(thread: Thread, taskId?: string, reply?: string, operation?: ScopeAction) {
     let config = connection.config
     const live = thread.live
     const prompt = (reply ?? thread.draft).trim()
@@ -798,6 +989,45 @@ export function useLiveResearch(
       }
     }
     const continuing = last?.status === 'awaiting_input'
+    const base = last?.turns.at(-1)
+    let scope: ScopeAction | undefined
+    if (!taskId && continuing && last.turns[0].scope) {
+      if (
+        !base?.proposal ||
+        !config.submission_recovery_version ||
+        (operation && (operation.action === 'start' || operation.base_turn_id !== base.id))
+      ) {
+        sending.current.delete(thread.id)
+        updateSync(thread.id, {
+          state: 'error',
+          message: '无法核对当前提案。请连接支持提案的后端并重新读取。',
+        })
+        return
+      }
+      scope = operation ?? {
+        version: 1,
+        action: 'revise',
+        base_turn_id: base.id,
+        selection: choices(base),
+      }
+    } else if (
+      !continuing &&
+      config.scoping_proposal_version === 1 &&
+      config.submission_recovery_version === 1
+    ) {
+      if (
+        live.workflow &&
+        !live.workflow.document.definition.nodes.some((n) => n.type === 'clarify_with_user')
+      ) {
+        sending.current.delete(thread.id)
+        updateSync(thread.id, {
+          state: 'error',
+          message: '该流程缺少澄清需求步骤。请另开会话选择包含澄清的发布版本。',
+        })
+        return
+      }
+      scope = { version: 1, action: 'start' }
+    }
     const selection = continuing
       ? last.config.selection
       : config.configuration_version === 1 &&
@@ -835,6 +1065,7 @@ export function useLiveResearch(
       submittedAt: new Date().toISOString(),
       transport: 'sending' as const,
       ...(taskId ? { taskId } : {}),
+      ...(scope ? { scope } : {}),
       ...(selection ? { selection: structuredClone(selection) } : {}),
       ...(live.workflow
         ? {
@@ -938,6 +1169,19 @@ export function useLiveResearch(
         error instanceof api.ApiError &&
         ([400, 401, 403, 404, 422].includes(error.status) ||
           (turn.submissionVersion === 1 && error.status === 409))
+      if (rejected && scope && last && continuing && error.status === 400) {
+        commitRef.current({ type: 'live', threadId: thread.id, research: last, submission: true })
+        updateSync(thread.id, { state: 'ready', message: '所选范围无效，请核对提案后再提交。' })
+        return
+      }
+      if (
+        rejected &&
+        scope &&
+        error.status === 409 &&
+        continuing &&
+        (await readNewerProposal(thread, research).catch(() => false))
+      )
+        return
       commitRef.current({
         type: 'live',
         threadId: thread.id,
@@ -951,7 +1195,13 @@ export function useLiveResearch(
             ? [
                 {
                   code: 'submission_rejected',
-                  message: '后端拒绝此次提交，请检查服务配置后新建研究。',
+                  message:
+                    error instanceof submissions.SubmissionError &&
+                    error.reason === 'workflow_scoping_required'
+                      ? '原流程缺少澄清需求步骤，请另开会话选择兼容版本。'
+                      : scope
+                        ? '提案已变化或选择无效。已保留原草稿，请重新读取最新版本。'
+                        : '后端拒绝此次提交，请检查服务配置后新建研究。',
                   node: 'clarify_with_user',
                 },
               ]

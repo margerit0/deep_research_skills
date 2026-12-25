@@ -49,6 +49,27 @@ def record(identity, count=3):
         return events
 
 
+def test_scoping_stream_is_isolated_redacted_and_durable(journal, identity, monkeypatch):
+    from deep_research import scoping_events as scope
+    seen = []
+    def writer(payload):
+        assert payload["type"] == "atlas.scoping_event"
+        assert scope.get_scoping_journal().read(identity)["events"][-1] == payload["event"]
+        seen.append(payload["event"])
+    monkeypatch.setattr(scope, "get_config", lambda: {"configurable": identity.public()})
+    monkeypatch.setattr(scope, "get_stream_writer", lambda: writer)
+    recorder = scope.ScopingEvents(dict(active_research_id=identity.research_id, active_turn_id=identity.turn_id))
+    recorder.emit("query", query="private@example.org")
+    recorder.emit("hit", url="https://example.org/page?key=PRIVATE")
+    recorder.close()
+    assert len(seen) == 2 and "private" not in json.dumps(seen).lower()
+    assert not journal.read(identity)["events"]
+    response = TestClient(atlas_api.app).get(
+        f"/atlas/threads/{identity.thread_id}/runs/{identity.run_id}/scoping-events",
+        params={"turn_id": identity.turn_id, "research_id": identity.research_id, "limit": 1})
+    assert response.json()["events"] == seen[:1]
+
+
 def test_committed_before_streaming_and_observer_failure_is_harmless(journal, identity):
     seen = []
 
