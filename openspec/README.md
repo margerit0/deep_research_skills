@@ -1,0 +1,43 @@
+# Deep Research Agent 行为规范
+
+`specs/` 记录当前可观察行为。按下表查找负责该行为的能力，打开对应的要求和场景，再用右侧的测试或脚本核对实现。一个操作跨越多项能力时，分别检查各自的结果。例如，写作断流后先检查草稿回放，再检查能否恢复执行，最后核对报告是否通过审核。
+
+| 能力 | 目录名 | 测试或实现入口 |
+| --- | --- | --- |
+| [研究会话与业务状态](specs/research-lifecycle/spec.md) | `research-lifecycle` | [test_full_workflow.py](../tests/test_full_workflow.py)、[live.spec.ts](../frontend/tests/live.spec.ts)、[recordings.spec.ts](../frontend/tests/recordings.spec.ts) |
+| [按次配置与模型调用](specs/run-configuration/spec.md) | `run-configuration` | [test_run_configuration.py](../tests/test_run_configuration.py)、[test_research_agent_scope.py](../tests/test_research_agent_scope.py)、[test_structured_output_stream.py](../tests/test_structured_output_stream.py) |
+| [研究约束与证据采集](specs/evidence-collection/spec.md) | `evidence-collection` | [test_research_requirements.py](../tests/test_research_requirements.py)、[test_research_agent_skills.py](../tests/test_research_agent_skills.py)、[test_source_evidence.py](../tests/test_source_evidence.py) |
+| [研究委派与独立 Worker](specs/task-coordination/spec.md) | `task-coordination` | [test_full_workflow.py](../tests/test_full_workflow.py)、[test_research_worker_queue.py](../tests/test_research_worker_queue.py)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
+| [幂等受理与执行恢复](specs/submission-recovery/spec.md) | `submission-recovery` | [test_submission_journal.py](../tests/test_submission_journal.py)、[test_atlas_native_checkpoints.py](../tests/test_atlas_native_checkpoints.py)、[live-submissions.spec.ts](../frontend/tests/live-submissions.spec.ts)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
+| [实时进度与事件回放](specs/event-replay/spec.md) | `event-replay` | [test_event_journal.py](../tests/test_event_journal.py)、[test_report_streaming.py](../tests/test_report_streaming.py)、[live-events.spec.ts](../frontend/tests/live-events.spec.ts)、[live-report.spec.ts](../frontend/tests/live-report.spec.ts) |
+| [报告核验与补证](specs/report-review/spec.md) | `report-review` | [test_report_review.py](../tests/test_report_review.py)、[test_report_review_support.py](../tests/test_report_review_support.py)、[test_submission_journal.py](../tests/test_submission_journal.py)、[test_full_workflow.py](../tests/test_full_workflow.py) |
+| [流程编辑与版本管理](specs/workflow-management/spec.md) | `workflow-management` | [test_workflow_definition.py](../tests/test_workflow_definition.py)、[test_workflow_store.py](../tests/test_workflow_store.py)、[workflow-contract.spec.ts](../frontend/tests/workflow-contract.spec.ts)、[workflow-editor.spec.ts](../frontend/tests/workflow-editor.spec.ts) |
+| [发布流程执行与绑定](specs/workflow-execution/spec.md) | `workflow-execution` | [test_workflow_execution.py](../tests/test_workflow_execution.py)、[test_workflow_factory.py](../tests/test_workflow_factory.py)、[workflow-execution.spec.ts](../frontend/tests/workflow-execution.spec.ts) |
+| [分层评估与结果回读](specs/evaluation/spec.md) | `evaluation` | [run_scoping_eval.py](../scripts/scoping/run_scoping_eval.py)、[fetch_last_eval.py](../scripts/scoping/fetch_last_eval.py)、[test_eval_retry.py](../tests/test_eval_retry.py) |
+| [Skill 优化实验](specs/skill-evolution/spec.md) | `skill-evolution` | [test_skill_evolution.py](../tests/test_skill_evolution.py)、[skill_evolution.py](../scripts/research_agent/skill_evolution.py) |
+
+## 如何使用原有文档
+
+- [工作台接口](../frontend/docs/backend-contract.md)保留请求、回执、事件字段和原生测试步骤。[流程契约](../docs/graph-canvas-editor-contract.md)保留节点目录、约束、错误码和事务细节，[JSON Schema](../docs/contracts/workflow-v1.schema.json)由契约代码生成。
+- [架构决策](../docs/architecture-decisions.md)解释设计依据。[维护手册](../docs/maintenance.md)、[流程操作](../frontend/docs/workflow-editor.md)、[评估操作](../docs/evaluation.md)和 [Skill 实验](../docs/skill-evolution.md)提供运行步骤。
+- [研究任务验收](../docs/super-agent-verification.md)、[前端验收](../frontend/docs/verification.md)和[历史评估](../docs/evaluation-history.md)记录各次验证的实际范围。尚未实现的计划和单次实验结论不写入现行要求。
+
+## 查看与校验
+
+在仓库根目录运行以下命令。已安装 OpenSpec 时可直接使用 `openspec`。本项目用 OpenSpec 2.4.1 验证，未安装 CLI 或本机 Node 版本较低时，可用下方临时命令，首次运行需要 npm 获取依赖。
+
+```powershell
+openspec list --specs
+openspec list
+openspec validate --all --strict
+```
+
+```powershell
+npx.cmd --yes --package=node@22.22.0 --package=@fission-ai/openspec@2.4.1 openspec validate --all --strict
+```
+
+将临时命令末尾的 `validate --all --strict` 换成所需子命令即可。校验检查规范结构，业务行为由上表对应测试验证。
+
+## 修改规范
+
+按 [AGENTS.md](../AGENTS.md) 中的流程操作。进行中的提案、设计、任务和差异规范放在 `changes/<id>/`。完成后归档到 `changes/archive/`，核对合并后的主规范。起始基线直接从已有实现、契约与回归测试整理，不为历史开发补建提案。

@@ -331,6 +331,10 @@ FINAL_REPORT_MODEL=gpt-4o
 
 ### 运行
 
+Windows 用户可直接双击项目根目录的 **`start.cmd`**：脚本会启动后端和前端，在确认接口与代理就绪后打开星图工作台。服务在后台运行，重复启动会复用已就绪的服务；双击 **`stop.cmd`** 可停止脚本启动的进程，研究记录会保留。启动日志位于 `.local/launcher/`。已有依赖直接使用，缺少前端依赖时自动执行 `npm ci`；首次使用仍需配置根目录 `.env` 并安装 uv 和 Node.js 22.12+。启用独立研究 Worker 时，脚本也会启动一个 Worker。
+
+需要手动启动或查看终端输出时，使用以下命令。
+
 在项目根目录启动 LangGraph 本地 API 服务（默认端口 `2024`）：
 
 ```bash
@@ -388,6 +392,8 @@ uv run --locked --extra dev pytest
 ```
 
 ## 开发与维护
+
+[OpenSpec 行为规范](openspec/README.md)按能力列出当前要求、验收场景和测试入口。变更与校验流程见 [AGENTS.md](AGENTS.md)。
 
 - [本地开发与维护](docs/maintenance.md)：配置、网关兼容、重试与评估排障。
 - [架构约定](docs/architecture-decisions.md)：Skills 加载、证据过滤、失败信号和评估边界。

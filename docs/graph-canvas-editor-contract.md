@@ -1,5 +1,7 @@
 # Graph 流程编辑器 v1 契约
 
+行为场景见[流程管理](../openspec/specs/workflow-management/spec.md)与[流程执行](../openspec/specs/workflow-execution/spec.md)。本文保留 v1 数据结构、接口和分阶段验收细节。
+
 冻结日期：2026-11-15（Asia/Shanghai）。用户已对[独立设计稿](graph-canvas-editor-design-review.md)明确回复“确认设计稿”。本契约作为 M2 编辑与版本管理、M3 编译与执行接入的共同依据。
 
 M1 已冻结数据类型、节点目录和校验语义，M2 已实现管理与正式编辑页。M3 已接入真实业务适配、发布上下文、原子受理绑定、父节点事件和正式运行视图，见 [M3 记录](graph-canvas-editor-m3-results.md)。能力根据实际存储、工厂注册、实现和运行时就绪状态分别声明。
@@ -157,7 +159,7 @@ M1 已冻结数据类型、节点目录和校验语义，M2 已实现管理与�
 
 `verify_binding()` 核对 thread、流程／修订引用、执行摘要及兼容版本。完整的旧 v1 归档在编译器不可用时仍可只读查看；执行必须拒绝。更新版本不能代替旧实现。正式受理入口须在创建 run 前完成可执行性校验，避免将 M0 的“创建后 error run”作为产品行为。
 
-恢复白名单仍为 `clarify_with_user/write_research_brief/final_report_generation`。两类扩展节点和研究子图内部均不声明可恢复。M3 扩展 `state_digest()` 时仅在键实际存在时加入 `workflow_binding/organized_notes`，不能用 `.get()` 给旧检查点补 `null`；旧摘要必须保持字节级一致。恢复以精确 checkpoint 和 `input: null` 使用原修订、原输入及原配置。
+常规恢复节点为 `clarify_with_user`、`write_research_brief` 和 `final_report_generation`。`supervisor_subgraph` 另需[验证持久委派记录](../openspec/specs/submission-recovery/spec.md)。不支持从任意内部工具或两个扩展节点继续。M3 扩展 `state_digest()` 时仅在键实际存在时加入 `workflow_binding/organized_notes`，不能用 `.get()` 给旧检查点补 `null`；旧摘要必须保持字节级一致。恢复以精确 checkpoint 和 `input: null` 使用原修订、原输入及原配置。
 
 父节点事件使用 `atlas.workflow_event`，载荷为 `WorkflowNodeEvent`。事件 UUID、归属标识、原生 run、attempt、修订、节点和连续序号必须核对；先持久化再投递。开始／结束编译为系统边界，不创建业务调用或父事件。动态研究员继续使用原事件，不成为设计时节点。前端实际完成状态来自节点事件与检查点，业务成功仍要求研究终态、正确报告归属及有效产物。
 

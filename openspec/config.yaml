@@ -1,0 +1,19 @@
+schema: spec-driven
+
+context: |
+  Language: 简体中文
+  正文使用简体中文，保留 OpenSpec 英文章节标题和 SHALL/MUST、WHEN/THEN。
+  Deep Research Agent 使用 Python、LangGraph、SQLite 和 React/TypeScript。
+  langgraph.json 注册图与 HTTP 入口。能力边界和测试入口见 openspec/README.md。
+  docs/ 与 frontend/docs/ 保留设计理由、接口细节、操作手册及历史验收证据。
+  研究业务状态、原生 run 状态与事件回放相互独立。历史交接不定义新需求。
+
+rules:
+  proposal:
+    - 对照能力索引列出新增及修改的能力，说明影响的入口与兼容范围。
+  specs:
+    - 每项要求描述可观察行为，至少提供一个 WHEN/THEN 场景。涉及失败或恢复时写明保留的成果与禁止重复的动作。
+  design:
+    - 涉及跨端契约或持久化时说明旧客户端、既有检查点和归档修订的兼容方式。
+  tasks:
+    - 列出相关离线测试和文档更新。区分替身验证、真实调用及未验证项。
