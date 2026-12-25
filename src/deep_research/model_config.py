@@ -49,6 +49,8 @@ import os
 import threading
 from typing import Optional
 
+import httpx
+
 from langchain.chat_models import init_chat_model
 from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
@@ -134,7 +136,7 @@ def init_configured_chat_model(*, model: str, model_provider: str, **kwargs) -> 
     if model_provider in {"openai", "xai"} and is_grok_name(model):
         kwargs["streaming"] = True
         kwargs["max_retries"] = 0  # Each application read owns its retry budget.
-        kwargs["timeout"] = 60.0
+        kwargs["timeout"] = httpx.Timeout(connect=10.0, read=240.0, write=60.0, pool=60.0)
     return init_chat_model(model=model, model_provider=model_provider, **kwargs)
 
 

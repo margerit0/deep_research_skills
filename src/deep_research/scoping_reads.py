@@ -13,6 +13,7 @@ from tavily import AsyncTavilyClient
 from tavily.errors import TimeoutError as TavilyTimeout
 
 from deep_research.call_retries import retry_async_read, transient_read
+from deep_research.activity_events import activity_tool
 from deep_research.research_requirements import _PageText, _SourceScope, normalized_url
 from deep_research.scoping_contract import Source, public_url
 
@@ -151,7 +152,7 @@ class Reads:
             self.emit("read" if via == "read" else "hit", url=url)
         return key
 
-    async def perform(self, read):
+    async def perform(self, read, operation="tool_call"):
         if self.remaining <= 0:
             self.limited = True
             return None
@@ -172,11 +173,12 @@ class Reads:
             return await read(left)
 
         try:
-            async with asyncio.timeout(self.remaining):
-                result = await retry_async_read(attempt)
-                left()
-                self.emit("completed", attempts=attempts)
-                return result
+            with activity_tool(operation):
+                async with asyncio.timeout(self.remaining):
+                    result = await retry_async_read(attempt)
+                    left()
+                    self.emit("completed", attempts=attempts)
+                    return result
         except Exception as exc:
             self.limited = True
             reason = (
@@ -200,7 +202,7 @@ class Reads:
                 continue
             self.queries.add(query.casefold())
             self.emit("query", query=query)
-            items = await self.perform(lambda left, query=query: search_once(query, left()))
+            items = await self.perform(lambda left, query=query: search_once(query, left()), "search")
             for item in (items or [])[:3]:
                 try:
                     self.add(item, "search")
@@ -213,7 +215,7 @@ class Reads:
             if url in self.pages:
                 continue
             self.pages.add(url)
-            item = await self.perform(lambda left, url=url: read_once(url, self.scope, left))
+            item = await self.perform(lambda left, url=url: read_once(url, self.scope, left), "read_page")
             if item:
                 self.add(item, "read")
 

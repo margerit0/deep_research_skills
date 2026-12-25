@@ -7,6 +7,7 @@ from typing import TypeVar
 
 import httpx
 import requests
+from deep_research.activity_events import CallStatus, safe_reason
 
 T = TypeVar("T")
 RETRY_DELAYS = (1, 2, 4, 8, 16)
@@ -28,22 +29,30 @@ def transient_read(exc: Exception) -> bool:
 
 def retry_read(read: Callable[[], T], *, retryable=transient_read) -> T:
     """Only the leaf read owns retries. Do not wrap composite tools or dispatch."""
+    status = CallStatus("tool", MAX_ATTEMPTS)
     for delay in RETRY_DELAYS:
         try:
-            return read()
+            with status.reading():
+                return read()
         except Exception as exc:
             if not retryable(exc):
                 raise
+            status.retry(delay, safe_reason(exc))
         time.sleep(delay)
-    return read()
+    with status.reading():
+        return read()
 
 
 async def retry_async_read(read: Callable[[], Awaitable[T]]) -> T:
+    status = CallStatus("tool", MAX_ATTEMPTS)
     for delay in RETRY_DELAYS:
         try:
-            return await read()
+            with status.reading():
+                return await read()
         except Exception as exc:
             if not transient_read(exc):
                 raise
+            status.retry(delay, safe_reason(exc))
         await asyncio.sleep(delay)
-    return await read()
+    with status.reading():
+        return await read()

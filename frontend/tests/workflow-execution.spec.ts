@@ -19,6 +19,7 @@ import {
   workflowPath,
 } from '../src/data/workflowRuntime'
 import { readResearchEvents } from '../src/api/researchStream'
+import type { ActivityEvent } from '../src/data/activityEvents'
 
 const at = '2026-11-15T08:00:00Z'
 const pageErrors = new WeakMap<Page, string[]>()
@@ -534,6 +535,63 @@ test('wrong revision snapshots and events never confirm a report or node', async
     'pending',
   )
   expect(f.submissions).toHaveLength(1)
+})
+
+test('published graph displays model retry on the active plan node', async () => {
+  const { revision, plan } = await published()
+  const { research, thread, receipt, events } = runData(revision)
+  research.status = 'running'
+  research.execution = { ...receipt, status: 'accepted', reason: 'run_running' }
+  const planStart = events.find((e) => e.node_id === plan && e.kind === 'started')!
+  research.workflowStreams = mergeWorkflowEvents(
+    thread,
+    research,
+    receipt.run_id,
+    events.filter((e) => e.sequence <= planStart.sequence),
+  )
+  const first: ActivityEvent = {
+    version: 1,
+    id: crypto.randomUUID(),
+    thread_id: thread.threadId,
+    research_id: research.id,
+    turn_id: receipt.turn_id,
+    run_id: receipt.run_id,
+    sequence: 1,
+    at,
+    node_id: plan,
+    call_id: crypto.randomUUID(),
+    category: 'model',
+    operation: 'model_request',
+    kind: 'running',
+    attempt: 1,
+    max_attempts: 4,
+    elapsed_ms: 0,
+  }
+  research.activityLogs = [
+    {
+      runId: receipt.run_id,
+      sequence: 0,
+      gap: false,
+      sealed: false,
+      unconfirmedBefore: 0,
+      events: [
+        first,
+        { ...first, id: crypto.randomUUID(), sequence: 2, kind: 'failed' },
+        {
+          ...first,
+          id: crypto.randomUUID(),
+          sequence: 3,
+          kind: 'retry_wait',
+          attempt: 2,
+          delay_ms: 1000,
+        },
+      ],
+    },
+  ]
+  const node = getWorkflowNodes(research).find((n) => n.id === plan)!
+  expect(node.status).toBe('running')
+  expect(node.caption).toContain('模型等待第 1 轮重试')
+  expect(node.events.at(-1)![1]).toContain('第 1 轮重试')
 })
 
 test('scoping history stays on clarification and does not inflate research counts', async () => {

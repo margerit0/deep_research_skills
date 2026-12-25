@@ -26,10 +26,22 @@ import {
   type ScopeLog,
 } from '../data/scoping'
 import { eventPageSchema } from '../data/liveSchema'
+import { activityEventSchema, type ActivityEvent, type ActivityLog } from '../data/activityEvents'
 
 const scopePage = eventPageSchema.extend({ events: scopingEventSchema.array().max(100) })
+const activityPage = eventPageSchema.extend({ events: activityEventSchema.array().max(100) })
 
 export type LiveUpdate =
+  | {
+      type: 'live-activity-events'
+      threadId: string
+      serverUrl: string
+      researchId: string
+      turnId: string
+      runId: string
+      events: ActivityEvent[]
+      replay?: Omit<ActivityLog, 'runId' | 'events'>
+    }
   | {
       type: 'live-scope-events'
       threadId: string
@@ -128,6 +140,92 @@ export function useLiveResearch(
   const [reportReplayStates, setReportReplayStates] = useState<Record<string, ReportReplayState>>(
     {},
   )
+
+  async function recoverActivities(thread: Thread, research: LiveResearch) {
+    const live = thread.live
+    const turn = research.turns.at(-1)!
+    if (
+      !live ||
+      (research.config.activity_event_replay_version ??
+        capabilities.current.get(live.serverUrl)?.activity_event_replay_version) !== 1
+    )
+      return
+    const runIds =
+      research.execution?.attempts.map((a) => a.run_id) ?? (turn.runId ? [turn.runId] : [])
+    for (const runId of runIds) {
+      const old = research.activityLogs?.find((l) => l.runId === runId)
+      if (old?.sealed && !old.gap && runId !== (research.execution?.run_id ?? turn.runId)) continue
+      const action = {
+        type: 'live-activity-events' as const,
+        threadId: thread.id,
+        serverUrl: live.serverUrl,
+        researchId: research.id,
+        turnId: turn.id,
+        runId,
+      }
+      let sequence = old?.sequence ?? 0
+      let journalId = old?.journalId
+      try {
+        for (let i = 0; i < 4; i++) {
+          const query = new URLSearchParams({
+            research_id: research.id,
+            turn_id: turn.id,
+            after: String(sequence),
+            limit: '100',
+          })
+          if (journalId) query.set('journal_id', journalId)
+          const response = await fetch(
+            `${live.serverUrl}/atlas/threads/${live.threadId}/runs/${runId}/activity-events?${query}`,
+            { cache: 'no-store', signal: AbortSignal.timeout(10000) },
+          )
+          if (!response.ok) throw new Error('Activity log unavailable')
+          const page = activityPage.parse(await response.json())
+          if (!mounted.current) return
+          if (
+            page.thread_id !== live.threadId ||
+            page.run_id !== runId ||
+            page.research_id !== research.id ||
+            page.turn_id !== turn.id ||
+            page.next_sequence > page.last_sequence ||
+            page.events.some(
+              (e, j) =>
+                e.thread_id !== live.threadId ||
+                e.run_id !== runId ||
+                e.research_id !== research.id ||
+                e.turn_id !== turn.id ||
+                e.sequence > page.next_sequence ||
+                e.sequence <= (j ? page.events[j - 1].sequence : page.reset ? 0 : sequence),
+            )
+          )
+            throw new Error('Activity log mismatch')
+          const replay = {
+            sequence: page.next_sequence,
+            journalId: page.journal_id ?? undefined,
+            sealed: page.sealed,
+            gap: page.gap || page.reset,
+            unconfirmedBefore: page.unconfirmed_before_sequence,
+          }
+          if (!commitRef.current({ ...action, events: page.events, replay }, true)) return
+          sequence = replay.sequence
+          journalId = replay.journalId
+          if (!page.has_more) break
+        }
+      } catch {
+        if (mounted.current)
+          commitRef.current({
+            ...action,
+            events: [],
+            replay: {
+              sequence,
+              journalId,
+              sealed: false,
+              gap: true,
+              unconfirmedBefore: old?.unconfirmedBefore ?? 0,
+            },
+          })
+      }
+    }
+  }
 
   async function recoverScope(thread: Thread, research: LiveResearch) {
     const live = thread.live
@@ -665,6 +763,24 @@ export function useLiveResearch(
             events: [event],
           })
         },
+        onActivityEvent: (event) => {
+          if (
+            !mounted.current ||
+            controller.signal.aborted ||
+            (research.config.activity_events_version ??
+              capabilities.current.get(thread.live!.serverUrl)?.activity_events_version) !== 1
+          )
+            return
+          commitRef.current({
+            type: 'live-activity-events',
+            threadId: thread.id,
+            serverUrl: thread.live!.serverUrl,
+            researchId: research.id,
+            turnId: turn.id,
+            runId: turn.runId!,
+            events: [event],
+          })
+        },
         onScopingEvent: (event) => {
           if (
             !mounted.current ||
@@ -821,6 +937,7 @@ export function useLiveResearch(
       message: '已读取其他页面提交的新版本，旧版草稿保留在历史提案中。',
     })
     await recoverScope(thread, restored)
+    await recoverActivities(thread, restored)
     return true
   }
 
@@ -865,6 +982,7 @@ export function useLiveResearch(
           recoverReports(thread, next, force),
           recoverWorkflowEvents(thread, next, force),
           recoverScope(thread, next),
+          recoverActivities(thread, next),
         ])
         return
       }
@@ -892,6 +1010,7 @@ export function useLiveResearch(
         recoverEvents(thread, next, force),
         recoverReports(thread, next, force),
         recoverWorkflowEvents(thread, next, force),
+        recoverActivities(thread, next),
       ])
     } catch (error) {
       const latest = current.current.threads
@@ -923,6 +1042,7 @@ export function useLiveResearch(
       await Promise.all([
         recoverEvents(thread, research, force),
         recoverWorkflowEvents(thread, research, force),
+        recoverActivities(thread, research),
       ])
     } finally {
       syncing.current.delete(threadId)

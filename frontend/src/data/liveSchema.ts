@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { proposalSchema, scopeSelectionSchema, scopeActionSchema, scopeLogSchema } from './scoping'
+import { activityLogSchema } from './activityEvents'
 import {
   workflowBindingSchema,
   workflowNodeEventSchema,
@@ -36,6 +37,8 @@ export const backendConfigSchema = z.object({
   model_selection: z.literal('server'),
   skills_mode: z.literal('auto'),
   research_events_version: z.literal(1).optional(),
+  activity_events_version: z.literal(1).optional(),
+  activity_event_replay_version: z.literal(1).optional(),
   research_event_replay_version: z.literal(1).optional(),
   report_events_version: z.literal(1).optional(),
   report_event_replay_version: z.literal(1).optional(),
@@ -367,6 +370,7 @@ export const liveResearchSchema = z.object({
   config: backendConfigSchema,
   workflow: workflowRevisionSchema.optional(),
   workflowStreams: z.array(workflowStreamSchema).optional().catch(undefined),
+  activityLogs: z.array(activityLogSchema).optional().catch(undefined),
   organizedNotes: z.string().nullable().optional(),
   turns: z.array(turnSchema).min(1),
   status: researchStatusSchema,

@@ -15,6 +15,7 @@ import { mergeResearchEvents } from '../data/researchEvents'
 import { recoveryScope, savedRecovery } from '../data/eventRecovery'
 import { applyReceipt } from '../data/executionRecovery'
 import { mergeReportEvents } from '../data/reportEvents'
+import type { ActivityLog } from '../data/activityEvents'
 
 export const STORAGE_KEY = 'atlas-workspace:v1'
 type Action =
@@ -196,6 +197,62 @@ function reducer(state: Workspace, action: Action): Workspace {
         live: {
           ...thread.live,
           researches: thread.live.researches.map((r) => (r === run ? { ...r, turns } : r)),
+        },
+      })
+    }
+    case 'live-activity-events': {
+      const target = state.threads.find((t) => t.id === action.threadId)
+      const run = target?.live?.researches.at(-1)
+      const turn = run?.turns.at(-1)
+      if (
+        !target?.live ||
+        target.live.serverUrl !== action.serverUrl ||
+        !run ||
+        run.id !== action.researchId ||
+        turn?.id !== action.turnId ||
+        !(
+          turn.runId === action.runId ||
+          run.execution?.attempts.some((a) => a.run_id === action.runId)
+        )
+      )
+        return state
+      const previous = run.activityLogs?.find((l) => l.runId === action.runId)
+      const log: ActivityLog = {
+        runId: action.runId,
+        events: [],
+        sequence: 0,
+        gap: false,
+        sealed: false,
+        unconfirmedBefore: 0,
+        ...previous,
+        ...action.replay,
+      }
+      log.events = [...(previous?.events ?? [])]
+      for (const event of action.events) {
+        if (
+          event.thread_id !== target.live.threadId ||
+          event.run_id !== action.runId ||
+          event.research_id !== run.id ||
+          event.turn_id !== turn.id
+        )
+          continue
+        const duplicate = log.events.find((e) => e.id === event.id || e.sequence === event.sequence)
+        if (!duplicate) {
+          log.events.push(event)
+          if (!action.replay) log.sealed = false
+        } else if (JSON.stringify(duplicate) !== JSON.stringify(event)) log.conflict = true
+      }
+      if (previous?.conflict) log.conflict = true
+      if (log.conflict) log.gap = true
+      log.events.sort((a, b) => a.sequence - b.sequence)
+      if (log.sealed && log.events.some((e, i) => e.sequence !== i + 1)) log.gap = true
+      if (JSON.stringify(previous) === JSON.stringify(log)) return state
+      const activityLogs = [...(run.activityLogs ?? []).filter((l) => l !== previous), log]
+      return update({
+        ...target,
+        live: {
+          ...target.live,
+          researches: target.live.researches.map((r) => (r === run ? { ...r, activityLogs } : r)),
         },
       })
     }
@@ -382,6 +439,7 @@ function reducer(state: Workspace, action: Action): Workspace {
                   r.id === action.research.id
                     ? {
                         ...action.research,
+                        activityLogs: r.activityLogs,
                         turns: action.research.turns.map((t) => {
                           const old = r.turns.find((o) => o.id === t.id)
                           return old

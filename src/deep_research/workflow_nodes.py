@@ -11,6 +11,7 @@ from langgraph.graph import END
 from langgraph.types import Command, Overwrite
 
 from deep_research.model_transport import invoke_with_stream_retry
+from deep_research.activity_events import capture_activity
 from deep_research.run_configuration import configuration_scope, selected_model
 from deep_research.workflow_contract import is_research_note, message_text
 from deep_research.workflow_definition import NodeDefinition, WorkflowBusinessResult
@@ -175,7 +176,7 @@ def adapt_result(node: NodeDefinition, value) -> BusinessUpdate:
 async def invoke_business(node, state, handler):
     """Execute one configured handler without allowing it to select a successor."""
     kwargs = node.parameters if node.type in {"optimize_plan", "organize_notes"} else {}
-    with configuration_scope(state.get("effective_config")):
+    with configuration_scope(state.get("effective_config")), capture_activity(state, node.id):
         value = (
             await handler(state, **kwargs)
             if inspect.iscoroutinefunction(handler)

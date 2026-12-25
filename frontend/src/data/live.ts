@@ -1,5 +1,6 @@
 import type { GraphValues, LiveResearch } from './liveSchema'
 import { scopeTimeline } from './scoping'
+import { withNodeActivity } from './activityEvents'
 import { sameSelection } from './liveSchema'
 import type { NodeDetail, NodeStatus } from './schema'
 import type { ServerRun } from '../api/langgraph'
@@ -360,5 +361,5 @@ export function getLiveNodes(run?: LiveResearch): NodeDetail[] {
       researcher: false,
     }
   })
-  return [...mainNodes.slice(0, 3), ...getResearcherNodes(run), mainNodes[3]]
+  return [...mainNodes.slice(0, 3), ...getResearcherNodes(run), mainNodes[3]].map((node) => withNodeActivity(run, node))
 }

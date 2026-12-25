@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef } from 'react'
 import type { WorkspaceController } from '../state/useWorkspace'
 import {
   currentLiveNode,
+  getLiveNodes,
   livePhaseText,
   liveStatusText,
   reportDetails,
@@ -210,7 +211,12 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                             : '请在下方回答澄清问题，继续本轮研究。'
                         : run.turns.at(-1)?.transport === 'sending'
                           ? '正在提交研究问题…'
-                          : livePhaseText[run.phase]}
+                          : run.status === 'running'
+                            ? (getLiveNodes(run).find(
+                                (node) =>
+                                  node.status === 'running' && node.caption.includes('请求'),
+                              )?.caption ?? livePhaseText[run.phase])
+                            : livePhaseText[run.phase]}
                   </p>
                   <button
                     type="button"
@@ -287,38 +293,50 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                               onSubmit={(event) => {
                                 event.preventDefault()
                                 const url = new FormData(event.currentTarget).get('source-url')
-                                if (typeof url === 'string') void live.recoverExecution(thread.id, url.trim())
+                                if (typeof url === 'string')
+                                  void live.recoverExecution(thread.id, url.trim())
                               }}
                             >
                               <label>
                                 补充证据链接
-                                <input name="source-url" type="url" pattern="https://.+" required maxLength={2048} />
+                                <input
+                                  name="source-url"
+                                  type="url"
+                                  pattern="https://.+"
+                                  required
+                                  maxLength={2048}
+                                />
                               </label>
-                              <button type="submit" className="cw-quiet"
-                                disabled={controller.storageError || sync?.state === 'loading'}>
+                              <button
+                                type="submit"
+                                className="cw-quiet"
+                                disabled={controller.storageError || sync?.state === 'loading'}
+                              >
                                 添加证据并重审
                               </button>
                             </form>
                           )}
                         {run.execution.recovery.allowed &&
-                          (run.execution.recovery.reason !== 'add_report_evidence' || run.turns.at(-1)?.recoveryRequest) && (
-                          <button
-                            type="button"
-                            className="cw-quiet"
-                            disabled={controller.storageError || sync?.state === 'loading'}
-                            onClick={() => void live.recoverExecution(thread.id)}
-                          >
-                            {run.turns.at(-1)?.recoveryRequest
-                              ? '重试恢复请求'
-                              : run.execution.recovery.reason === 'retry_report_review'
-                                ? '重试审核'
-                                : run.execution.recovery.node === 'final_report_generation'
-                                  ? '继续生成报告'
-                                  : run.execution.recovery.reason === 'continue_without_unknown_tasks'
-                                    ? '跳过回执未知的任务并继续'
-                                    : '从检查点继续'}
-                          </button>
-                        )}
+                          (run.execution.recovery.reason !== 'add_report_evidence' ||
+                            run.turns.at(-1)?.recoveryRequest) && (
+                            <button
+                              type="button"
+                              className="cw-quiet"
+                              disabled={controller.storageError || sync?.state === 'loading'}
+                              onClick={() => void live.recoverExecution(thread.id)}
+                            >
+                              {run.turns.at(-1)?.recoveryRequest
+                                ? '重试恢复请求'
+                                : run.execution.recovery.reason === 'retry_report_review'
+                                  ? '重试审核'
+                                  : run.execution.recovery.node === 'final_report_generation'
+                                    ? '继续生成报告'
+                                    : run.execution.recovery.reason ===
+                                        'continue_without_unknown_tasks'
+                                      ? '跳过回执未知的任务并继续'
+                                      : '从检查点继续'}
+                            </button>
+                          )}
                         <button
                           type="button"
                           className="cw-quiet"

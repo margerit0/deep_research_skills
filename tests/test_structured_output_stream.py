@@ -14,6 +14,7 @@ from deep_research.structured_output_fallback import (
     invoke_with_validated_output, structured_output_strategy,
 )
 from deep_research.state_scope import ResearchQuestion
+from deep_research.model_config import init_configured_chat_model
 
 
 class Brief(BaseModel):
@@ -40,6 +41,39 @@ def model_for(handler, **kwargs):
     return ChatOpenAI(model='z-ai/glm-5.3', api_key='test', base_url='https://model.invalid/v1',
                       http_client=client, max_retries=0,
                       metadata={'structured_output_strategy': 'json_object'}, **kwargs)
+
+
+@pytest.mark.parametrize("strategy", ["native", "json_stream", "json_raw"])
+def test_grok_http_reads_use_240_seconds_in_native_and_compatibility_paths(monkeypatch, strategy):
+    from deep_research import structured_output_fallback as fallback
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    sent = []
+
+    def handler(request):
+        sent.append(request)
+        assert request.extensions["timeout"] == {
+            "connect": 10.0, "read": 240.0, "write": 60.0, "pool": 60.0,
+        }
+        if strategy == "json_raw":
+            return httpx.Response(200, json={"choices": [{"index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": '{"research_brief":"complete"}'}}]})
+        envelope = {"id": "completion", "object": "chat.completion.chunk", "created": 1, "model": "grok-4.7"}
+        body = event({**envelope, "choices": [{"index": 0, "delta": {
+            "role": "assistant", "content": '{"research_brief":"complete"}'}, "finish_reason": None}]})
+        body += event({**envelope, "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})
+        body += "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = init_configured_chat_model(model="grok-4.7", model_provider="openai",
+            api_key="test", base_url="https://model.invalid/v1", http_client=client)
+        if strategy == "json_raw":
+            monkeypatch.setattr(fallback, "OpenAI", lambda **_: model.root_client)
+            result = fallback.invoke_with_raw_http_json_fallback(model, Brief, "question", stream=False)
+        else:
+            options = {"strategy": "json_object"} if strategy == "json_stream" else {}
+            result = invoke_with_validated_output(model, Brief, "question", **options)
+    assert result.research_brief == "complete" and len(sent) == 1
 
 
 def test_json_object_uses_one_streamed_request_and_keeps_model_options():

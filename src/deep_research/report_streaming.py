@@ -25,6 +25,7 @@ from tenacity import (
 )
 
 from deep_research.event_journal import EventIdentity, EventJournal, journal_path
+from deep_research.activity_events import CallStatus
 from deep_research.model_transport import GROK_MODEL_ATTEMPTS, IncompleteModelStream, is_grok_model, retryable_model_read
 from deep_research.workflow_contract import is_research_note
 
@@ -324,17 +325,20 @@ async def stream_final_report(model, messages, state, *, review=None):
         for revision in range(2):
             if generated >= writing_attempts:
                 raise ValueError("Writing budget exhausted before revision")
+            status = CallStatus("model", writing_attempts - generated, "report_generation")
             async for attempt in AsyncRetrying(
                 stop=stop_after_attempt(writing_attempts - generated),
                 wait=wait_exponential_jitter(),
                 retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
                 reraise=True,
+                before_sleep=status.before_sleep,
             ):
                 with attempt:
                     generated += 1
                     recorder.start()
                     try:
-                        report = await write_report_draft(model, messages, recorder)
+                        with status.reading():
+                            report = await write_report_draft(model, messages, recorder)
                     except BaseException:
                         recorder.emit("failed")
                         raise

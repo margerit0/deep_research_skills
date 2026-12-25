@@ -54,6 +54,7 @@ from deep_research.workflow_contract import (
 )
 from deep_research.source_evidence import capture_source_evidence, merge_source_evidence
 from deep_research.call_retries import retry_read
+from deep_research.activity_events import activity_tool
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +126,7 @@ def _invoke_tool(name, args, constraints):
     query = args.get("query" if name == "tavily_search" else "skill_name")
     emit_research_event("tool_started", tool=name, query=query)
     try:
-        with source_scope(constraints) as audit:
+        with source_scope(constraints) as audit, activity_tool(name):
             # Search retries each HTTP read separately, including specified pages.
             tool = tools_by_name[name]
             observation = tool.invoke(args) if name == "tavily_search" else retry_read(

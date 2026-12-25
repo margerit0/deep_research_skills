@@ -80,17 +80,22 @@ class _DecisionBudget:
 
     def __init__(self):
         self.attempts = 0
+        from deep_research.activity_events import CallStatus
+        self.status = CallStatus("model", MAX_ATTEMPTS)
 
     def read(self, request):
         while self.attempts < MAX_ATTEMPTS:
             self.attempts += 1
             try:
-                return request()
+                with self.status.reading():
+                    return request()
             except Exception as exc:
                 if self.attempts == MAX_ATTEMPTS or not (
                     _retryable_json_read(exc) or transient_read(exc)
                 ):
                     raise
+                from deep_research.activity_events import safe_reason
+                self.status.retry(RETRY_DELAYS[self.attempts - 1], safe_reason(exc))
             time.sleep(RETRY_DELAYS[self.attempts - 1])
         raise RuntimeError("Structured request budget exhausted")
 
@@ -138,6 +143,7 @@ def invoke_with_validated_output(model, schema: type[StructuredResponseT], promp
         except (ValidationError, OutputParserException, json.JSONDecodeError) as exc:
             if correction == 2 or budget.attempts >= MAX_ATTEMPTS:
                 raise ValueError("Structured response failed validation") from None
+            budget.status.retry(reason="validation")
             current = prompt + "\n\n" + _correction_feedback(schema, exc)
     raise AssertionError("Unreachable: validation exhausted")
 
@@ -446,7 +452,8 @@ def invoke_with_raw_http_json_fallback(
             temperature=0.0,
             extra_body=extra_body,
             response_format={"type": "json_object"},
-            timeout=300,
+            timeout=(base.request_timeout if is_grok_model(model) and isinstance(base, ChatOpenAI)
+                     and base.request_timeout is not None else 300),
         )
         if streaming:
             if isinstance(base, ChatOpenAI):
@@ -470,7 +477,7 @@ def invoke_with_raw_http_json_fallback(
         else:
             def read_raw():
                 return client.chat.completions.with_raw_response.create(**request_options)
-            raw_response = _budget.read(read_raw) if _budget else read_raw()
+            raw_response = _budget.read(read_raw) if _budget else retry_grok_read(model, read_raw, retryable=lambda _: False)
             response_dict = json.loads(raw_response.content.decode("utf-8"))
 
         choices = response_dict.get("choices")
@@ -605,7 +612,7 @@ def invoke_with_structured_output_fallback(
                     return complete_grok_message(message) if grok else message
 
                 return schema.model_validate_json(extract_message_text(_budget.read(read_text)))
-            raw_response = invoke_with_stream_retry(fallback_model, messages) if grok else fallback_model.invoke(messages)
+            raw_response = invoke_with_stream_retry(fallback_model, messages) if grok else retry_grok_read(fallback_model, lambda: fallback_model.invoke(messages))
             raw_text = extract_message_text(raw_response)
             return schema.model_validate_json(extract_json_object(raw_text))
         except Exception as exc:

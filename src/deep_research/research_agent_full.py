@@ -24,6 +24,7 @@ from deep_research.research_agent_scope import (
 )
 from deep_research.state_scope import AgentInputState, AgentState
 from deep_research.event_journal import EventIdentity
+from deep_research.activity_events import CallStatus
 from deep_research.submission_journal import (
     SubmissionConflict, accepted_configuration, guard_execution,
     report_review_source, report_review_step_store,
@@ -516,9 +517,10 @@ async def retry_report_review(state, thread_id, parent, attempt):
                         state.get("source_evidence", []), state.get("sources", []),
                     )),
                 ]
-                revised = await write_report_draft(
-                    writer, revision_messages(messages, candidate, decision, report_state), recorder,
-                )
+                with CallStatus("model", 1, "report_generation").reading():
+                    revised = await write_report_draft(
+                        writer, revision_messages(messages, candidate, decision, report_state), recorder,
+                    )
                 steps(prefix + ":finished", {
                     "report": revised,
                     "sha256": hashlib.sha256(revised.encode()).hexdigest(),

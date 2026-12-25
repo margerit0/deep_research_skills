@@ -13,6 +13,7 @@ from langchain_core.runnables.base import RunnableBindingBase
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIError, APIStatusError
 from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
+from deep_research.activity_events import CallStatus, observe_runnable_retry, safe_reason
 
 
 GROK_MODEL_ATTEMPTS = 4
@@ -54,9 +55,14 @@ def grok_retry_options(*, retryable=retryable_model_read):
 
 def retry_grok_read(model, read, *, retryable=retryable_model_read):
     """Retry one buffered model read without replaying its dependent actions."""
-    if not is_grok_model(model):
-        return read()
-    return Retrying(**grok_retry_options(retryable=retryable))(read)
+    grok = is_grok_model(model)
+    status = CallStatus("model", GROK_MODEL_ATTEMPTS if grok else 1)
+    def observed():
+        with status.reading():
+            return read()
+    if not grok:
+        return observed()
+    return Retrying(**grok_retry_options(retryable=retryable), before_sleep=status.before_sleep)(observed)
 
 
 def complete_grok_message(response):
@@ -75,27 +81,34 @@ def streaming_options(model) -> dict:
 def invoke_with_stream_retry(model, messages):
     options = streaming_options(model)
     if not is_grok_model(model):
-        return model.invoke(messages, **options)
+        if observed := observe_runnable_retry(model, messages, options):
+            return observed()
+        return retry_grok_read(model, lambda: model.invoke(messages, **options))
     return retry_grok_read(model, lambda: complete_grok_message(model.invoke(messages, **options)))
 
 
 async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None):
     """Retry a buffered response before any tools or audit actions are dispatched."""
     if is_grok_model(model):
+        status = CallStatus("model", GROK_MODEL_ATTEMPTS)
         async def read():
             if before_attempt is not None:
                 before_attempt()
-            return complete_grok_message(await model.ainvoke(messages, **streaming_options(model)))
+            with status.reading():
+                return complete_grok_message(await model.ainvoke(messages, **streaming_options(model)))
 
-        return await AsyncRetrying(**grok_retry_options())(read)
+        return await AsyncRetrying(**grok_retry_options(), before_sleep=status.before_sleep)(read)
 
+    status = CallStatus("model", 2)
     for attempt in range(2):
         if before_attempt is not None:
             before_attempt()
         try:
-            return await model.ainvoke(messages, **streaming_options(model))
-        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout):
+            with status.reading():
+                return await model.ainvoke(messages, **streaming_options(model))
+        except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout) as exc:
             if attempt:
                 raise
             logging.getLogger(__name__).warning("Buffered model stream interrupted; retrying once")
+            status.retry(1, safe_reason(exc))
             await asyncio.sleep(1)

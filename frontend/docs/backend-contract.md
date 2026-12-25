@@ -1,5 +1,15 @@
 # 星图工作台后端接口约定 · v1
 
+## 运行调用状态
+
+Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HTTP 调用策略，不改变事件格式、前端观察超时、重试次数或研究业务终态。原生与配置模型的 JSON 兼容读取、按次选择及恢复采用同一设置。已有后端需重启以重新构造模型。
+
+`GET /atlas/config` 的 `activity_events_version: 1` 声明独立的 `atlas.activity_event`，与现有事件共用原生 `custom` SSE。`activity_event_replay_version: 1` 声明 GET `/atlas/threads/{thread_id}/runs/{run_id}/activity-events`，分页参数及返回 envelope 沿用研究事件回放，日志和序号独立。旧服务未声明能力时，工作台继续展示原有阶段状态。
+
+事件包含 `version: 1`、事件 UUID `id`、`thread_id/research_id/turn_id/run_id`、单调 `sequence`、UTC `at`、父节点 `node_id`、调用 UUID `call_id`、可选研究员 `task_id`。`category` 为 `model/tool`，`operation` 为 `model_request/search/read_page/load_skill/think_tool/tool_call/report_generation`，`kind` 为 `running/retry_wait/finished/failed`。数值字段为含首次请求的 `attempt`、该逻辑调用上限 `max_attempts` 和调用累计 `elapsed_ms`；退避等待可包含 `delay_ms`，安全原因只允许 `timeout/connection/validation/unavailable/cancelled`。已知等待时长来自实际重试器，未知时不显示秒数。
+
+工作台显示的重试轮次为 `attempt - 1`，与研究轮次、提交恢复 attempt 和报告修订分开。次数记录应用层读取；已配置的 LangChain 压缩重试逐次观察，供应商 SDK 内部未公开的自动重试不推算。日志先提交再发送；观察或存储故障不改变调用预算和错误传播。前端按执行归属及 UUID/序号去重并持久化，刷新与回放只观察已有 run。只允许当前 run、业务运行中且记录连续可信的调用覆盖节点状态；旧捕获、缺口、已关闭捕获、结束或中断状态仅保留历史。事件不包含输入、模型推理、工具正文、网关地址、凭据或供应商异常正文。
+
 ## 研究范围提案
 
 提案提交的回执包含原 `scope`。发生跨页面冲突时，客户端回读最新 turn 的回执与精确终态检查点，旧草稿只保留在原版本。回读本身不发送提案操作。

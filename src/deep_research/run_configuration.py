@@ -258,18 +258,19 @@ def configuration_scope(snapshot):
 
 
 def configured_node(function):
+    from deep_research.activity_events import capture_activity
     if inspect.iscoroutinefunction(function):
 
         @wraps(function)
         async def async_node(state):
-            with configuration_scope(state.get("effective_config")):
+            with configuration_scope(state.get("effective_config")), capture_activity(state, function.__name__):
                 return await function(state)
 
         return async_node
 
     @wraps(function)
     def sync_node(state):
-        with configuration_scope(state.get("effective_config")):
+        with configuration_scope(state.get("effective_config")), capture_activity(state, function.__name__):
             return function(state)
 
     return sync_node

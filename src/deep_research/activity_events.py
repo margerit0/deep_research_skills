@@ -1,0 +1,174 @@
+"""Safe observations of application reads; never change execution or retry policy."""
+
+import os
+import threading
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from langgraph.config import get_config, get_stream_writer
+
+from deep_research.event_journal import EventIdentity, EventJournal, journal_path
+
+OPERATIONS = {"model_request", "search", "read_page", "load_skill", "think_tool", "tool_call", "report_generation"}
+_recorder = ContextVar("atlas_activity_recorder", default=None)
+_tool = ContextVar("atlas_activity_tool", default="tool_call")
+
+
+def get_activity_journal():
+    path = journal_path()
+    if path is None:
+        return None
+    days = int(os.getenv("ATLAS_EVENT_RETENTION_DAYS", "30"))
+    if not 1 <= days <= 3650:
+        raise ValueError("Invalid activity retention")
+    return EventJournal(path.with_name("atlas-activity-events.sqlite3"), retention_seconds=days * 86400)
+
+
+class ActivityRecorder:
+    def __init__(self, identity, node_id, writer):
+        self.identity, self.node_id, self.writer = identity, node_id, writer
+        self.sequence, self.gap, self.journal = 0, False, None
+        self.lock = threading.Lock()
+        try:
+            self.journal = get_activity_journal()
+            if self.journal:
+                self.sequence = self.journal.begin(identity)
+        except Exception:
+            self.journal, self.gap = None, True
+
+    def emit(self, call, kind, *, delay=0, reason=None):
+        with self.lock:
+            self.sequence += 1
+            event = dict(version=1, id=str(uuid4()), **self.identity.public(),
+                         sequence=self.sequence, at=datetime.now(UTC).isoformat(),
+                         node_id=self.node_id, call_id=call.id, kind=kind,
+                         operation=call.operation, category=call.category,
+                         attempt=call.attempt + (kind == "retry_wait"),
+                         max_attempts=call.maximum,
+                         elapsed_ms=max(0, int((time.monotonic() - call.started) * 1000)))
+            if call.task_id:
+                event["task_id"] = call.task_id
+            if kind == "retry_wait" and delay is not None:
+                event["delay_ms"] = max(0, int(delay * 1000))
+            if reason in {"timeout", "connection", "validation", "unavailable", "cancelled"}:
+                event["reason"] = reason
+            if self.journal:
+                try:
+                    self.journal.append(self.identity, event)
+                except Exception:
+                    self.gap = True
+            try:
+                self.writer({"type": "atlas.activity_event", "event": event})
+            except Exception:
+                pass
+
+    def close(self):
+        if self.journal:
+            try:
+                self.journal.finish(self.identity, self.sequence, gap=self.gap)
+            except Exception:
+                pass
+
+
+@contextmanager
+def capture_activity(state, node_id):
+    if _recorder.get() is not None:
+        yield
+        return
+    try:
+        ids = get_config().get("configurable", {})
+        identity = EventIdentity(str(ids["thread_id"]), str(ids["run_id"]),
+                                 state["active_research_id"], state["active_turn_id"])
+        writer = get_stream_writer()
+    except (RuntimeError, KeyError):
+        yield
+        return
+    recorder = ActivityRecorder(identity, node_id, writer)
+    token = _recorder.set(recorder)
+    try:
+        yield
+    finally:
+        recorder.close()
+        _recorder.reset(token)
+
+
+@contextmanager
+def activity_tool(name):
+    operation = {"tavily_search": "search"}.get(name, name)
+    token = _tool.set(operation if operation in OPERATIONS else "tool_call")
+    try:
+        yield
+    finally:
+        _tool.reset(token)
+
+
+def safe_reason(exc):
+    name = type(exc).__name__.lower()
+    if not isinstance(exc, Exception):
+        return "cancelled"
+    if "timeout" in name:
+        return "timeout"
+    if any(part in name for part in ("connection", "network", "protocol", "readerror")):
+        return "connection"
+    return "unavailable"
+
+
+class CallStatus:
+    def __init__(self, category, maximum, operation=None):
+        self.recorder = _recorder.get()
+        self.category, self.maximum = category, maximum
+        self.operation = operation or ("model_request" if category == "model" else _tool.get())
+        self.id, self.attempt, self.started = str(uuid4()), 0, time.monotonic()
+        from deep_research.research_events import current_research_task_id
+        self.task_id = current_research_task_id()
+
+    def emit(self, kind, **details):
+        if self.recorder:
+            self.recorder.emit(self, kind, **details)
+
+    @contextmanager
+    def reading(self):
+        self.attempt += 1
+        self.emit("running")
+        try:
+            yield
+        except BaseException as exc:
+            self.emit("failed", reason=safe_reason(exc))
+            raise
+        else:
+            self.emit("finished")
+
+    def retry(self, delay=0, reason="unavailable"):
+        self.emit("retry_wait", delay=delay, reason=reason)
+
+    def before_sleep(self, retry_state):
+        self.retry(retry_state.next_action.sleep, safe_reason(retry_state.outcome.exception()))
+
+
+def observe_runnable_retry(model, messages, options):
+    """Keep LangChain's existing retry wrapper, observing each bound invocation."""
+    if _recorder.get() is None:
+        return None
+    from langchain_core.runnables.retry import RunnableRetry
+    if not isinstance(model, RunnableRetry):
+        return None
+    status = CallStatus("model", model.max_attempt_number)
+
+    def started(_run):
+        status.attempt += 1
+        status.emit("running")
+
+    def failed(_run):
+        status.emit("failed", reason="unavailable")
+        # The project's compression wrappers retry all Exceptions. Other
+        # predicates cannot be inferred from a listener's safe run metadata.
+        if model.retry_exception_types == (Exception,) and status.attempt < status.maximum:
+            status.retry(None)
+
+    observed = model.model_copy(update={"bound": model.bound.with_listeners(
+        on_start=started, on_end=lambda _: status.emit("finished"), on_error=failed,
+    )})
+    return lambda: observed.invoke(messages, **options)

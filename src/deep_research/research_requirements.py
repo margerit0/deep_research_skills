@@ -342,8 +342,10 @@ class _PageText(HTMLParser):
 
 
 def read_specified_source(url, scope):
+    from deep_research.activity_events import activity_tool
     try:
-        return retry_read(lambda: _read_specified_once(url, scope))
+        with activity_tool("read_page"):
+            return retry_read(lambda: _read_specified_once(url, scope))
     except (requests.RequestException, ConnectionError, TimeoutError) as exc:
         status = getattr(getattr(exc, "response", None), "status_code", None)
         return None, "source_http_error" if status else "source_unverified", status

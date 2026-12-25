@@ -72,10 +72,12 @@ tavily_client = TavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None)
 
 def _tavily_search_with_retry(query: str, **kwargs) -> dict:
     """每个查询独立退避，不重放已完成的搜索或页面摘要。"""
-    return retry_read(
-        lambda: tavily_client.search(query, **kwargs),
-        retryable=lambda exc: isinstance(exc, TavilyTimeoutError) or transient_read(exc),
-    )
+    from deep_research.activity_events import activity_tool
+    with activity_tool("search"):
+        return retry_read(
+            lambda: tavily_client.search(query, **kwargs),
+            retryable=lambda exc: isinstance(exc, TavilyTimeoutError) or transient_read(exc),
+        )
 
 def tavily_search_multiple(
     search_queries: List[str], 

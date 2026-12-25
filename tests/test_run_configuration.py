@@ -211,8 +211,13 @@ def test_grok_streaming_is_enabled_for_startup_and_restored_models(directory, mo
         restored = config.selected_model("SCOPING", None)
         assert initial.streaming is restored.streaming is True
         assert initial.max_retries == restored.max_retries == 0
+        assert initial.timeout.read == restored.timeout.read == 240.0
+        assert initial.timeout.connect == restored.timeout.connect == 10.0
+        assert initial.timeout.write == restored.timeout.write == 60.0
+        assert initial.timeout.pool == restored.timeout.pool == 60.0
         config.selected_model("SUPERVISOR", None)
         assert "streaming" not in factory.call_args.kwargs
+        assert "timeout" not in factory.call_args.kwargs
 
 
 def test_summary_output_strategy_is_pinned_and_only_used_for_summaries(directory, monkeypatch):

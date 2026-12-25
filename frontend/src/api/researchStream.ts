@@ -4,6 +4,7 @@ import type { LiveThread, ResearchEvent, ReportEvent } from '../data/liveSchema'
 import { ApiError } from './errors'
 import { workflowNodeEventSchema } from '../data/workflowSchema'
 import type { WorkflowNodeEvent } from '../data/workflowSchema'
+import { activityEventSchema, type ActivityEvent } from '../data/activityEvents'
 
 interface StreamOptions {
   signal: AbortSignal
@@ -14,6 +15,7 @@ interface StreamOptions {
   onReportEvent?: (event: ReportEvent) => void
   onScopingEvent?: (event: ScopingEvent) => void
   onWorkflowEvent?: (event: WorkflowNodeEvent) => void
+  onActivityEvent?: (event: ActivityEvent) => void
 }
 
 // Joining is read-only. Disconnecting this observer never cancels the research.
@@ -46,7 +48,7 @@ export async function readResearchEvents(
   body: ReadableStream<Uint8Array>,
   options: Pick<
     StreamOptions,
-    'onCursor' | 'onEvent' | 'onReportEvent' | 'onWorkflowEvent' | 'onScopingEvent'
+    'onCursor' | 'onEvent' | 'onReportEvent' | 'onWorkflowEvent' | 'onScopingEvent' | 'onActivityEvent'
   >,
 ) {
   const reader = body.getReader()
@@ -75,6 +77,16 @@ export async function readResearchEvents(
               payload = JSON.parse(data.join('\n'))
             } catch {
               /* Ignore malformed custom events. */
+            }
+            if (
+              payload &&
+              typeof payload === 'object' &&
+              'type' in payload &&
+              payload.type === 'atlas.activity_event' &&
+              'event' in payload
+            ) {
+              const parsed = activityEventSchema.safeParse(payload.event)
+              if (parsed.success) options.onActivityEvent?.(parsed.data)
             }
             if (
               payload &&

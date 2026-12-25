@@ -21,6 +21,7 @@ from deep_research.event_journal import EventIdentity, get_event_journal
 from deep_research.model_config import MODEL_ROLES, public_model_config
 from deep_research.report_streaming import get_report_journal
 from deep_research.scoping_events import get_scoping_journal
+from deep_research.activity_events import get_activity_journal
 from deep_research.submission_api import get_receipt, recover, submit
 from deep_research.workflow_api import routes as workflow_routes
 from deep_research.workflow_events import events as workflow_events
@@ -31,6 +32,9 @@ from deep_research.workflow_store import get_workflow_store
 async def config(request):
     """Expose the running process's model identities and supported controls."""
     payload = public_model_config()
+    payload["activity_events_version"] = 1
+    if payload.get("research_event_replay_version") == 1:
+        payload["activity_event_replay_version"] = 1
     if len(payload["models"]) != len(MODEL_ROLES):
         return JSONResponse(
             {"detail": "Research models are not ready."}, status_code=503
@@ -80,6 +84,7 @@ async def events(request):
         journal = {
             "report-events": get_report_journal,
             "scoping-events": get_scoping_journal,
+            "activity-events": get_activity_journal,
         }.get(request.url.path.rsplit("/", 1)[-1], get_event_journal)()
         if journal is None:
             return JSONResponse(
@@ -113,6 +118,7 @@ app = Starlette(
     routes=[
         *workflow_routes,
         Route("/atlas/config", config, methods=["GET"]),
+        Route("/atlas/threads/{thread_id}/runs/{run_id}/activity-events", events, methods=["GET"]),
         Route(
             "/atlas/threads/{thread_id:uuid}/submissions/{turn_id:uuid}",
             submit,

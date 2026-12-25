@@ -245,3 +245,8 @@ def emit_research_event(kind: EventKind, **details) -> None:
     recorder, task = _recorder.get(), _task.get()
     if recorder is not None and task is not None:
         recorder.record(task, kind, **details)
+
+
+def current_research_task_id():
+    task = _task.get()
+    return task.id if task else None

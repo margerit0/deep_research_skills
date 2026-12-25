@@ -1,5 +1,6 @@
 import type { LiveResearch, LiveThread, WorkflowStream } from './liveSchema'
 import { scopeTimeline } from './scoping'
+import { withNodeActivity } from './activityEvents'
 import type { NodeDetail, NodeStatus } from './schema'
 import { getResearcherNodes } from './researchEvents'
 import { workflowNodeEventSchema } from './workflowSchema'
@@ -341,5 +342,5 @@ export function getWorkflowNodes(
       ],
     }
   })
-  return [...nodes, ...getResearcherNodes(research)]
+  return [...nodes, ...getResearcherNodes(research)].map((node) => withNodeActivity(research, node))
 }
