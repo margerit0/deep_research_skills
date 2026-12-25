@@ -34,6 +34,7 @@ from deep_research.structured_output_fallback import model_connection
 
 @pytest.fixture
 def directory(monkeypatch, tmp_path):
+    monkeypatch.delenv("ATLAS_MODEL_CATALOG", raising=False)
     monkeypatch.setattr(config, "archive_path", lambda: tmp_path / "configs.sqlite3")
     monkeypatch.setattr(config, "_definitions", {})
     monkeypatch.setattr(config, "_defaults", {})
@@ -311,6 +312,61 @@ def test_direct_model_does_not_inherit_new_global_gateway(monkeypatch):
         root_client=SimpleNamespace(base_url=URL("https://api.openai.com/v1/")),
     )
     assert model_connection(model)[0] == "https://api.openai.com/v1/"
+
+
+def test_additional_responses_model_is_selectable_and_restored(directory, monkeypatch):
+    entry = {"model": "deepseek-v4.1-flash-1017", "provider": "openai-responses",
+             "base_url": "https://responses.invalid/v1", "key_env": "FIXTURE_RESPONSES_KEY"}
+    monkeypatch.setenv("FIXTURE_RESPONSES_KEY", "separate-credential")
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([entry]))
+    expanded = config.catalog()
+    assert expanded["defaults"] == directory["defaults"]
+    added = next(item for item in expanded["models"] if item["model"] == entry["model"])
+    assert set(added) == {"id", "model", "provider", "max_tokens"}
+    chosen = selection(directory)
+    chosen["models"]["SCOPING"] = added["id"]
+    snapshot = config.resolve_selection(chosen)
+    assert "separate-credential" not in json.dumps(snapshot)
+    assert "responses.invalid" not in json.dumps(snapshot)
+    assert "FIXTURE_RESPONSES_KEY" not in json.dumps(snapshot)
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", "[]")
+    monkeypatch.setattr(config, "_definitions", {})
+    factory = Mock(side_effect=lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setattr(model_config, "init_chat_model", factory)
+    with config.configuration_scope(snapshot):
+        restored = config.selected_model("SCOPING", None)
+    assert restored.model_provider == "openai"
+    assert restored.use_responses_api is True and restored.output_version == "responses/v1"
+    assert restored.base_url == entry["base_url"] and restored.api_key == "separate-credential"
+    assert restored.max_retries == 0
+    monkeypatch.setattr(config, "_models", {})
+    monkeypatch.delenv("FIXTURE_RESPONSES_KEY")
+    with config.configuration_scope(snapshot), pytest.raises(config.ConfigurationError, match="credential"):
+        config.selected_model("SCOPING", None)
+    assert factory.call_count == 1
+
+
+def test_responses_protocol_is_pinned_for_startup(directory, monkeypatch):
+    monkeypatch.setenv("SCOPING_MODEL", "fixture/responses")
+    monkeypatch.setenv("SCOPING_PROVIDER", "openai-responses")
+    monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
+    constructed = model_config.get_chat_model("SCOPING")
+    assert constructed.model_provider == "openai" and constructed.use_responses_api is True
+    original = config.catalog()["defaults"]["SCOPING"]
+    monkeypatch.setenv("SCOPING_PROVIDER", "openai")
+    model_config.get_chat_model("SCOPING")
+    assert config.catalog()["defaults"]["SCOPING"] != original
+
+
+def test_additional_model_requires_credential_and_rejects_raw_keys(directory, monkeypatch):
+    entry = {"model": "fixture/new", "provider": "openai-responses", "key_env": "MISSING_FIXTURE_KEY"}
+    monkeypatch.delenv("MISSING_FIXTURE_KEY", raising=False)
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([entry]))
+    assert config.catalog()["models"] == directory["models"]
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([{**entry, "api_key": "PRIVATE"}]))
+    with pytest.raises(config.ConfigurationError, match="model_catalog_invalid") as caught:
+        config.catalog()
+    assert "PRIVATE" not in str(caught.value)
 
 
 def test_clarification_preserves_snapshot_without_refreshing_defaults(

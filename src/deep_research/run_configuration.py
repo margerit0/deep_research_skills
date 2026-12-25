@@ -38,6 +38,15 @@ class ConfigurationError(ValueError):
     """Unknown, changed or unsupported configuration."""
 
 
+class CatalogModel(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    model: str = Field(min_length=1)
+    provider: str = Field(default="openai", min_length=1)
+    base_url: str | None = None
+    key_env: str = Field(pattern=r"^[A-Z][A-Z0-9_]*$")
+    max_tokens: int | None = Field(default=None, gt=0)
+
+
 class SkillsSelection(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     mode: str = Field(pattern="^(auto|manual)$")
@@ -133,8 +142,24 @@ def catalog():
     from deep_research.skills_loader import SKILLS_METADATA
 
     entries = []
-    for identifier in dict.fromkeys(_defaults.values()):
-        definition = archive(identifier, _definitions[identifier])
+    definitions = {
+        identifier: _definitions[identifier]
+        for identifier in dict.fromkeys(_defaults.values())
+    }
+    try:
+        configured = json.loads(os.getenv("ATLAS_MODEL_CATALOG") or "[]")
+        if not isinstance(configured, list):
+            raise ValueError("Expected a model list")
+        additional = [CatalogModel.model_validate(item) for item in configured]
+    except ValueError:
+        raise ConfigurationError("model_catalog_invalid") from None
+    for item in additional:
+        if not os.getenv(item.key_env):
+            continue
+        definition = {"kind": "model", **item.model_dump(), "temperature": 0.0}
+        definitions[revision(definition)] = definition
+    for identifier, definition in definitions.items():
+        definition = archive(identifier, definition)
         entries.append(
             {
                 "id": identifier,
@@ -175,7 +200,7 @@ def resolve_selection(value=None):
         }
     )
     if any(
-        identifier not in _defaults.values()
+        identifier not in {item["id"] for item in directory["models"]}
         for identifier in selection["models"].values()
     ):
         raise ConfigurationError("model_configuration_unknown")
@@ -305,6 +330,8 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 kwargs["base_url"] = definition["base_url"]
             if credential := os.getenv(definition["key_env"]):
                 kwargs["api_key"] = credential
+            elif definition["provider"] == "openai-responses":
+                raise ConfigurationError("model_credential_unavailable")
             if definition["max_tokens"] is not None:
                 kwargs["max_tokens"] = definition["max_tokens"]
             if role in ("RESEARCHER", "SUMMARIZATION", "COMPRESSION"):

@@ -132,7 +132,16 @@ def get_agent_rate_limiter() -> Optional[InMemoryRateLimiter]:
 
 
 def init_configured_chat_model(*, model: str, model_provider: str, **kwargs) -> BaseChatModel:
-    """Use streamed transport for Grok, including buffered and restored calls."""
+    """Apply protocol rules to startup, selected and restored models."""
+    if model_provider == "openai-responses":
+        from deep_research.responses_compat import AsyncResponsesClient, ResponsesClient
+        model_provider = "openai"
+        kwargs["use_responses_api"] = True
+        kwargs["output_version"] = "responses/v1"
+        if "http_client" not in kwargs:
+            kwargs["http_client"] = ResponsesClient()
+        if "http_async_client" not in kwargs:
+            kwargs["http_async_client"] = AsyncResponsesClient()
     if model_provider in {"openai", "xai"} and is_grok_name(model):
         kwargs["streaming"] = True
         kwargs["max_retries"] = 0  # Each application read owns its retry budget.

@@ -18,7 +18,7 @@ from deep_research.call_retries import MAX_ATTEMPTS, RETRY_DELAYS, transient_rea
 from deep_research.review_diagnostics import safe_provider_error
 from deep_research.model_transport import (
     TRANSIENT_STREAM_ERROR_CODES, complete_grok_message, invoke_with_stream_retry,
-    is_grok_model, retry_grok_read, retryable_model_read,
+    is_grok_model, is_responses_model, retry_grok_read, retryable_model_read,
 )
 
 
@@ -393,6 +393,18 @@ def build_json_fallback_prompt(
     )
 
 
+def invoke_with_responses_json_fallback(model, schema, prompt, *, _budget=None):
+    """Keep JSON compatibility reads on the selected Responses client."""
+    fallback = model.bind(response_format={"type": "json_object"})
+    messages = [HumanMessage(content=build_json_fallback_prompt(
+        schema, prompt, disable_thinking=False,
+    ))]
+    def read():
+        return fallback.invoke(messages)
+    response = _budget.read(read) if _budget else retry_grok_read(fallback, read)
+    return schema.model_validate_json(extract_message_text(response))
+
+
 def invoke_with_raw_http_json_fallback(
     model: Any,
     schema: type[StructuredResponseT],
@@ -405,6 +417,8 @@ def invoke_with_raw_http_json_fallback(
     _budget: _DecisionBudget | None = None,
 ) -> StructuredResponseT:
     """调用 OpenAI 兼容的 chat completions 端点并解析纯 JSON 文本。"""
+    if is_responses_model(model):
+        return invoke_with_responses_json_fallback(model, schema, prompt, _budget=_budget)
     resolved_base_url, api_key = model_connection(model, base_url, api_key)
     if not resolved_base_url:
         raise ValueError("LLM_BASE_URL must be set for raw HTTP fallback.")
@@ -594,6 +608,8 @@ def invoke_with_structured_output_fallback(
     except Exception as exc:
         if (_budget and not _allow_compatibility_fallback(exc, _budget)) or (grok and _grok_read_failed(exc)):
             raise
+        if is_responses_model(model):
+            return invoke_with_responses_json_fallback(model, schema, prompt, _budget=_budget)
         try:
             fallback_prompt = build_json_fallback_prompt(
                 schema,

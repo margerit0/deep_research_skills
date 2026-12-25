@@ -1,0 +1,236 @@
+"""Responses wire routing, structured output and shared request limits."""
+
+import asyncio
+import json
+from unittest.mock import Mock
+
+import httpx
+import pytest
+from pydantic import BaseModel, ConfigDict
+
+from deep_research.model_config import init_configured_chat_model
+from deep_research.model_transport import invoke_with_stream_retry
+from deep_research.responses_compat import AsyncResponsesClient, ResponsesClient
+from deep_research.structured_output_fallback import (
+    extract_message_text, invoke_with_raw_http_json_fallback, invoke_with_validated_output,
+)
+
+
+class Answer(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    answer: str
+
+
+def response(text="ok", *, output=None):
+    return {"id": "resp_fixture", "object": "response", "created_at": 1,
+        "model": "deepseek-v4.1-flash-1017", "status": "completed", "error": None,
+        "incomplete_details": None, "parallel_tool_calls": True, "tools": [], "tool_choice": "auto",
+        "output": output if output is not None else [{"type": "message", "id": "msg_fixture",
+            "role": "assistant", "status": "completed", "content": [{"type": "output_text",
+                "text": text, "annotations": []}]}],
+        "usage": {"input_tokens": 2, "output_tokens": 3, "total_tokens": 5,
+            "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}}}
+
+
+def configured(client):
+    return init_configured_chat_model(model="deepseek-v4.1-flash-1017", model_provider="openai-responses",
+        api_key="fixture-key", base_url="https://responses.invalid/v1", http_client=client, max_retries=0)
+
+
+@pytest.mark.parametrize("mode", ["text", "native", "json", "raw_json", "tool"])
+def test_selected_responses_protocol_for_text_schema_and_tools(monkeypatch, mode):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    sent = []
+    def handle(request):
+        assert request.url.path == "/v1/responses"
+        payload = json.loads(request.content)
+        assert "input" in payload and "messages" not in payload
+        sent.append(payload)
+        if mode == "native":
+            assert payload["text"]["format"]["type"] == "json_schema"
+        if mode in {"json", "raw_json"}:
+            assert payload["text"]["format"]["type"] == "json_object"
+        if mode == "tool":
+            assert payload["tools"][0]["name"] == "lookup"
+            assert "function" not in payload["tools"][0]
+            body = response(output=[{"type": "function_call", "id": "fc_fixture",
+                "call_id": "call_fixture", "name": "lookup", "arguments": '{"query":"Orca"}', "status": "completed"}])
+        else:
+            body = response("ok" if mode == "text" else '{"answer":"ok"}')
+        return httpx.Response(200, json=body)
+    with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
+        model = configured(client)
+        if mode == "text":
+            assert extract_message_text(model.invoke("question")) == "ok"
+        elif mode == "tool":
+            tool = {"type": "function", "function": {"name": "lookup", "description": "lookup",
+                "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
+            result = model.bind_tools([tool]).invoke("question")
+            assert result.tool_calls[0]["name"] == "lookup" and result.tool_calls[0]["args"] == {"query": "Orca"}
+        elif mode == "raw_json":
+            assert invoke_with_raw_http_json_fallback(model, Answer, "question").answer == "ok"
+        else:
+            options = {"strategy": "json_object"} if mode == "json" else {}
+            assert invoke_with_validated_output(model, Answer, "question", **options).answer == "ok"
+    assert len(sent) == 1
+
+
+def test_responses_schema_fallback_shares_six_requests(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setattr("deep_research.structured_output_fallback.time.sleep", Mock())
+    sent = []
+    def handle(request):
+        assert request.url.path == "/v1/responses"
+        payload = json.loads(request.content)
+        sent.append(payload)
+        if len(sent) <= 4:
+            raise httpx.ReadTimeout("timeout", request=request)
+        if len(sent) == 5:
+            return httpx.Response(400, json={"error": {"message": "unsupported schema", "type": "invalid_request_error", "code": None}})
+        assert payload["text"]["format"]["type"] == "json_object"
+        return httpx.Response(200, json=response('{"answer":"ok"}'))
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        assert invoke_with_validated_output(configured(client), Answer, "question").answer == "ok"
+    assert len(sent) == 6
+
+
+def test_responses_buffered_stream_keeps_text_and_completed_status(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    sent = []
+    def handle(request):
+        assert request.url.path == "/v1/responses"
+        payload = json.loads(request.content)
+        assert payload["stream"] is True
+        sent.append(payload)
+        completed = response("ok")
+        events = [
+            {"type": "response.output_item.added", "output_index": 0, "item": {**completed["output"][0], "content": []}},
+            {"type": "response.output_text.delta", "item_id": "msg_fixture", "output_index": 0, "content_index": 0, "delta": "ok", "logprobs": []},
+            {"type": "response.output_item.done", "output_index": 0, "item": completed["output"][0]},
+            {"type": "response.completed", "response": completed},
+        ]
+        body = "".join("data: " + json.dumps({**e, "sequence_number": i}) + "\n\n" for i, e in enumerate(events))
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+    with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
+        result = invoke_with_stream_retry(configured(client), "question")
+        assert extract_message_text(result) == "ok"
+        assert result.response_metadata["status"] == "completed"
+    assert len(sent) == 1
+
+
+def completion_body(text="ok", tools=None):
+    return {"id": "chatcmpl_fixture", "object": "chat.completion", "created": 1,
+        "model": "deepseek-v4.1-flash-1017", "choices": [{"index": 0,
+            "finish_reason": "tool_calls" if tools else "stop",
+            "message": {"role": "assistant", "content": text, "tool_calls": tools or []}}],
+        "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}}
+
+
+@pytest.mark.parametrize("mode", ["text", "native", "tool"])
+def test_gateway_completion_body_on_responses_route_is_normalized(monkeypatch, mode):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    sent = []
+    def handle(request):
+        assert request.url.path == "/v1/responses"
+        sent.append(json.loads(request.content))
+        tools = [{"id": "call_fixture", "type": "function",
+            "function": {"name": "lookup", "arguments": '{"query":"Orca"}'}}] if mode == "tool" else None
+        return httpx.Response(200, json=completion_body('{"answer":"ok"}' if mode == "native" else "ok", tools))
+    with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
+        model = configured(client)
+        if mode == "native":
+            assert invoke_with_validated_output(model, Answer, "question").answer == "ok"
+        else:
+            result = model.invoke("question")
+            assert result.usage_metadata["total_tokens"] == 5
+            if mode == "tool":
+                assert result.tool_calls[0]["args"] == {"query": "Orca"}
+            else:
+                assert extract_message_text(result) == "ok"
+    assert len(sent) == 1 and "input" in sent[0] and "messages" not in sent[0]
+
+
+class Fragments(httpx.SyncByteStream, httpx.AsyncByteStream):
+    def __init__(self, body):
+        self.body, self.emitted, self.closed = body, 0, False
+
+    def __iter__(self):
+        for start in range(0, len(self.body), 3):
+            piece = self.body[start:start + 3]
+            self.emitted += len(piece)
+            yield piece
+
+    async def __aiter__(self):
+        for piece in self:
+            yield piece
+
+    def close(self):
+        self.closed = True
+
+    async def aclose(self):
+        self.close()
+
+
+def completion_stream(tool=False, complete=True):
+    deltas = [{"role": "assistant", "content": "中文"}, {"content": "完成"}]
+    if tool:
+        deltas = [{"role": "assistant", "tool_calls": [{"index": 0, "id": "call_fixture",
+            "type": "function", "function": {"name": "lookup", "arguments": '{"query":"'}}]},
+            {"tool_calls": [{"index": 0, "function": {"arguments": 'Orca"}'}}]}]
+    records = [{"id": "chatcmpl_fixture", "object": "chat.completion.chunk", "model": "fixture",
+        "created": 1, "choices": [{"index": 0, "delta": delta, "finish_reason": None}]} for delta in deltas]
+    if complete:
+        records.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if tool else "stop"}]})
+    records.append({"choices": [], "usage": {"prompt_tokens": 2, "completion_tokens": 3, "total_tokens": 5}})
+    return ("".join("data: " + json.dumps(row, ensure_ascii=False) + "\r\n\r\n" for row in records)
+        + "data: [DONE]\r\n\r\n").encode()
+
+
+@pytest.mark.parametrize("tool", [False, True])
+@pytest.mark.parametrize("asynchronous", [False, True])
+def test_gateway_stream_handles_utf8_tools_usage_and_async(monkeypatch, tool, asynchronous):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    fragments = Fragments(completion_stream(tool))
+    def handle(request):
+        assert request.url.path == "/v1/responses" and json.loads(request.content)["stream"] is True
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=fragments)
+    if asynchronous:
+        async def run():
+            async with AsyncResponsesClient(transport=httpx.MockTransport(handle)) as client:
+                model = init_configured_chat_model(model="fixture", model_provider="openai-responses",
+                    api_key="fixture", base_url="https://responses.invalid/v1", http_async_client=client, max_retries=0)
+                return await model.ainvoke("question", stream=True)
+        result = asyncio.run(run())
+    else:
+        with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
+            result = invoke_with_stream_retry(configured(client), "question")
+    assert result.usage_metadata["total_tokens"] == 5 and result.response_metadata["status"] == "completed"
+    if tool:
+        assert result.tool_calls[0]["args"] == {"query": "Orca"}
+    else:
+        assert extract_message_text(result) == "中文完成"
+    assert fragments.closed
+
+
+def test_gateway_stream_yields_before_end_and_closes_on_cancellation(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    fragments = Fragments(completion_stream())
+    with ResponsesClient(transport=httpx.MockTransport(lambda request: httpx.Response(200,
+            headers={"content-type": "text/event-stream"}, stream=fragments))) as client:
+        iterator = configured(client).stream("question")
+        for chunk in iterator:
+            if extract_message_text(chunk):
+                assert fragments.emitted < len(fragments.body)
+                break
+        iterator.close()
+    assert fragments.closed
+
+
+def test_gateway_incomplete_stream_is_not_converted_to_success(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    fragments = Fragments(completion_stream(complete=False))
+    with ResponsesClient(transport=httpx.MockTransport(lambda request: httpx.Response(200,
+            headers={"content-type": "text/event-stream"}, stream=fragments))) as client:
+        with pytest.raises(ValueError, match="did not finish"):
+            invoke_with_stream_retry(configured(client), "question")
+    assert fragments.closed

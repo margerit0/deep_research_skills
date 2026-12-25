@@ -157,6 +157,12 @@ M4 修正原生回读：为状态／历史临时构造的 JSON saver 只共享�
 
 ## 结构化输出与网关兼容
 
+后端 `.env` 的 `ATLAS_MODEL_CATALOG` 可配置额外模型数组，每项包含 `model`、`provider`、`base_url`、`key_env` 和可选 `max_tokens`。凭据放在 `key_env` 指定的独立后端环境变量中，缺少凭据的条目不会出现在工作台。新增模型保留六个角色的默认值，在新研究的模型下拉框中按次选择。修改后需重启后端；不要中断正在执行的研究。
+
+`provider="openai-responses"` 强制通过 Responses API 调用；启动、按次选择、结构化输出、JSON 兼容和归档恢复均保留协议。网关根地址通常对应 `/v1` API base URL。目录只公开修订和描述，凭据不进入规范、前端或模型归档。恢复旧任务时保留原凭据变量和归档库；缺少原凭据会在请求前拒绝恢复，不能使用其他网关的全局凭据。
+
+部分兼容网关在 Responses 路由返回 Chat Completions 形状的 JSON/SSE。显式 Responses 客户端会转换完整的文本、工具调用和用量，流式正文继续增量输出；请求仍发往 Responses。正常的 Responses 响应透传，未正常结束的兼容流会报错并按原预算处理。
+
 2026-10-20 增加显式的流式 JSON 对象策略：共享 helper 可传 `strategy="json_object"`，或在模型构造 metadata 中设置 `structured_output_strategy: json_object`。默认仍为原生优先；普通配置和 `.env` 没有自动切换。新路径复用已有客户端的连接、超时、SDK 重试和共享限流，确认 `stop` / `[DONE]` 后做原 schema 校验，不修复无效流为成功。网页摘要仅显式选择时接入此路径，Qwen `/no_think`、空 choices 两次上限及诊断保留。两份固定简报真实读取 2/2 通过，完整原生样本因隔离遥测重复导入错误为 0/1，不能视为完整接入已验收；240 项后端测试和两个包装修复离线测试通过。新入口见 [JSON 流读取交接](../frontend/docs/handoff-after-glm-jsonstream-2026-10-20.md)，旧身份不可重跑。
 
 Scoping 节点和 LangSmith 结构化评估器复用 [structured_output_fallback.py](../src/deep_research/structured_output_fallback.py)。新增评估器应调用共享 helper，避免独立实现一套 `with_structured_output()` 路径。

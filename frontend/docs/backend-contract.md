@@ -65,7 +65,9 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 ### 按次配置扩展 · 2026-10-11
 
-`GET /atlas/config` 新增可选 `configuration_version: 1` 和 `catalog`。目录中的 `models` 是现有六个后端角色定义去重后的 `{id, model, provider, max_tokens}`；`defaults` 将六个角色映射到 ID；`skills` 只含名称与描述。ID 对应不可变修订，浏览器不能指定模型名、网关地址或凭据。只有同时支持 `submission_recovery_version: 1` 的后端才在前端开放按次选择。
+`GET /atlas/config` 新增可选 `configuration_version: 1` 和 `catalog`。目录中的 `models` 是六个后端默认角色与后端配置的额外模型定义去重后的 `{id, model, provider, max_tokens}`；`defaults` 将六个角色映射到 ID，添加额外模型不改变该映射；`skills` 只含名称与描述。ID 对应不可变修订，浏览器不能指定模型名、网关地址或凭据。只有同时支持 `submission_recovery_version: 1` 的后端才在前端开放按次选择。
+
+额外模型通过后端 `ATLAS_MODEL_CATALOG` 配置，凭据缺失的条目不公开。`provider: openai-responses` 表示固定使用 Responses API，协议与网关属于归档定义，按次选择与恢复保持同一设置。结构化兼容读取也继续使用 Responses；凭据和环境变量名不进入公开目录或研究快照。其他提供商保持原协议。
 
 原受理 JSON 新增可选 `selection`：
 

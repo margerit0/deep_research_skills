@@ -34,6 +34,12 @@ def is_grok_model(model):
     return is_grok_name(getattr(model, "model_name", None))
 
 
+def is_responses_model(model):
+    while isinstance(model, RunnableBindingBase):
+        model = model.bound
+    return getattr(model, "use_responses_api", None) is True
+
+
 def retryable_model_read(exc):
     if isinstance(exc, (APIConnectionError, httpx.NetworkError, httpx.TimeoutException,
                         httpx.RemoteProtocolError, IncompleteModelStream)):
