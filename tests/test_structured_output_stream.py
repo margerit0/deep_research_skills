@@ -6,8 +6,9 @@ from unittest.mock import Mock
 import httpx
 import pytest
 from langchain_openai import ChatOpenAI
+from langchain_core.exceptions import OutputParserException
 from langchain_core.rate_limiters import BaseRateLimiter
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError, model_validator
 
 from deep_research.structured_output_fallback import (
     StructuredOutputStreamError, invoke_with_structured_output_fallback,
@@ -190,6 +191,62 @@ def test_native_and_json_fallback_share_attempts(monkeypatch):
     with pytest.raises(TimeoutError):
         invoke_with_validated_output(model, Brief, "question", base_url="https://test.invalid")
     assert native.call_count == 4 and model.invoke.call_count == 2
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_native_parser_reports_safe_structured_cause_to_model(wrapped):
+    sent = []
+
+    def invoke(messages):
+        sent.append(messages[0].content)
+        if len(sent) == 1:
+            try:
+                ResearchQuestion.model_validate({"research_brief": 42})
+            except ValidationError as error:
+                if wrapped:
+                    raise OutputParserException("PRIVATE parser output", llm_output="PRIVATE") from error
+                raise
+        assert "research_brief：请核对字段类型：必须为字符串 [string_type]" in sent[-1]
+        return ResearchQuestion(research_brief="ok")
+
+    model = SimpleNamespace(with_structured_output=lambda schema: SimpleNamespace(invoke=invoke))
+    assert invoke_with_validated_output(model, ResearchQuestion, "original question").research_brief == "ok"
+    assert len(sent) == 2 and "PRIVATE" not in str(sent)
+
+
+def test_json_parser_feedback_includes_position_without_untrusted_text():
+    sent = []
+
+    def invoke(messages):
+        sent.append(messages[0].content)
+        if len(sent) == 1:
+            try:
+                json.loads('{\n"research_brief":PRIVATE}')
+            except json.JSONDecodeError as error:
+                raise OutputParserException("PRIVATE parser output") from error
+        assert "第 2 行，第 18 列" in sent[-1] and "[json_invalid]" in sent[-1]
+        return ResearchQuestion(research_brief="ok")
+
+    model = SimpleNamespace(with_structured_output=lambda schema: SimpleNamespace(invoke=invoke))
+    assert invoke_with_validated_output(model, ResearchQuestion, "question").research_brief == "ok"
+    assert "PRIVATE" not in str(sent)
+
+
+def test_unknown_validator_message_and_extra_field_are_not_echoed():
+    from deep_research.structured_output_fallback import _correction_feedback
+
+    class CheckedBrief(Brief):
+        @model_validator(mode="after")
+        def check(self):
+            raise ValueError("PRIVATE arbitrary validator message")
+
+    for schema, payload in [(Brief, {"research_brief": "ok", "PRIVATE": "PRIVATE"}),
+                            (CheckedBrief, {"research_brief": "PRIVATE"})]:
+        with pytest.raises(ValidationError) as caught:
+            schema.model_validate(payload)
+        feedback = _correction_feedback(schema, caught.value)
+        assert "PRIVATE" not in feedback
+        assert "上次结果未通过校验" in feedback
 
 
 def test_grok_json_read_can_recover_after_three_incomplete_streams(monkeypatch):

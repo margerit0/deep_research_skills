@@ -111,22 +111,111 @@ def _allow_compatibility_fallback(exc, budget):
     ))
 
 
+_SCOPING_CORRECTION_RULES = {
+    "Close proposal": ("action", "lookup 必须包含新查询或正文请求；必须收束时改为 ready 或 needs_input"),
+    "Search not permitted": ("queries", "遵守指定页面限制及累计四个查询上限；无需搜索时返回空数组"),
+    "Repeated query": ("queries", "只使用尚未执行的新查询，不重复已成功的搜索"),
+    "Unsafe query": ("queries", "查询须为不超过 120 字符的公开关键词，不含私密信息、链接或地址"),
+    "Invalid read request": ("read_ids", "只引用材料中存在且尚未读取的来源 ID，累计正文请求不得超过两份"),
+    "Unexpected tool request": ("queries/read_ids", "ready 和 needs_input 的 queries 与 read_ids 必须为空数组"),
+    "Switch ignored": ("objects.selected", "按操作中的 selection.objects 更新选中的候选"),
+    "Unsupported candidate": ("objects.candidates", "候选名称须得到对应来源材料支持，删除无依据候选或继续有界预研"),
+    "Unknown source": ("objects.candidates.source_ids", "只引用当前材料中列出的来源 ID，删除不存在的来源引用"),
+    "Unknown recommended candidate": ("objects.selected", "selected 必须是该对象 candidates 中存在的候选 ID"),
+    "Candidate links must come from the source table": ("objects.candidates", "名称及简介不含 URL，通过 source_ids 引用来源表"),
+    "Unresolved object": ("objects", "missing 对象的 selected 必须为 null，action 必须为 needs_input"),
+    "No directions": ("directions", "ready 必须提供至少一个具体研究方向"),
+    "Excluded direction": ("directions/excluded", "研究方向不能同时列在 excluded 中，删除冲突的方向"),
+    "Duplicate scope values": ("JSON", "对象槽位、候选 ID、方向 ID、方向标题及查询等各自不得重复（忽略大小写）"),
+}
+
+
+def _schema_error_field(document, loc):
+    """Resolve only schema-owned names and array positions, never arbitrary keys."""
+    def expand(node):
+        if "$ref" in node:
+            node = document["$defs"][node["$ref"].rsplit("/", 1)[-1]]
+        if "anyOf" in node or "oneOf" in node:
+            return [part for branch in node.get("anyOf", node.get("oneOf", [])) for part in expand(branch)]
+        return [node]
+
+    nodes, path = expand(document), []
+    for part in loc:
+        if isinstance(part, str):
+            found = [node["properties"][part] for node in nodes if part in node.get("properties", {})]
+        elif type(part) is int and part >= 0:
+            found = [node["items"] for node in nodes if isinstance(node.get("items"), dict)]
+        else:
+            found = []
+        if not found:
+            break
+        path.append(str(part))
+        nodes = [branch for node in found for branch in expand(node)]
+    return ".".join(path) or "JSON", nodes[0]
+
+
+def _validation_rule(item, node):
+    code = item["type"]
+    rules = {
+        "missing": "缺少必填字段",
+        "json_invalid": "JSON 格式无效：返回完整 JSON 对象，检查引号、逗号及括号",
+        "extra_forbidden": "包含未声明的字段：删除 schema 未声明的属性",
+        "empty_scope_text": "当前操作对应的文本不能为空",
+        "string_type": "请核对字段类型：必须为字符串",
+        "bool_type": "请核对字段类型：必须为 JSON 布尔值 true 或 false",
+        "bool_parsing": "请核对字段类型：使用 JSON 布尔值 true 或 false",
+        "list_type": "请核对字段类型：必须为 JSON 数组",
+        "dict_type": "请核对字段类型：必须为 JSON 对象",
+        "model_type": "请核对字段类型：必须为符合 schema 的 JSON 对象",
+        "int_type": "请核对字段类型：必须为整数",
+        "int_parsing": "请核对字段类型：必须为整数",
+        "float_type": "请核对字段类型：必须为数值",
+    }
+    for error_type, constraint, wording in (
+        ("string_too_long", "maxLength", "文本不得超过 {limit} 字符，请压缩概括，避免复制整段网页"),
+        ("string_too_short", "minLength", "文本至少需要 {limit} 字符"),
+        ("too_long", "maxItems", "数组最多包含 {limit} 项，请删减"),
+        ("too_short", "minItems", "数组至少包含 {limit} 项"),
+    ):
+        if code == error_type and constraint in node:
+            return wording.format(limit=node[constraint])
+    if code == "literal_error" and "enum" in node:
+        return "取值必须为以下之一：" + json.dumps(node["enum"], ensure_ascii=False)
+    if code == "literal_error" and "const" in node:
+        return "取值必须为：" + json.dumps(node["const"], ensure_ascii=False)
+    if code == "string_pattern_mismatch" and "pattern" in node:
+        return "字符串必须符合格式：" + node["pattern"]
+    return rules.get(code, "请核对字段类型及取值约束")
+
+
 def _correction_feedback(schema, error):
-    """Only emit schema-owned field names and known rules, never provider text."""
+    """Give actionable diagnostics without echoing untrusted output or messages."""
+    seen = set()
+    while isinstance(error, OutputParserException) and id(error) not in seen:
+        seen.add(id(error))
+        cause = error.__cause__ or error.__context__
+        if cause is None:
+            break
+        error = cause
     issues = []
     if isinstance(error, ValidationError):
-        for item in error.errors(include_input=False, include_context=False, include_url=False)[:8]:
-            loc = item["loc"]
-            field = loc[0] if loc and loc[0] in schema.model_fields else "JSON"
-            rule = {
-                "missing": "缺少必填字段",
-                "json_invalid": "JSON 格式无效",
-                "extra_forbidden": "包含未声明的字段",
-                "empty_scope_text": "当前操作对应的文本不能为空",
-            }.get(item["type"], "请核对字段类型及取值约束")
-            issues.append(f"{field}：{rule}")
-    detail = "，".join(issues) or "请核对 JSON 格式及必填字段"
-    return f"上次结果未通过校验。{detail}。请依据原始要求重新生成完整且符合结构的结果。"
+        document = schema.model_json_schema()
+        for item in error.errors(include_input=False, include_url=False)[:8]:
+            field, node = _schema_error_field(document, item["loc"])
+            reason = item.get("ctx", {}).get("error")
+            business = _SCOPING_CORRECTION_RULES.get(str(reason)) if type(reason) is ValueError else None
+            if item["type"] == "value_error" and business:
+                field, rule = business
+                issues.append(f"{field}：{rule} [value_error]")
+            else:
+                rule = _validation_rule(item, node)
+                # Custom validator codes are untrusted unless explicitly known.
+                code = item["type"] if rule != "请核对字段类型及取值约束" else "validation"
+                issues.append(f"{field}：{rule} [{code}]")
+    elif isinstance(error, json.JSONDecodeError):
+        issues.append(f"JSON：格式无效（第 {error.lineno} 行，第 {error.colno} 列）；检查引号、逗号及括号 [json_invalid]")
+    detail = "\n".join(dict.fromkeys(issues)) or "JSON：无法解析结构化结果，请返回完整 JSON 对象并核对必填字段"
+    return f"上次结果未通过校验，具体报错与修正要求：\n{detail}\n请依据原始要求和已有材料更正上述问题，重新生成完整且符合结构的结果。"
 
 
 def invoke_with_validated_output(model, schema: type[StructuredResponseT], prompt: str,

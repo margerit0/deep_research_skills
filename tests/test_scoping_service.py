@@ -230,6 +230,85 @@ def test_model_correction_preserves_validated_tool_work(monkeypatch):
     result = asyncio.run(service.generate(STATE, START, Mock()))
     assert result.status == "ready" and search.await_count == 1 and len(sent) == 3
     assert b"untrusted" not in sent[-1] and b"nonexistent" not in sent[-1]
+    feedback = json.loads(sent[-1])["messages"][0]["content"]
+    assert "objects.candidates.source_ids：只引用当前材料中列出的来源 ID" in feedback
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_long_candidate_feedback_drives_correction_without_repeating_search(monkeypatch, recovers):
+    from tests.test_structured_output_stream import model_for, stream
+
+    long_candidate = {**READY["objects"][0]["candidates"][1], "description": "PRIVATE" * 100}
+    invalid = {
+        **READY,
+        "objects": [{**READY["objects"][0], "candidates": [READY["objects"][0]["candidates"][0], long_candidate]}],
+    }
+    sent = []
+
+    def handle(request):
+        prompt = json.loads(request.content)["messages"][0]["content"]
+        sent.append(prompt)
+        if len(sent) == 1:
+            reply = LOOKUP
+        elif len(sent) == 2:
+            reply = invalid
+        else:
+            assert "objects.0.candidates.1.description：文本不得超过 500 字符" in prompt
+            assert "[string_too_long]" in prompt and "压缩概括" in prompt
+            assert "对比 Claude Code 和 Orca" in prompt and "Orca Systems 文档" in prompt
+            assert "PRIVATE" not in prompt
+            reply = READY if recovers else invalid
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=stream(json.dumps(reply)))
+
+    model = model_for(handle)
+    search = AsyncMock(return_value=HITS)
+    monkeypatch.setattr(reads, "search_once", search)
+    monkeypatch.setattr(service, "decide", lambda schema, prompt: service.invoke_with_validated_output(model, schema, prompt))
+    result = asyncio.run(service.generate(STATE, START, Mock()))
+    assert result.status == ("ready" if recovers else "needs_input")
+    assert search.await_count == 1 and len(sent) == (3 if recovers else 4)
+
+
+@pytest.mark.parametrize("invalid,expected", [
+    ({**LOOKUP, "action": "PRIVATE"}, 'action：取值必须为以下之一：["lookup", "ready", "needs_input"]'),
+    ({**LOOKUP, "queries": ["a"] * 5}, "queries：数组最多包含 4 项"),
+    ({**READY, "objects": [], "directions": [READY["directions"][0], READY["directions"][0]]}, "各自不得重复"),
+    (LOOKUP, "action：lookup 必须包含新查询或正文请求；必须收束时改为 ready 或 needs_input"),
+    ({**READY, "objects": [], "queries": ["PRIVATE"]}, "queries/read_ids：ready 和 needs_input"),
+    ({**READY, "objects": [], "directions": []}, "directions：ready 必须提供至少一个具体研究方向"),
+])
+def test_scoping_error_feedback_corrects_invalid_decisions(invalid, expected):
+    from tests.test_structured_output_stream import model_for, stream
+
+    schema = service.checked_schema(reads.Reads({}, Mock()), True, None, START)
+    sent = []
+
+    def handle(request):
+        prompt = json.loads(request.content)["messages"][0]["content"]
+        sent.append(prompt)
+        if len(sent) == 2:
+            assert expected in prompt and "PRIVATE" not in prompt
+        reply = invalid if len(sent) == 1 else {**READY, "objects": []}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=stream(json.dumps(reply)))
+
+    result = service.invoke_with_validated_output(model_for(handle), schema, "生成提案")
+    assert result.action == "ready" and len(sent) == 2
+
+
+def test_unknown_selected_candidate_gets_business_correction():
+    from pydantic import ValidationError
+    from deep_research.structured_output_fallback import _correction_feedback
+
+    material = reads.Reads({}, Mock())
+    for hit in HITS:
+        material.add(hit, "search")
+    schema = service.checked_schema(material, False, None, START)
+    invalid = {**READY, "objects": [{**READY["objects"][0], "selected": "PRIVATE"}]}
+    with pytest.raises(ValidationError) as caught:
+        schema.model_validate(invalid)
+    feedback = _correction_feedback(schema, caught.value)
+    assert "objects.selected：selected 必须是该对象 candidates 中存在的候选 ID" in feedback
+    assert "PRIVATE" not in feedback
 
 
 def test_backoff_is_charged_and_cut_off(monkeypatch):
