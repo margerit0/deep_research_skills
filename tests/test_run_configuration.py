@@ -358,6 +358,84 @@ def test_responses_protocol_is_pinned_for_startup(directory, monkeypatch):
     assert config.catalog()["defaults"]["SCOPING"] != original
 
 
+@pytest.mark.parametrize("role_effort, expected", [("xhigh", "xhigh"), (None, "high"), ("", "high")])
+def test_startup_reasoning_priority_and_restoration(directory, monkeypatch, role_effort, expected):
+    monkeypatch.setenv("SCOPING_PROVIDER", "openai-responses")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "high")
+    if role_effort is None:
+        monkeypatch.delenv("SCOPING_REASONING_EFFORT", raising=False)
+    else:
+        monkeypatch.setenv("SCOPING_REASONING_EFFORT", role_effort)
+    monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
+    original = model_config.get_chat_model("SCOPING")
+    assert original.reasoning_effort == expected
+    identifier = config.catalog()["defaults"]["SCOPING"]
+    chosen = selection(directory)
+    chosen["models"]["SCOPING"] = identifier
+    saved = config.resolve_selection(chosen)
+    assert config.archive(identifier)["reasoning_effort"] == expected
+    monkeypatch.setenv("SCOPING_REASONING_EFFORT", "low")
+    replacement = model_config.get_chat_model("SCOPING")
+    assert config.catalog()["defaults"]["SCOPING"] != identifier
+    monkeypatch.setattr(config, "_definitions", {})
+    with config.configuration_scope(saved):
+        assert config.selected_model("SCOPING", replacement).reasoning_effort == expected
+
+
+def test_catalog_reasoning_is_pinned_and_old_revisions_keep_their_ids(directory, monkeypatch):
+    entry = {"model": "fixture/reasoning", "provider": "openai-responses", "key_env": "FIXTURE_KEY"}
+    monkeypatch.setenv("FIXTURE_KEY", "fixture-secret")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "medium")
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([entry]))
+    old = next(item for item in config.catalog()["models"] if item["model"] == entry["model"])
+    legacy_definition = {"kind": "model", **entry, "base_url": None, "max_tokens": None, "temperature": 0.0}
+    assert old["id"] == config.revision(legacy_definition)
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([{**entry, "reasoning_effort": "xhigh"}]))
+    added = next(item for item in config.catalog()["models"] if item["model"] == entry["model"])
+    assert added["id"] != old["id"] and set(added) == set(old)
+    chosen = selection(directory)
+    chosen["models"]["SCOPING"] = added["id"]
+    saved = config.resolve_selection(chosen)
+    chosen["models"]["SCOPING"] = old["id"]
+    # The old revision is available for restoration, but no longer selectable.
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([entry]))
+    legacy = config.resolve_selection(chosen)
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", "[]")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "low")
+    monkeypatch.setattr(config, "_definitions", {})
+    monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
+    with config.configuration_scope(saved):
+        assert config.selected_model("SCOPING", None).reasoning_effort == "xhigh"
+    with config.configuration_scope(legacy):
+        assert not hasattr(config.selected_model("SCOPING", None), "reasoning_effort")
+
+
+@pytest.mark.parametrize("effort, provider", [("ultra", "openai"), (7, "openai"), ("xhigh", "anthropic")])
+def test_invalid_reasoning_catalog_fails_without_exposing_configuration(directory, monkeypatch, effort, provider):
+    entry = {"model": "fixture", "provider": provider, "key_env": "FIXTURE_KEY", "reasoning_effort": effort}
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([entry]))
+    with pytest.raises(config.ConfigurationError, match="model_catalog_invalid"):
+        config.catalog()
+
+
+@pytest.mark.parametrize("effort, provider", [("ultra", "openai"), ("xhigh", "anthropic")])
+def test_invalid_startup_reasoning_fails_before_model_construction(monkeypatch, effort, provider):
+    factory = Mock()
+    monkeypatch.setattr(model_config, "init_chat_model", factory)
+    monkeypatch.setenv("SCOPING_REASONING_EFFORT", effort)
+    monkeypatch.setenv("SCOPING_PROVIDER", provider)
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        model_config.get_chat_model("SCOPING")
+    factory.assert_not_called()
+
+
+def test_empty_reasoning_configuration_omits_the_parameter(monkeypatch):
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "")
+    monkeypatch.delenv("SCOPING_REASONING_EFFORT", raising=False)
+    monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
+    assert not hasattr(model_config.get_chat_model("SCOPING"), "reasoning_effort")
+
+
 def test_additional_model_requires_credential_and_rejects_raw_keys(directory, monkeypatch):
     entry = {"model": "fixture/new", "provider": "openai-responses", "key_env": "MISSING_FIXTURE_KEY"}
     monkeypatch.delenv("MISSING_FIXTURE_KEY", raising=False)

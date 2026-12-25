@@ -489,6 +489,10 @@ def invoke_with_raw_http_json_fallback(
             response_dict = (_budget.read(read_json) if _budget else
                              retry_grok_read(model, read_json, retryable=_retryable_json_read))
         else:
+            if isinstance(base, ChatOpenAI):
+                params = {**base._default_params, **bound_options}
+                if params.get("reasoning_effort") is not None:
+                    request_options["reasoning_effort"] = params["reasoning_effort"]
             def read_raw():
                 return client.chat.completions.with_raw_response.create(**request_options)
             raw_response = _budget.read(read_raw) if _budget else retry_grok_read(model, read_raw, retryable=lambda _: False)

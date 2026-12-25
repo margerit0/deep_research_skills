@@ -32,19 +32,22 @@ def response(text="ok", *, output=None):
             "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}}}
 
 
-def configured(client):
+def configured(client, **kwargs):
     return init_configured_chat_model(model="deepseek-v4.1-flash-1017", model_provider="openai-responses",
-        api_key="fixture-key", base_url="https://responses.invalid/v1", http_client=client, max_retries=0)
+        api_key="fixture-key", base_url="https://responses.invalid/v1", http_client=client, max_retries=0, **kwargs)
 
 
 @pytest.mark.parametrize("mode", ["text", "native", "json", "raw_json", "tool"])
-def test_selected_responses_protocol_for_text_schema_and_tools(monkeypatch, mode):
+@pytest.mark.parametrize("effort", [None, "xhigh"])
+def test_selected_responses_protocol_for_text_schema_and_tools(monkeypatch, mode, effort):
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     sent = []
     def handle(request):
         assert request.url.path == "/v1/responses"
         payload = json.loads(request.content)
         assert "input" in payload and "messages" not in payload
+        assert "reasoning_effort" not in payload
+        assert payload.get("reasoning") == ({"effort": effort} if effort else None)
         sent.append(payload)
         if mode == "native":
             assert payload["text"]["format"]["type"] == "json_schema"
@@ -59,7 +62,7 @@ def test_selected_responses_protocol_for_text_schema_and_tools(monkeypatch, mode
             body = response("ok" if mode == "text" else '{"answer":"ok"}')
         return httpx.Response(200, json=body)
     with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
-        model = configured(client)
+        model = configured(client, reasoning_effort=effort)
         if mode == "text":
             assert extract_message_text(model.invoke("question")) == "ok"
         elif mode == "tool":
@@ -82,6 +85,7 @@ def test_responses_schema_fallback_shares_six_requests(monkeypatch):
     def handle(request):
         assert request.url.path == "/v1/responses"
         payload = json.loads(request.content)
+        assert payload["reasoning"] == {"effort": "xhigh"}
         sent.append(payload)
         if len(sent) <= 4:
             raise httpx.ReadTimeout("timeout", request=request)
@@ -90,7 +94,7 @@ def test_responses_schema_fallback_shares_six_requests(monkeypatch):
         assert payload["text"]["format"]["type"] == "json_object"
         return httpx.Response(200, json=response('{"answer":"ok"}'))
     with httpx.Client(transport=httpx.MockTransport(handle)) as client:
-        assert invoke_with_validated_output(configured(client), Answer, "question").answer == "ok"
+        assert invoke_with_validated_output(configured(client, reasoning_effort="xhigh"), Answer, "question").answer == "ok"
     assert len(sent) == 6
 
 

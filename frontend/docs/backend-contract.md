@@ -69,6 +69,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 额外模型通过后端 `ATLAS_MODEL_CATALOG` 配置，凭据缺失的条目不公开。`provider: openai-responses` 表示固定使用 Responses API，协议与网关属于归档定义，按次选择与恢复保持同一设置。结构化兼容读取也继续使用 Responses；凭据和环境变量名不进入公开目录或研究快照。其他提供商保持原协议。
 
+后端可为兼容模型显式配置 `reasoning_effort`（`none/minimal/low/medium/high/xhigh`）。该值纳入模型不可变修订，修改后目录 ID 改变；公开目录与快照继续使用原字段，客户端通过 ID 选择。首次调用、纠正和恢复沿用原修订强度，额外模型独立于全局配置。未配置时保持旧 ID；已受理任务不会随新默认值改变。
+
 原受理 JSON 新增可选 `selection`：
 
 ```json

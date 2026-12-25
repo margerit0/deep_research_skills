@@ -16,8 +16,12 @@ import os
 from pathlib import Path
 import sqlite3
 import threading
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
+REASONING_PROVIDERS = {"openai", "openai-responses", "xai"}
 
 ROLES = (
     "SCOPING",
@@ -45,6 +49,13 @@ class CatalogModel(BaseModel):
     base_url: str | None = None
     key_env: str = Field(pattern=r"^[A-Z][A-Z0-9_]*$")
     max_tokens: int | None = Field(default=None, gt=0)
+    reasoning_effort: ReasoningEffort | None = None
+
+    @model_validator(mode="after")
+    def validate_reasoning_provider(self):
+        if self.reasoning_effort is not None and self.provider not in REASONING_PROVIDERS:
+            raise ValueError("reasoning_effort requires an OpenAI or xAI compatible provider")
+        return self
 
 
 class SkillsSelection(BaseModel):
@@ -108,7 +119,7 @@ def archive(identifier, definition=None):
         return deepcopy(definition)
 
 
-def register_model(role, public, base_url, *, summary_strategy=None):
+def register_model(role, public, base_url, *, summary_strategy=None, reasoning_effort=None):
     """Capture startup defaults; no runtime environment mutation is used."""
     key_env = next(
         (
@@ -133,6 +144,8 @@ def register_model(role, public, base_url, *, summary_strategy=None):
     }
     if summary_strategy:
         definition["summary_strategy"] = summary_strategy
+    if reasoning_effort is not None:
+        definition["reasoning_effort"] = reasoning_effort
     identifier = revision(definition)
     _definitions[identifier] = definition
     _defaults[role] = identifier
@@ -157,6 +170,8 @@ def catalog():
         if not os.getenv(item.key_env):
             continue
         definition = {"kind": "model", **item.model_dump(), "temperature": 0.0}
+        if item.reasoning_effort is None:
+            definition.pop("reasoning_effort")  # Preserve existing revision IDs.
         definitions[revision(definition)] = definition
     for identifier, definition in definitions.items():
         definition = archive(identifier, definition)
@@ -334,6 +349,8 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 raise ConfigurationError("model_credential_unavailable")
             if definition["max_tokens"] is not None:
                 kwargs["max_tokens"] = definition["max_tokens"]
+            if (effort := definition.get("reasoning_effort")) is not None:
+                kwargs["reasoning_effort"] = effort
             if role in ("RESEARCHER", "SUMMARIZATION", "COMPRESSION"):
                 kwargs["rate_limiter"] = get_agent_rate_limiter()
             if role == "SUMMARIZATION" and (strategy := definition.get("summary_strategy")):

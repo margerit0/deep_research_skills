@@ -95,6 +95,41 @@ def test_json_object_uses_one_streamed_request_and_keeps_model_options():
     limiter.acquire.assert_called_once_with(blocking=True)
 
 
+@pytest.mark.parametrize("mode", ["text", "native", "json_stream", "json_raw"])
+def test_chat_reasoning_effort_keeps_protocol_in_every_read(monkeypatch, mode):
+    from deep_research import structured_output_fallback as fallback
+
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    sent = []
+
+    def handle(request):
+        assert request.url.path == "/v1/chat/completions"
+        payload = json.loads(request.content)
+        sent.append(payload)
+        assert payload["reasoning_effort"] == "xhigh" and "reasoning" not in payload
+        text = '{"research_brief":"complete"}'
+        if mode == "json_stream":
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=stream(text=text))
+        return httpx.Response(200, json={"id": "fixture", "object": "chat.completion", "created": 1,
+            "model": "gpt-4.1", "choices": [{"index": 0, "finish_reason": "stop",
+                "message": {"role": "assistant", "content": text}}]})
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        base = init_configured_chat_model(model="gpt-4.1", model_provider="openai", api_key="test",
+            base_url="https://model.invalid/v1", http_client=client, max_retries=0,
+            reasoning_effort="xhigh" if mode == "native" else "high")
+        model = base if mode == "native" else base.bind(reasoning_effort="xhigh")
+        if mode == "text":
+            assert "complete" in model.invoke("question").content
+        elif mode == "json_raw":
+            monkeypatch.setattr(fallback, "OpenAI", lambda **_: base.root_client)
+            assert fallback.invoke_with_raw_http_json_fallback(model, Brief, "question").research_brief == "complete"
+        else:
+            options = {"strategy": "json_object"} if mode == "json_stream" else {}
+            assert invoke_with_validated_output(model, Brief, "question", **options).research_brief == "complete"
+    assert len(sent) == 1
+
+
 @pytest.mark.parametrize("outcome", ["success", "interrupted", "invalid"])
 def test_six_requests_across_transport_and_validation(monkeypatch, outcome):
     monkeypatch.setattr("deep_research.structured_output_fallback.time.sleep", Mock())

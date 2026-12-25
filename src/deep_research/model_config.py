@@ -27,6 +27,8 @@ OpenAI、Anthropic 或任意 OpenAI 兼容网关 (如 ModelScope 上的 Qwen、O
     {ROLE}_BASE_URL     - 仅对该角色覆盖 ``LLM_BASE_URL``。
     {ROLE}_API_KEY      - 仅对该角色覆盖 ``LLM_API_KEY``。
     {ROLE}_MAX_TOKENS   - 覆盖 ``max_tokens`` 参数。
+    {ROLE}_REASONING_EFFORT - 可选，覆盖 LLM_REASONING_EFFORT，取值为
+                             none/minimal/low/medium/high/xhigh。
     SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY - 可选，网页摘要使用 native 或 json_object。
 
 本项目使用的角色:
@@ -47,7 +49,7 @@ OpenAI、Anthropic 或任意 OpenAI 兼容网关 (如 ModelScope 上的 Qwen、O
 
 import os
 import threading
-from typing import Optional
+from typing import Optional, get_args
 
 import httpx
 
@@ -133,6 +135,13 @@ def get_agent_rate_limiter() -> Optional[InMemoryRateLimiter]:
 
 def init_configured_chat_model(*, model: str, model_provider: str, **kwargs) -> BaseChatModel:
     """Apply protocol rules to startup, selected and restored models."""
+    from deep_research.run_configuration import REASONING_PROVIDERS, ReasoningEffort
+
+    if (effort := kwargs.get("reasoning_effort")) is not None:
+        if effort not in get_args(ReasoningEffort):
+            raise ValueError("Invalid reasoning_effort configuration")
+        if model_provider not in REASONING_PROVIDERS:
+            raise ValueError("reasoning_effort requires an OpenAI or xAI compatible provider")
     if model_provider == "openai-responses":
         from deep_research.responses_compat import AsyncResponsesClient, ResponsesClient
         model_provider = "openai"
@@ -189,6 +198,9 @@ def get_chat_model(
         kwargs["api_key"] = api_key
     if effective_max_tokens is not None:
         kwargs["max_tokens"] = effective_max_tokens
+    reasoning_effort = _role_or_global(role_upper, "REASONING_EFFORT") or None
+    if reasoning_effort is not None:
+        kwargs["reasoning_effort"] = reasoning_effort
     if rate_limiter is not None:
         kwargs["rate_limiter"] = rate_limiter
     summary_strategy = None
@@ -212,5 +224,6 @@ def get_chat_model(
         register_model(
             role_upper, _model_snapshots[role_upper], base_url,
             summary_strategy=summary_strategy,
+            reasoning_effort=reasoning_effort,
         )
     return model
