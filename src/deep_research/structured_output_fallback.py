@@ -2,16 +2,19 @@
 
 import json
 import os
+import time
 from typing import Any, Sequence, TypeVar, cast
 
 import json_repair
 from httpx import URL
+from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.runnables.base import RunnableBindingBase
 from langchain_openai import ChatOpenAI
-from openai import APIStatusError, OpenAI
+from openai import APIError, APIStatusError, OpenAI
 from pydantic import BaseModel, ValidationError
 
+from deep_research.call_retries import MAX_ATTEMPTS, RETRY_DELAYS, transient_read
 from deep_research.review_diagnostics import safe_provider_error
 from deep_research.model_transport import (
     TRANSIENT_STREAM_ERROR_CODES, complete_grok_message, invoke_with_stream_retry,
@@ -70,6 +73,73 @@ def _retryable_json_read(exc):
 
 def _grok_read_failed(exc):
     return retryable_model_read(exc) or isinstance(exc, APIStatusError) and exc.status_code != 400
+
+
+class _DecisionBudget:
+    """One counter across native output, fallback transports and corrections."""
+
+    def __init__(self):
+        self.attempts = 0
+
+    def read(self, request):
+        while self.attempts < MAX_ATTEMPTS:
+            self.attempts += 1
+            try:
+                return request()
+            except Exception as exc:
+                if self.attempts == MAX_ATTEMPTS or not (
+                    _retryable_json_read(exc) or transient_read(exc)
+                ):
+                    raise
+            time.sleep(RETRY_DELAYS[self.attempts - 1])
+        raise RuntimeError("Structured request budget exhausted")
+
+
+def _allow_compatibility_fallback(exc, budget):
+    if budget.attempts >= MAX_ATTEMPTS:
+        return False
+    if isinstance(exc, APIStatusError):
+        return exc.status_code == 400 and exc.code != "insufficient_quota"
+    return not isinstance(exc, (
+        APIError, ValidationError, OutputParserException, StructuredOutputStreamError,
+        json.JSONDecodeError,
+    ))
+
+
+def _correction_feedback(schema, error):
+    """Only emit schema-owned field names and known rules, never provider text."""
+    issues = []
+    if isinstance(error, ValidationError):
+        for item in error.errors(include_input=False, include_context=False, include_url=False)[:8]:
+            loc = item["loc"]
+            field = loc[0] if loc and loc[0] in schema.model_fields else "JSON"
+            rule = {
+                "missing": "缺少必填字段",
+                "json_invalid": "JSON 格式无效",
+                "extra_forbidden": "包含未声明的字段",
+                "empty_scope_text": "当前操作对应的文本不能为空",
+            }.get(item["type"], "请核对字段类型及取值约束")
+            issues.append(f"{field}：{rule}")
+    detail = "，".join(issues) or "请核对 JSON 格式及必填字段"
+    return f"上次结果未通过校验。{detail}。请依据原始要求重新生成完整且符合结构的结果。"
+
+
+def invoke_with_validated_output(model, schema: type[StructuredResponseT], prompt: str,
+                                 **options) -> StructuredResponseT:
+    """Opt into two feedback rounds within one transport budget per decision."""
+    budget = _DecisionBudget()
+    current = prompt
+    for correction in range(3):
+        try:
+            result = invoke_with_structured_output_fallback(
+                model, schema, current, _budget=budget, **options
+            )
+            return schema.model_validate(result)
+        except (ValidationError, OutputParserException, json.JSONDecodeError) as exc:
+            if correction == 2 or budget.attempts >= MAX_ATTEMPTS:
+                raise ValueError("Structured response failed validation") from None
+            current = prompt + "\n\n" + _correction_feedback(schema, exc)
+    raise AssertionError("Unreachable: validation exhausted")
 
 
 def _read_json_stream(response):
@@ -326,6 +396,7 @@ def invoke_with_raw_http_json_fallback(
     api_key: str | None = None,
     model_name: str | None = None,
     stream: bool | None = None,
+    _budget: _DecisionBudget | None = None,
 ) -> StructuredResponseT:
     """调用 OpenAI 兼容的 chat completions 端点并解析纯 JSON 文本。"""
     resolved_base_url, api_key = model_connection(model, base_url, api_key)
@@ -394,9 +465,12 @@ def invoke_with_raw_http_json_fallback(
                 ) as response:
                     return _read_json_stream(response)
 
-            response_dict = retry_grok_read(model, read_json, retryable=_retryable_json_read)
+            response_dict = (_budget.read(read_json) if _budget else
+                             retry_grok_read(model, read_json, retryable=_retryable_json_read))
         else:
-            raw_response = client.chat.completions.with_raw_response.create(**request_options)
+            def read_raw():
+                return client.chat.completions.with_raw_response.create(**request_options)
+            raw_response = _budget.read(read_raw) if _budget else read_raw()
             response_dict = json.loads(raw_response.content.decode("utf-8"))
 
         choices = response_dict.get("choices")
@@ -413,6 +487,11 @@ def invoke_with_raw_http_json_fallback(
                 )
             else:
                 raw_text = str(raw_content)
+            if _budget:
+                if message.get("refusal") or choices[0].get("finish_reason") in {"length", "content_filter"}:
+                    raise StructuredOutputStreamError("incomplete_response",
+                                                      finish_reason=choices[0].get("finish_reason"))
+                return schema.model_validate_json(raw_text)
             if streaming:
                 # Never repair truncated or malformed streamed JSON into success.
                 try:
@@ -456,6 +535,7 @@ def invoke_with_structured_output_fallback(
     model_name: str | None = None,
     strategy: str | None = None,
     native_method: str | None = None,
+    _budget: _DecisionBudget | None = None,
 ) -> StructuredResponseT:
     """优先使用原生结构化输出，不可用时则从文本中解析 JSON。"""
     resolved_base_url, api_key = model_connection(model, base_url, api_key)
@@ -468,7 +548,7 @@ def invoke_with_structured_output_fallback(
     if structured_output_strategy(model, strategy) == "json_object":
         return invoke_with_raw_http_json_fallback(
             model, schema, prompt, base_url=resolved_base_url,
-            api_key=api_key, model_name=model_name, stream=True,
+            api_key=api_key, model_name=model_name, stream=True, _budget=_budget,
         )
 
     if disable_thinking:
@@ -476,6 +556,7 @@ def invoke_with_structured_output_fallback(
             model,
             schema,
             prompt,
+            _budget=_budget,
             base_url=resolved_base_url,
             api_key=api_key,
             model_name=model_name,
@@ -501,10 +582,10 @@ def invoke_with_structured_output_fallback(
     try:
         return cast(
             StructuredResponseT,
-            retry_grok_read(model, read_native),
+            _budget.read(read_native) if _budget else retry_grok_read(model, read_native),
         )
     except Exception as exc:
-        if grok and _grok_read_failed(exc):
+        if (_budget and not _allow_compatibility_fallback(exc, _budget)) or (grok and _grok_read_failed(exc)):
             raise
         try:
             fallback_prompt = build_json_fallback_prompt(
@@ -518,16 +599,24 @@ def invoke_with_structured_output_fallback(
                 model_name=model_name,
             )
             messages = [HumanMessage(content=fallback_prompt)]
+            if _budget:
+                def read_text():
+                    message = fallback_model.invoke(messages)
+                    return complete_grok_message(message) if grok else message
+
+                return schema.model_validate_json(extract_message_text(_budget.read(read_text)))
             raw_response = invoke_with_stream_retry(fallback_model, messages) if grok else fallback_model.invoke(messages)
             raw_text = extract_message_text(raw_response)
             return schema.model_validate_json(extract_json_object(raw_text))
         except Exception as exc:
-            if not resolved_base_url or (grok and _grok_read_failed(exc)):
+            if (not resolved_base_url or (grok and _grok_read_failed(exc))
+                    or (_budget and not _allow_compatibility_fallback(exc, _budget))):
                 raise
             return invoke_with_raw_http_json_fallback(
                 model,
                 schema,
                 prompt,
+                _budget=_budget,
                 base_url=resolved_base_url,
                 api_key=api_key,
                 model_name=model_name,

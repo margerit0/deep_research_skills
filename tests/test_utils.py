@@ -31,6 +31,7 @@ os.environ.setdefault("OPENAI_API_KEY", "test-key")
 os.environ.setdefault("TAVILY_API_KEY", "test-key")
 
 from deep_research import utils  # noqa: E402
+from deep_research import call_retries  # noqa: E402
 from deep_research.utils import (  # noqa: E402
     get_today_str,
     process_search_results,
@@ -163,7 +164,7 @@ class TavilySearchRetryTests(unittest.TestCase):
     第三方 Tavily 网关 (TAVILY_API_URL) 偶发瞬时 5xx (proxy_error: upstream
     unavailable), tavily-python 对 5xx 走 raise_for_status 抛
     requests.exceptions.HTTPError —— 不重试会直接杀死整个 agent run。
-    约定: 最多重试 10 次，退避间隔封顶 120 秒，耗尽后把原异常抛出。
+    约定: 最多重试 5 次，退避间隔封顶 16 秒，耗尽后把原异常抛出。
     配额/鉴权类 4xx (tavily 自定义异常) 不可重试, 必须立即抛出。
     """
 
@@ -171,49 +172,49 @@ class TavilySearchRetryTests(unittest.TestCase):
         return utils.tavily_search_multiple([query], max_results=1)
 
     def test_retry_delays_increase_to_cap(self):
-        delays = utils.TAVILY_RETRY_DELAYS
-        self.assertEqual(len(delays), 10)
+        delays = call_retries.RETRY_DELAYS
+        self.assertEqual(len(delays), 5)
         self.assertEqual(list(delays), sorted(delays))
-        self.assertEqual(max(delays), 120)
+        self.assertEqual(max(delays), 16)
 
     def test_transient_5xx_retried_then_succeeds(self):
         ok = {"results": [{"url": "https://e.com", "title": "t", "content": "c"}]}
         search_mock = MagicMock(side_effect=[_http_error(500), _http_error(554), ok])
 
         with patch.object(utils.tavily_client, "search", search_mock), \
-                patch.object(utils, "time") as time_mock:
+                patch.object(call_retries, "time") as time_mock:
             result = self._search()
 
         self.assertEqual(result, [ok])
         self.assertEqual(search_mock.call_count, 3)
         self.assertEqual(
             [c.args[0] for c in time_mock.sleep.call_args_list],
-            list(utils.TAVILY_RETRY_DELAYS[:2]),
+            list(call_retries.RETRY_DELAYS[:2]),
         )
 
-    def test_tenth_retry_can_recover_from_554(self):
+    def test_fifth_retry_can_recover_from_554(self):
         ok = {"results": [{"url": "https://e.com", "content": "evidence"}]}
-        search_mock = MagicMock(side_effect=[_http_error(554)] * 10 + [ok])
+        search_mock = MagicMock(side_effect=[_http_error(554)] * 5 + [ok])
         with patch.object(utils.tavily_client, "search", search_mock), \
-                patch.object(utils, "time") as time_mock:
+                patch.object(call_retries, "time") as time_mock:
             self.assertEqual(self._search(), [ok])
-        self.assertEqual(search_mock.call_count, 11)
-        self.assertEqual(time_mock.sleep.call_count, 10)
+        self.assertEqual(search_mock.call_count, 6)
+        self.assertEqual(time_mock.sleep.call_count, 5)
 
-    def test_raises_original_error_after_ten_retries(self):
+    def test_raises_original_error_after_five_retries(self):
         error = _http_error(554)
         search_mock = MagicMock(side_effect=error)
 
         with patch.object(utils.tavily_client, "search", search_mock), \
-                patch.object(utils, "time") as time_mock:
+                patch.object(call_retries, "time") as time_mock:
             with self.assertRaises(requests.exceptions.HTTPError) as raised:
                 self._search()
 
         self.assertIs(raised.exception, error)
-        self.assertEqual(search_mock.call_count, 11)
+        self.assertEqual(search_mock.call_count, 6)
         self.assertEqual(
             [c.args[0] for c in time_mock.sleep.call_args_list],
-            list(utils.TAVILY_RETRY_DELAYS),
+            list(call_retries.RETRY_DELAYS),
         )
 
     def test_tavily_timeout_is_retried(self):
@@ -221,7 +222,7 @@ class TavilySearchRetryTests(unittest.TestCase):
         search_mock = MagicMock(side_effect=[TavilyTimeoutError(60), ok])
 
         with patch.object(utils.tavily_client, "search", search_mock), \
-                patch.object(utils, "time"):
+                patch.object(call_retries, "time"):
             result = self._search()
 
         self.assertEqual(result, [ok])
@@ -234,7 +235,7 @@ class TavilySearchRetryTests(unittest.TestCase):
         )
 
         with patch.object(utils.tavily_client, "search", search_mock), \
-                patch.object(utils, "time") as time_mock:
+                patch.object(call_retries, "time") as time_mock:
             with self.assertRaises(ForbiddenError):
                 self._search()
 
@@ -247,7 +248,7 @@ class TavilySearchRetryTests(unittest.TestCase):
         search_mock = MagicMock(side_effect=_http_error(404))
 
         with patch.object(utils.tavily_client, "search", search_mock), \
-                patch.object(utils, "time") as time_mock:
+                patch.object(call_retries, "time") as time_mock:
             with self.assertRaises(requests.exceptions.HTTPError):
                 self._search()
 

@@ -24,7 +24,7 @@ from deep_research.state_scope import (
     ResearchQuestion,
 )
 from deep_research.structured_output_fallback import (
-    invoke_with_structured_output_fallback,
+    invoke_with_validated_output as invoke_with_structured_output_fallback,
 )
 
 

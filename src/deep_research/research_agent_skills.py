@@ -53,6 +53,7 @@ from deep_research.workflow_contract import (
     extract_search_sources, is_research_note, log_node_failure, merge_sources, message_text, research_error,
 )
 from deep_research.source_evidence import capture_source_evidence, merge_source_evidence
+from deep_research.call_retries import retry_read
 
 logger = logging.getLogger(__name__)
 
@@ -125,7 +126,11 @@ def _invoke_tool(name, args, constraints):
     emit_research_event("tool_started", tool=name, query=query)
     try:
         with source_scope(constraints) as audit:
-            observation = tools_by_name[name].invoke(args)
+            # Search retries each HTTP read separately, including specified pages.
+            tool = tools_by_name[name]
+            observation = tool.invoke(args) if name == "tavily_search" else retry_read(
+                lambda: tool.invoke(args)
+            )
     except Exception as exc:
         after_tool(name, error=exc)
         emit_research_event("tool_failed", tool=name, query=query if name == "load_skill" else None)
@@ -150,7 +155,7 @@ def prepare_requirements(state: ResearcherState) -> Command:
     """
     if question := state.get("planned_clarification_question"):
         emit_research_event("tool_started", tool=request_user_input.name)
-        question = request_user_input.invoke({"question": question})
+        question = retry_read(lambda: request_user_input.invoke({"question": question}))
         emit_research_event("tool_finished", tool=request_user_input.name)
         return Command(goto=END, update={"clarification_question": question})
     constraints = constraints_for(state)

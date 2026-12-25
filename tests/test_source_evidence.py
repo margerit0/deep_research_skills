@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 from copy import deepcopy
+from unittest.mock import AsyncMock
 
 import httpx
 
@@ -65,6 +66,27 @@ def test_supplement_fetches_only_the_requested_section_and_never_redirects(monke
     assert asyncio.run(fetch_report_source("https://docs.example.com/redirect")) is None
     assert asyncio.run(fetch_report_source("https://other.example.com/")) is None
     assert requested == ["https://docs.example.com/release", "https://docs.example.com/redirect"]
+
+
+def test_report_supplement_succeeds_after_five_transient_failures(monkeypatch):
+    monkeypatch.setenv("ATLAS_REPORT_SOURCE_ORIGINS", "https://docs.example.com")
+    monkeypatch.delenv("TAVILY_HTTPS_PROXY", raising=False)
+    monkeypatch.setattr("deep_research.call_retries.asyncio.sleep", AsyncMock())
+    requests = []
+    client = httpx.AsyncClient
+
+    def handle(request):
+        requests.append(request)
+        if len(requests) <= 2:
+            raise httpx.RemoteProtocolError("interrupted")
+        if len(requests) <= 5:
+            return httpx.Response(503)
+        return httpx.Response(200, text="verified")
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(handle), **kw))
+    result = asyncio.run(fetch_report_source("https://docs.example.com/doc"))
+    assert len(requests) == 6
+    assert result["text"] == "verified"
 
 
 def test_supplement_fetches_the_named_sphinx_definition(monkeypatch):

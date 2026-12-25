@@ -168,6 +168,8 @@ def get_chat_model(
         "model_provider": _role_or_global(role_upper, "PROVIDER") or "openai",
         "temperature": temperature,
     }
+    if role_upper == "SCOPING":
+        kwargs["max_retries"] = 0  # Shared decision budget owns all transport attempts.
     base_url = _role_or_global(role_upper, "BASE_URL")
     if base_url:
         kwargs["base_url"] = base_url

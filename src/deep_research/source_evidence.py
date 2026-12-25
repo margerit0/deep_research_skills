@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 
 import httpx
 
+from deep_research.call_retries import retry_async_read
 from deep_research.research_requirements import _PageText, normalized_url
 
 SOURCE_LIMIT = 24000
@@ -143,23 +144,30 @@ async def fetch_report_source(url) -> SourceEvidence | None:
     if allowed_report_source_url(url) != url:
         return None
     try:
-        async with asyncio.timeout(30), httpx.AsyncClient(
+        async with httpx.AsyncClient(
             proxy=os.getenv("TAVILY_HTTPS_PROXY") or None, timeout=httpx.Timeout(25, connect=10),
             trust_env=False, follow_redirects=False,
         ) as client:
-            async with client.stream("GET", normalized_url(url)) as response:
-                if response.status_code != 200:
-                    return None
-                mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-                if mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
-                    return None
-                content = bytearray()
-                async for chunk in response.aiter_bytes(chunk_size=16384):
-                    content.extend(chunk)
-                    if len(content) > 1_000_000:
+            async def read_page():
+                async with asyncio.timeout(30), client.stream("GET", normalized_url(url)) as response:
+                    if response.status_code != 200:
+                        response.raise_for_status()
                         return None
-                body = content.decode(response.encoding or "utf-8", errors="replace")
-    except (httpx.HTTPError, LookupError, TimeoutError):
+                    mime = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+                    if mime not in {"text/html", "application/xhtml+xml", "text/plain"}:
+                        return None
+                    content = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=16384):
+                        content.extend(chunk)
+                        if len(content) > 1_000_000:
+                            return None
+                    return mime, content.decode(response.encoding or "utf-8", errors="replace")
+
+            page_data = await retry_async_read(read_page)
+            if page_data is None:
+                return None
+            mime, body = page_data
+    except (httpx.HTTPError, LookupError, TimeoutError, ConnectionError):
         return None
     fragment = unquote(urlsplit(url).fragment) or None
     if mime == "text/plain":

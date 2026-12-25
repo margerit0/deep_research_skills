@@ -11,8 +11,9 @@ from pydantic import BaseModel, ConfigDict
 
 from deep_research.structured_output_fallback import (
     StructuredOutputStreamError, invoke_with_structured_output_fallback,
-    structured_output_strategy,
+    invoke_with_validated_output, structured_output_strategy,
 )
+from deep_research.state_scope import ResearchQuestion
 
 
 class Brief(BaseModel):
@@ -58,6 +59,68 @@ def test_json_object_uses_one_streamed_request_and_keeps_model_options():
     assert requests[0]['temperature'] == 0.25
     assert 'tools' not in requests[0]
     limiter.acquire.assert_called_once_with(blocking=True)
+
+
+@pytest.mark.parametrize("outcome", ["success", "interrupted", "invalid"])
+def test_six_requests_across_transport_and_validation(monkeypatch, outcome):
+    monkeypatch.setattr("deep_research.structured_output_fallback.time.sleep", Mock())
+    sent = []
+
+    def handle(request):
+        sent.append(json.loads(request.content))
+        if len(sent) <= 2:
+            raise httpx.ReadTimeout("timeout", request=request)
+        if len(sent) <= 4 or outcome == "interrupted":
+            body = stream(done=False)
+        elif len(sent) == 5 or outcome == "invalid":
+            body = stream(text='{"secret":"PRIVATE"}')
+        else:
+            body = stream()
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+    model = model_for(handle).model_copy(update={"model_name": "grok-4.7"})
+    if outcome == "success":
+        assert invoke_with_validated_output(model, Brief, "question").research_brief == "中文简报"
+    else:
+        with pytest.raises(ValueError):
+            invoke_with_validated_output(model, Brief, "question")
+    assert len(sent) == 6
+    assert "PRIVATE" not in str(sent)
+    if outcome != "interrupted":
+        assert "research_brief：缺少必填字段" in sent[-1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize("valid", [False, True])
+def test_two_shared_corrections_with_safe_feedback(valid):
+    sent = []
+    responses = ['{"research_brief":42}', '{"research_brief":" "}',
+                 '{"research_brief":"ok"}' if valid else '{"research_brief":false}']
+
+    def handle(request):
+        sent.append(json.loads(request.content)["messages"][0]["content"])
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text=stream(text=responses[len(sent) - 1]))
+
+    if valid:
+        assert invoke_with_validated_output(model_for(handle), ResearchQuestion, "question").research_brief == "ok"
+    else:
+        with pytest.raises(ValueError, match="failed validation"):
+            invoke_with_validated_output(model_for(handle), ResearchQuestion, "question")
+    assert len(sent) == 3
+    assert "research_brief：请核对" in sent[1]
+    assert "research_brief：当前操作对应的文本不能为空" in sent[2]
+
+
+def test_native_and_json_fallback_share_attempts(monkeypatch):
+    monkeypatch.setattr("deep_research.structured_output_fallback.time.sleep", Mock())
+    native = Mock(side_effect=[TimeoutError()] * 3 + [TypeError("unsupported")])
+    model = SimpleNamespace(
+        with_structured_output=lambda schema: SimpleNamespace(invoke=native),
+        invoke=Mock(side_effect=TimeoutError()),
+    )
+    with pytest.raises(TimeoutError):
+        invoke_with_validated_output(model, Brief, "question", base_url="https://test.invalid")
+    assert native.call_count == 4 and model.invoke.call_count == 2
 
 
 def test_grok_json_read_can_recover_after_three_incomplete_streams(monkeypatch):

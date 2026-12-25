@@ -16,6 +16,8 @@ import os
 
 import requests
 
+from deep_research.call_retries import retry_read
+
 
 class ResearchConstraints(TypedDict):
     required_skills: list[str]
@@ -212,40 +214,52 @@ def has_source_restriction():
     return scope is not None and scope.allowed is not None
 
 
+def _check_temporary_status(response):
+    if response.status_code == 408 or 500 <= response.status_code < 600:
+        raise requests.HTTPError(response=response)
+
+
 def _verify_source_url(url, scope):
     """Check redirects before consuming search content for an exact-page scope."""
     if url in scope.verified:
         return scope.verified[url]
+    try:
+        result = retry_read(lambda: _verify_once(url, scope))
+    except (requests.RequestException, ConnectionError, TimeoutError) as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        result = ("source_http_error" if status else "source_unverified", status)
+    scope.verified[url] = result
+    return result
+
+
+def _verify_once(url, scope):
     current = url
     proxies = {scheme: value for scheme in ("http", "https")
                if (value := os.getenv(f"TAVILY_{scheme.upper()}_PROXY"))}
     status = None
-    try:
-        for _ in range(6):
-            # Do not request a redirect target outside the user's allowlist.
-            if not scope.permits(current):
+    for _ in range(6):
+        # Do not request a redirect target outside the user's allowlist.
+        if not scope.permits(current):
+            result = ("redirect_out_of_scope", status)
+            break
+        with requests.get(current, allow_redirects=False, stream=True,
+                          timeout=(10, 25), proxies=proxies or None) as response:
+            _check_temporary_status(response)
+            status = response.status_code
+            if not scope.permits(response.url):
                 result = ("redirect_out_of_scope", status)
                 break
-            with requests.get(current, allow_redirects=False, stream=True,
-                              timeout=(10, 25), proxies=proxies or None) as response:
-                status = response.status_code
-                if not scope.permits(response.url):
-                    result = ("redirect_out_of_scope", status)
+            if status in {301, 302, 303, 307, 308}:
+                location = response.headers.get("Location")
+                if not location:
+                    result = ("redirect_unverified", status)
                     break
-                if status in {301, 302, 303, 307, 308}:
-                    location = response.headers.get("Location")
-                    if not location:
-                        result = ("redirect_unverified", status)
-                        break
-                    current = urljoin(current, location)
-                    continue
-                result = ("accepted" if status == 200 else "source_http_error", status)
-                break
-        else:
-            result = ("redirect_limit", status)
-    except requests.RequestException:
-        result = ("source_unverified", status)
-    scope.verified[url] = result
+                current = urljoin(current, location)
+                continue
+            result = ("accepted" if status == 200 else "source_http_error", status)
+            break
+    else:
+        result = ("redirect_limit", status)
     return result
 
 
@@ -328,52 +342,58 @@ class _PageText(HTMLParser):
 
 
 def read_specified_source(url, scope):
+    try:
+        return retry_read(lambda: _read_specified_once(url, scope))
+    except (requests.RequestException, ConnectionError, TimeoutError) as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return None, "source_http_error" if status else "source_unverified", status
+
+
+def _read_specified_once(url, scope):
     current, status = url, None
     proxies = {scheme: value for scheme in ("http", "https")
                if (value := os.getenv(f"TAVILY_{scheme.upper()}_PROXY"))}
-    try:
-        for _ in range(6):
-            if not scope.permits(current):
+    for _ in range(6):
+        if not scope.permits(current):
+            return None, "redirect_out_of_scope", status
+        with requests.get(current, allow_redirects=False, stream=True,
+                          timeout=(10, 25), proxies=proxies or None) as response:
+            _check_temporary_status(response)
+            status = response.status_code
+            if not scope.permits(response.url):
                 return None, "redirect_out_of_scope", status
-            with requests.get(current, allow_redirects=False, stream=True,
-                              timeout=(10, 25), proxies=proxies or None) as response:
-                status = response.status_code
-                if not scope.permits(response.url):
-                    return None, "redirect_out_of_scope", status
-                if status in {301, 302, 303, 307, 308}:
-                    location = response.headers.get("Location")
-                    if not location:
-                        return None, "redirect_unverified", status
-                    current = urljoin(current, location)
-                    continue
-                if status != 200:
-                    return None, "source_http_error", status
-                mime = response.headers.get("Content-Type", "").lower()
-                if not any(kind in mime for kind in ("text/", "application/xhtml")):
-                    break
-                chunks, size = [], 0
-                for chunk in response.iter_content(chunk_size=16384):
-                    size += len(chunk)
-                    if size > 1_000_000:
-                        break
-                    chunks.append(chunk)
+            if status in {301, 302, 303, 307, 308}:
+                location = response.headers.get("Location")
+                if not location:
+                    return None, "redirect_unverified", status
+                current = urljoin(current, location)
+                continue
+            if status != 200:
+                return None, "source_http_error", status
+            mime = response.headers.get("Content-Type", "").lower()
+            if not any(kind in mime for kind in ("text/", "application/xhtml")):
+                break
+            chunks, size = [], 0
+            for chunk in response.iter_content(chunk_size=16384):
+                size += len(chunk)
                 if size > 1_000_000:
                     break
-                body = b"".join(chunks).decode("utf-8", errors="replace")
-                title = url
-                if "html" in mime:
-                    page = _PageText()
-                    page.feed(body)
-                    body = "\n".join(line.strip() for line in "".join(page.parts).splitlines() if line.strip())
-                    title = "".join(page.title).strip() or url
-                if body.strip():
-                    return {"url": url, "title": title, "raw_content": body,
-                            "retrieval": "specified_url"}, "accepted", status
+                chunks.append(chunk)
+            if size > 1_000_000:
                 break
-        else:
-            return None, "redirect_limit", status
-    except requests.RequestException:
-        pass
+            body = b"".join(chunks).decode("utf-8", errors="replace")
+            title = url
+            if "html" in mime:
+                page = _PageText()
+                page.feed(body)
+                body = "\n".join(line.strip() for line in "".join(page.parts).splitlines() if line.strip())
+                title = "".join(page.title).strip() or url
+            if body.strip():
+                return {"url": url, "title": title, "raw_content": body,
+                        "retrieval": "specified_url"}, "accepted", status
+            break
+    else:
+        return None, "redirect_limit", status
     return None, "source_unverified", status
 
 

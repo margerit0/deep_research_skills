@@ -30,6 +30,7 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.types import Command
 from pydantic import ValidationError
 
+from deep_research.call_retries import retry_read
 from deep_research.model_config import get_chat_model
 from deep_research.model_transport import ainvoke_with_stream_retry
 from deep_research.run_configuration import selected_model
@@ -262,7 +263,8 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         for call in calls:
             if call["name"] == "think_tool":
                 tool_messages.append(ToolMessage(
-                    content=think_tool.invoke(call["args"]), name="think_tool", tool_call_id=call["id"]
+                    content=retry_read(lambda: think_tool.invoke(call["args"])),
+                    name="think_tool", tool_call_id=call["id"]
                 ))
 
         research_calls = [call for call in calls if call["name"] == "ConductResearch"]

@@ -298,6 +298,8 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 "model_provider": definition["provider"],
                 "temperature": definition["temperature"],
             }
+            if role == "SCOPING":
+                kwargs["max_retries"] = 0
             if definition["base_url"]:
                 kwargs["base_url"] = definition["base_url"]
             if credential := os.getenv(definition["key_env"]):

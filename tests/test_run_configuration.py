@@ -210,6 +210,7 @@ def test_grok_streaming_is_enabled_for_startup_and_restored_models(directory, mo
     with config.configuration_scope(snapshot):
         restored = config.selected_model("SCOPING", None)
         assert initial.streaming is restored.streaming is True
+        assert initial.max_retries == restored.max_retries == 0
         config.selected_model("SUPERVISOR", None)
         assert "streaming" not in factory.call_args.kwargs
 

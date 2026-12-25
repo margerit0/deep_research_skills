@@ -88,6 +88,7 @@ def test_sources_are_filtered_before_summarization_and_raw_hits_remain_unchanged
     ("network", "source_unverified"),
 ])
 def test_unverified_or_wrong_version_redirects_never_become_evidence(monkeypatch, scenario, reason):
+    monkeypatch.setattr("deep_research.call_retries.time.sleep", Mock())
     result = {"url": URL_A, "title": "A", "content": "Never consume"}
     if scenario == "metadata":
         result["final_url"] = OTHER
@@ -103,11 +104,12 @@ def test_unverified_or_wrong_version_redirects_never_become_evidence(monkeypatch
     with requirements.source_scope({"allowed_source_urls": [URL_A]}) as audit:
         assert requirements.filter_search_results([{"results": [result]}]) == [{"results": []}]
     assert audit[0]["decision"] == reason
-    assert get.call_count == (0 if scenario == "metadata" else 1)
+    assert get.call_count == {"metadata": 0, "network": 6}.get(scenario, 1)
     assert "PRIVATE" not in str(audit)
 
 
 def test_empty_compliant_results_prevent_compression(monkeypatch):
+    monkeypatch.setattr("deep_research.call_retries.time.sleep", Mock())
     monkeypatch.setattr(requirements.requests, "get", Mock(side_effect=requirements.requests.ConnectionError("unavailable")))
     monkeypatch.setattr(utils, "tavily_search_multiple", lambda *a, **kw: [
         {"results": [{"url": OTHER, "title": "Wrong", "raw_content": "wrong evidence"}]}
@@ -122,6 +124,38 @@ def test_empty_compliant_results_prevent_compression(monkeypatch):
     assert result["compressed_research"].startswith("## 研究未完成")
     assert result["sources"] == []
     compressor.assert_not_called()
+
+
+def test_stream_retry_discards_partial_page_and_does_not_repeat_search(monkeypatch):
+    monkeypatch.setattr("deep_research.call_retries.time.sleep", Mock())
+    def chunks(**kwargs):
+        if get.call_count < 6:
+            yield b"uncertain"
+            raise requirements.requests.exceptions.ChunkedEncodingError()
+        yield b"verified"
+
+    get = Mock(side_effect=lambda url, **kw: nullcontext(SimpleNamespace(
+        status_code=200, url=url, headers={"Content-Type": "text/plain"}, iter_content=chunks,
+    )))
+    monkeypatch.setattr(requirements.requests, "get", get)
+    scope = requirements._SourceScope({"allowed_source_urls": [URL_A]})
+    item, decision, status = requirements.read_specified_source(URL_A, scope)
+    assert get.call_count == 6
+    assert (item["raw_content"], decision, status) == ("verified", "accepted", 200)
+
+
+def test_logical_tool_retries_are_independent_without_search_replay(monkeypatch):
+    monkeypatch.setattr("deep_research.call_retries.time.sleep", Mock())
+    invoke = Mock(side_effect=([TimeoutError()] * 5 + ["ok"]) * 2)
+    monkeypatch.setitem(worker.tools_by_name, "load_skill", SimpleNamespace(invoke=invoke))
+    for name in ("first", "second"):
+        assert worker._invoke_tool("load_skill", {"skill_name": name}, {}) == "ok"
+    assert invoke.call_count == 12
+    search = Mock(side_effect=TimeoutError())
+    monkeypatch.setattr(utils.tavily_client, "search", search)
+    with pytest.raises(TimeoutError):
+        worker._invoke_tool("tavily_search", {"query": "example"}, {})
+    assert search.call_count == 6
 
 
 def test_specified_page_read_is_real_evidence_with_separate_provenance(monkeypatch):

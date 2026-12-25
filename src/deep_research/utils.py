@@ -8,8 +8,6 @@
 import os
 import logging
 import re
-import sys
-import time
 from contextvars import copy_context
 
 from concurrent.futures import ThreadPoolExecutor
@@ -17,7 +15,7 @@ from pathlib import Path
 from datetime import datetime
 from typing_extensions import Annotated, List, Literal
 
-import requests
+from deep_research.call_retries import retry_read, transient_read
 from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool, InjectedToolArg
 from tavily import TavilyClient
@@ -72,48 +70,12 @@ summarization_model = get_chat_model("SUMMARIZATION", rate_limiter=get_agent_rat
 # TavilyClient 内部回落到官方 https://api.tavily.com; key 仍从 TAVILY_API_KEY 读取.
 tavily_client = TavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None)
 
-# 第三方网关瞬时故障（5xx、断连、超时）最多重试 10 次，退避间隔封顶 120 秒。
-TAVILY_RETRY_DELAYS: tuple[int, ...] = (2, 5, 10, 30, 60, 120, 120, 120, 120, 120)
-
-
-def _is_transient_tavily_error(exc: Exception) -> bool:
-    """判断 tavily 调用异常是否属于"稍后重试即恢复"的瞬时故障。
-
-    - 网络层断连/超时 (含 tavily 自定义 TimeoutError) → 瞬时;
-    - tavily-python 对 5xx 走 raise_for_status 抛 HTTPError → 瞬时;
-    - 4xx (配额耗尽 ForbiddenError/UsageLimitExceededError、鉴权、参数错误
-      等 tavily 自定义异常, 以及 4xx HTTPError) 是请求本身的问题 → 不重试。
-    """
-    if isinstance(exc, (
-        requests.exceptions.ConnectionError,  # 含子类 SSLError
-        requests.exceptions.Timeout,
-        TavilyTimeoutError,
-    )):
-        return True
-    if isinstance(exc, requests.exceptions.HTTPError):
-        status = getattr(exc.response, "status_code", None)
-        return status is None or status >= 500
-    return False
-
-
 def _tavily_search_with_retry(query: str, **kwargs) -> dict:
-    """对单条查询调用 tavily_client.search, 瞬时故障按 TAVILY_RETRY_DELAYS 退避重试。"""
-    for attempt in range(len(TAVILY_RETRY_DELAYS) + 1):
-        try:
-            return tavily_client.search(query, **kwargs)
-        except Exception as exc:
-            if attempt >= len(TAVILY_RETRY_DELAYS) or not _is_transient_tavily_error(exc):
-                raise
-            delay = TAVILY_RETRY_DELAYS[attempt]
-            print(
-                f"[tavily-retry] attempt {attempt + 1} failed "
-                f"({type(exc).__name__}: {exc}); sleeping {delay}s...",
-                file=sys.stderr,
-                flush=True,
-            )
-            time.sleep(delay)
-
-# ===== 搜索函数 (SEARCH FUNCTIONS) =====
+    """每个查询独立退避，不重放已完成的搜索或页面摘要。"""
+    return retry_read(
+        lambda: tavily_client.search(query, **kwargs),
+        retryable=lambda exc: isinstance(exc, TavilyTimeoutError) or transient_read(exc),
+    )
 
 def tavily_search_multiple(
     search_queries: List[str], 

@@ -11,7 +11,8 @@ from typing_extensions import Optional, Annotated, Sequence, NotRequired
 from langchain_core.messages import BaseMessage
 from langgraph.graph import MessagesState
 from langgraph.graph.message import add_messages
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic_core import PydanticCustomError
 from deep_research.workflow_contract import ResearchError, ResearchPhase, ResearchSource, ResearchStatus
 from deep_research.research_events import ResearchEvent
 from deep_research.research_requirements import ResearchConstraints
@@ -80,9 +81,24 @@ class ClarifyWithUser(BaseModel):
         description="确认性话术，向用户表明：在获取上述必要信息后，我们将立即启动深度研究工作。",
     )
 
+    @field_validator("question", "verification")
+    @classmethod
+    def require_active_text(cls, value: str, info: ValidationInfo) -> str:
+        active = "question" if info.data.get("need_clarification") else "verification"
+        if info.field_name == active and not value.strip():
+            raise PydanticCustomError("empty_scope_text", "Expected a non-empty response")
+        return value
+
 class ResearchQuestion(BaseModel):
     """用于生成结构化研究简报的输出模式。"""
 
     research_brief: str = Field(
         description="核心研究问题或研究简报，该内容将作为后续所有研究动作的根本指南与执行方向。",
     )
+
+    @field_validator("research_brief")
+    @classmethod
+    def require_brief(cls, value: str) -> str:
+        if not value.strip():
+            raise PydanticCustomError("empty_scope_text", "Expected a non-empty research brief")
+        return value
