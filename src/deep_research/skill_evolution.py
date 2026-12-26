@@ -1,4 +1,4 @@
-"""Pure contracts and decisions for one bounded product-comparison revision.
+"""Pure contracts and decisions for one bounded Skill revision.
 
 Importing this module never constructs a model or contacts a service.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 import frontmatter
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -19,7 +19,9 @@ Name = Annotated[str, Field(min_length=1, max_length=160)]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Score = Annotated[float, Field(ge=0, le=1)]
 Split = Literal["development", "selection", "final"]
-SKILL = "product-comparison"
+SkillName = Literal["product-comparison", "academic-research", "news-timeline", "people-research"]
+EVOLUTION_SKILLS = get_args(SkillName)
+SKILL: SkillName = "product-comparison"  # Default for legacy manifests.
 POLICY = "用户约束优先；不得为查询模板、来源数量或交叉验证扩大用户限定的来源范围；无合规证据时明确说明。"
 
 
@@ -66,7 +68,7 @@ class Manifest(Contract):
 
     version: Literal[1] = 1
     experiment_id: Name
-    skill: Literal["product-comparison"] = SKILL
+    skill: SkillName = SKILL
     parent_revision: Digest
     datasets: dict[Split, Dataset]
     configuration: dict
@@ -91,7 +93,7 @@ class Manifest(Contract):
             datasets.add(item.dataset_id)
             ids.update(item.examples)
             hashes.update(item.examples.values())
-        if self.configuration.get("skill_revisions", {}).get(SKILL) != self.parent_revision:
+        if self.configuration.get("skill_revisions", {}).get(self.skill) != self.parent_revision:
             raise ValueError("parent does not match frozen configuration")
         return self
 
@@ -215,18 +217,21 @@ def sha(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-def skill_definition(document: str, limit: int = 30000) -> dict:
+def skill_definition(document: str, limit: int = 30000, *, skill: SkillName | None = None) -> dict:
     """Validate frontmatter with the same metadata shape as skills_loader."""
     if not document.startswith("---\n") or not 100 <= len(document) <= limit:
         raise ValueError("invalid frontmatter or skill length")
     post = frontmatter.loads(document)
-    if post.get("name") != SKILL or not isinstance(post.get("description"), str) or not post["description"].strip():
+    name = post.get("name")
+    if name not in EVOLUTION_SKILLS or (skill is not None and name != skill):
+        raise ValueError("invalid skill name/description")
+    if not isinstance(post.get("description"), str) or not post["description"].strip():
         raise ValueError("invalid skill name/description")
     if (set(post.metadata) - {"name", "description", "when_to_use"} or not post.content.strip()
             or not isinstance(post.get("when_to_use", ""), str)):
         raise ValueError("unsupported metadata or empty body")
     return {"kind": "skill", "metadata": {
-        "name": SKILL, "description": post["description"],
+        "name": name, "description": post["description"],
         "when_to_use": post.get("when_to_use", "") or "",
     }, "body": post.content}
 
@@ -272,14 +277,14 @@ def visible_evidence_complete(evidence: Evidence | None) -> bool:
     )
 
 
-def skill_loading_observed(evidence: Evidence | None) -> bool:
+def skill_loading_observed(evidence: Evidence | None, skill: SkillName) -> bool:
     """Require successful tool output matching the claimed Skill body."""
     if (evidence is None or not evidence.skill_revision or not evidence.skill_body
-            or SKILL not in (evidence.loaded_skills or [])):
+            or skill not in (evidence.loaded_skills or [])):
         return False
     loads = [tool for tool in evidence.tools or []
              if tool.get("name") == "load_skill" and tool.get("status") == "complete"
-             and isinstance(tool.get("input"), dict) and tool["input"].get("skill_name") == SKILL]
+             and isinstance(tool.get("input"), dict) and tool["input"].get("skill_name") == skill]
     return bool(loads) and all(tool.get("output") == evidence.skill_body for tool in loads)
 
 
@@ -302,7 +307,7 @@ def has_item_failure(feedback: list[Feedback]) -> bool:
     return False
 
 
-def validate_diagnosis(diagnosis: Diagnosis, evidence: list[Evidence]):
+def validate_diagnosis(diagnosis: Diagnosis, evidence: list[Evidence], skill: SkillName = SKILL):
     """Reject fabricated references and hypotheses lacking loaded Skill evidence."""
     if diagnosis.evidence_digest != revision([e.model_dump() for e in evidence]):
         raise ValueError("diagnosis evidence digest mismatch")
@@ -314,7 +319,7 @@ def validate_diagnosis(diagnosis: Diagnosis, evidence: list[Evidence]):
             raise ValueError("unknown evidence reference")
         if hypothesis.cause == "skill_content":
             supported = any(
-                visible_evidence_complete(e) and skill_loading_observed(e)
+                visible_evidence_complete(e) and skill_loading_observed(e, skill)
                 and f"{e.run_id}/skill_body" in hypothesis.evidence_refs
                 and f"{e.run_id}/feedback" in hypothesis.evidence_refs
                 and has_item_failure(e.feedback)
@@ -328,12 +333,13 @@ def make_candidate(draft: CandidateDraft, manifest: Manifest, parent: str, diagn
     """Keep metadata and priority immutable and reject added facts/answers."""
     if not any(h.id == draft.hypothesis_id and h.cause == "skill_content" for h in diagnosis.hypotheses):
         raise ValueError("candidate requires a skill-content hypothesis")
-    old = skill_definition(parent)
-    new = skill_definition(draft.document, manifest.budget.max_skill_chars)
+    old = skill_definition(parent, skill=manifest.skill)
+    new = skill_definition(draft.document, manifest.budget.max_skill_chars, skill=manifest.skill)
     if revision(old) != manifest.parent_revision or old["metadata"] != new["metadata"]:
         raise ValueError("parent or metadata changed")
     # Existing explicit constraint sentences must survive; add a fixed policy too.
-    protected = [line for line in old["body"].splitlines() if "用户" in line and any(w in line for w in ("范围", "优先", "限定"))]
+    protected = [line for line in old["body"].splitlines() if "隐私边界" in line
+                 or ("用户" in line and any(w in line for w in ("范围", "优先", "限定")))]
     if POLICY not in new["body"] or any(line not in new["body"] for line in protected):
         raise ValueError("user priority/source boundary removed")
     delta = list(difflib.unified_diff(parent.splitlines(), draft.document.splitlines(), fromfile="parent", tofile="candidate", lineterm=""))
@@ -380,7 +386,7 @@ def decide(manifest: Manifest, attempts: list[Attempt], candidate: str, split: S
             rows.append(row)
             if not visible_evidence_complete(row.evidence):
                 unknown.append(f"{row.run_id}: missing complete visible evidence")
-            if (not skill_loading_observed(row.evidence)
+            if (not skill_loading_observed(row.evidence, manifest.skill)
                     or row.evidence.skill_revision != row.skill_revision):
                 unknown.append(f"{row.run_id}: missing matching Skill load evidence")
             if row.status in {"running", "infrastructure_failure"}:

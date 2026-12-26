@@ -48,6 +48,7 @@ export const backendConfigSchema = z.object({
   scoping_event_replay_version: z.literal(1).optional(),
   configuration_version: z.literal(1).optional(),
   workflow_editor_version: z.literal(1).optional(),
+  skill_evolution_version: z.literal(1).optional(),
   workflow_execution_version: z.literal(1).optional(),
   workflow_events_version: z.literal(1).optional(),
   selection: selectionSchema.optional(),

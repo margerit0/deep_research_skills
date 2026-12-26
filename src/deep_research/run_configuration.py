@@ -123,8 +123,8 @@ def archive(identifier, definition=None):
         return deepcopy(definition)
 
 
-def register_model(role, public, base_url, *, summary_strategy=None, reasoning_effort=None):
-    """Capture startup defaults; no runtime environment mutation is used."""
+def model_definition(role, public, base_url, *, summary_strategy=None, reasoning_effort=None):
+    """Build a private definition without changing the research role catalog."""
     key_env = next(
         (
             name
@@ -150,9 +150,31 @@ def register_model(role, public, base_url, *, summary_strategy=None, reasoning_e
         definition["summary_strategy"] = summary_strategy
     if reasoning_effort is not None:
         definition["reasoning_effort"] = reasoning_effort
+    return definition
+
+
+def register_model(role, public, base_url, *, summary_strategy=None, reasoning_effort=None):
+    """Capture startup defaults; no runtime environment mutation is used."""
+    definition = model_definition(
+        role, public, base_url, summary_strategy=summary_strategy, reasoning_effort=reasoning_effort
+    )
     identifier = revision(definition)
     _definitions[identifier] = definition
     _defaults[role] = identifier
+
+
+def archived_skills():
+    """Read only verified Skill definitions, newest archive entries first."""
+    path = archive_path()
+    if path is None or not path.is_file():
+        return []
+    with sqlite3.connect(path, timeout=10) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='configurations'").fetchone():
+            return []
+        rows = db.execute(
+            "SELECT id, body FROM configurations WHERE json_extract(body,'$.kind')='skill' ORDER BY rowid DESC"
+        )
+        return [(key, item) for key, raw in rows if revision(item := json.loads(raw)) == key]
 
 
 def catalog():

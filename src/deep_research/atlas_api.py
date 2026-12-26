@@ -21,6 +21,8 @@ from deep_research.event_journal import EventIdentity, get_event_journal
 from deep_research.model_config import MODEL_ROLES, public_model_config
 from deep_research.report_streaming import get_report_journal
 from deep_research.scoping_events import get_scoping_journal
+from deep_research.skill_evolution_api import enabled as evolution_enabled
+from deep_research.skill_evolution_api import routes as evolution_routes
 from deep_research.activity_events import get_activity_journal
 from deep_research.submission_api import get_receipt, recover, submit
 from deep_research.workflow_api import routes as workflow_routes
@@ -32,6 +34,8 @@ from deep_research.workflow_store import get_workflow_store
 async def config(request):
     """Expose the running process's model identities and supported controls."""
     payload = public_model_config()
+    if evolution_enabled(request):
+        payload["skill_evolution_version"] = 1
     payload["activity_events_version"] = 1
     if payload.get("research_event_replay_version") == 1:
         payload["activity_event_replay_version"] = 1
@@ -117,6 +121,7 @@ app = Starlette(
     lifespan=lifespan,
     routes=[
         *workflow_routes,
+        *evolution_routes,
         Route("/atlas/config", config, methods=["GET"]),
         Route("/atlas/threads/{thread_id}/runs/{run_id}/activity-events", events, methods=["GET"]),
         Route(

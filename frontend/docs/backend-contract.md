@@ -1,5 +1,22 @@
 # 星图工作台后端接口约定 · v1
 
+## Skill 进化中心
+
+本机工作台通过 `GET /atlas/config` 中的 `skill_evolution_version: 1` 显示入口。旧服务省略字段。以下路径以 `/atlas/skill-evolution` 为前缀，实验 ID 是服务端分配的 UUID。POST 仅接收 JSON，单次请求上限 8 MiB。接口限定回环地址及本地浏览器来源，不接受服务器路径、凭据和模型地址。可在后端设置 `ATLAS_SKILL_EVOLUTION_ENABLED=false` 关闭。
+
+| 方法和相对路径 | 请求与结果 |
+| --- | --- |
+| GET 根路径 | `skills` 包含元数据、是否可实验 evolvable、当前进程修订 active、文件修订 disk 和 versions 正文。另有实验摘要 experiments 与不可读取数 unreadable |
+| POST `/experiments` | 提交 name、skill、parent_revision、datasets 三份数据导出、budget、gates。服务固定配置和样本身份，返回 201 和 id，不启动实验 |
+| GET `/experiments/{id}` | 返回目标 skill、父修订 parent_revision、文件修订 disk、阶段 stage、状态 state、预算、门槛、数据集摘要、hypotheses、candidates 和 decisions、frozen、attempts、拒绝及失败诊断。运行时轮询此接口 |
+| POST `/experiments/{id}/actions` | 外部阶段 action 为 development、diagnose、generate、selection 或 final，同时传 allow_external 为 true。返回 202 仅表示受理。其余动作同步返回 200 |
+| 同一 actions 接口 | account 传 accounting 单条成本凭证。freeze、promote、rollback 传 candidate 字符串及对应候选的完整 confirm_revision。版本动作分别复核选择集、最终集及生产文件 |
+| GET `/experiments/{id}/report` | 下载本地 Markdown 报告，可能包含任务和来源材料 |
+
+表单仅提供目录中 `evolvable=true` 的方法。目前包括 `product-comparison`、`academic-research`、`news-timeline` 和 `people-research`。提交的 `parent_revision` 必须与该方法的生效修订和生产文件一致，冲突返回 409。摘要和详情中的 `skill` 来自固定清单，旧版服务省略时按产品对比展示。后续动作不接受目标覆盖。
+
+状态包括 ready、running、failed、interrupted、no_candidate、promoted、rolled_back。失败或中断保留已有记录，不自动重试。已结束比较返回 pass、reject 或 insufficient_evidence，缺失评分与统计保持缺失，不能作为零分。错误仅返回 reason，400 为输入无效，403 为未授权，404 为实验不存在，409 为阶段、门槛或版本冲突，413 为请求过大，503 为配置或存储不可用。动作响应不明时回读实验，不自动重发。数据和凭证格式见 [Skill 实验手册](../../docs/skill-evolution.md)。
+
 ## 运行调用状态
 
 Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HTTP 调用策略，不改变事件格式、前端观察超时、重试次数或研究业务终态。原生与配置模型的 JSON 兼容读取、按次选择及恢复采用同一设置。已有后端需重启以重新构造模型。

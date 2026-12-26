@@ -2,7 +2,21 @@
 
 实验边界和验收场景见 [Skill 优化规范](../openspec/specs/skill-evolution/spec.md)。本文保留命令、数据格式与验证记录。
 
-首版只处理 `product-comparison`，提供后端、CLI、SQLite 追溯记录和 Markdown 报告。流程是：开发集失败证据 → 可反驳的归因假设 → 最多两个候选 → 选择集配对比较 → 冻结一个候选 → 最终测试 → 显式晋升／回退。每个实验只允许一轮改进；没有自动循环或自动晋升。
+工作台和 CLI 均支持产品对比（`product-comparison`）、学术研究（`academic-research`）、时间线梳理（`news-timeline`）和人物调研（`people-research`）的单轮优化。系统用开发集失败证据提出可验证的假设，最多生成两个候选。操作者在选择集配对比较后冻结一个候选，进行最终测试，再决定是否上线。普通研究不会启动实验。
+
+## 在工作台使用
+
+1. 从侧栏进入 **Skill 进化中心**，手机端先打开最近对话抽屉。也可以直接访问工作台的 `#skill-evolution`。在方法库切换 Skill，点击「版本历史」阅读归档正文。归档包括参与过评估的候选，只有「当前生效」对应本进程默认版本。
+2. 打开要优化的方法，点击 **新建实验**。表单预选当前方法，可在 **目标 Skill** 切换。检查显示的修订号与数据集是否匹配，创建后目标固定。配置好六个研究角色、评估模型及官方 Tavily 凭据后，选取下文格式的开发集、选择集和最终测试集 JSON。建议保留原始 `researcher_messages` 中的用户任务。对三份导出做语义去重，合并请求不超过 8 MiB。配置质量门槛和每题每个版本的预算。表单中的数值是可修改的示例，覆盖率增幅 5 个百分点对应 `coverage_gain=0.05`。
+3. 创建时只归档配置并登记数据。按页面提示分别确认 **运行开发集、诊断失败原因、生成候选、运行选择集**。每次确认才允许该阶段向已配置的模型或检索服务发送研究材料。等待期间可以离开页面，从实验列表或原链接回看进度。已受理阶段只执行一次，服务中断后保留记录，重新实验需另建身份。
+4. 查看归因假设、候选正文差异、三项配对得分和门槛原因。展开「运行记录」取得运行 ID 和结果摘要。按下文 Accounting 格式分别导入可核实的完整成本凭证。缺少成本或实际加载证据时保持「证据不足」，不能冻结或上线。可下载 Markdown 报告核对原始反馈。
+5. 点击通过选择集的候选并确认冻结，再确认运行最终测试。补齐最终测试成本并复核结果后才可确认上线。如需撤销，在同一实验确认回滚。文件有其他变更时系统拒绝覆盖。上线或回滚后重启后端，再回到方法库核对当前生效修订，旧研究保留原快照。
+
+工作台实验默认存放在 `.local/skill-evolution/<UUID>/`，可以在后端设置 `ATLAS_SKILL_EVOLUTION_DIR`。每个实验目录包含三份数据导出和独立的 SQLite 账本。只在登记时计算三份数据的摘要，后续阶段按需读取对应文件，冻结前不运行最终集。请在本机妥善保存数据、账本、报告和配置归档。列表只显示工作台创建的实验，原 CLI 目录仍由命令行管理。不要同时用多个服务或 CLI 修改同一实验或生产文件。
+
+管理接口面向单进程本机环境，使用 `127.0.0.1` 或 `localhost` 访问。请勿通过公网或不受信任的代理暴露管理接口。设置后端 `ATLAS_SKILL_EVOLUTION_ENABLED=false` 后重启可关闭入口与接口。若入口未显示，请先确认已更新前后端且本地 `/atlas/config` 返回 `skill_evolution_version: 1`。
+
+## 早期 CLI 实现与验证记录
 
 **2026-10-29 本轮只实现代码和确定性检查。没有运行诊断模型、生成候选、judge、真实搜索、离线／回放评估或模拟进化实验。没有实验分数或端到端效果结论。** 单元测试中的小型数据仅验证程序逻辑。
 
@@ -44,7 +58,7 @@
 1. 准备相互独立的既有开发集、选择集、最终测试集导出；本功能不创建、扩充或上传测试数据。三个集合必须有不同 dataset_id，不允许重复 example ID 或完全相同的输入／参考内容哈希。语义近似题仍需数据维护者审查，哈希不能识别改写泄漏。
 2. 在本地 `.env` 配置现有六角色和 `JUDGE_MODEL`、所需模型凭据及 Tavily。若使用历史 LangSmith 导出，另需 `LANGSMITH_API_KEY`。不要更改生产模型或网关来适配实验；执行复用归档版本。
 3. 后续显式运行 `config --out configuration.json`，保存现有公开快照、judge 修订和代码／提示词／评估器哈希。保留对应 `atlas-configs.sqlite3`；纯数据文件不足以重建缺失的模型／Skill 归档。网关与凭据环境变量名只在既有后端归档中，不写入 manifest。
-4. 按 `schema` 生成的契约编写 `manifest.json`。复制 configuration.json 中五个字段：`configuration`、`judge_revision`、`code_revision`、`prompt_revision`、`evaluator_revision`；填写独立 `experiment_id`、`parent_revision`、`datasets`、`budget`、`gates`。`parent_revision` 就是 `configuration.skill_revisions["product-comparison"]`。
+4. 按 `schema` 生成的契约编写 `manifest.json`。复制 configuration.json 中五个字段：`configuration`、`judge_revision`、`code_revision`、`prompt_revision`、`evaluator_revision`；填写独立 `experiment_id`、目标 `skill`、`parent_revision`、`datasets`、`budget`、`gates`。`parent_revision` 取 `configuration.skill_revisions[skill]`。旧清单省略 `skill` 时默认产品对比。下文以产品对比为例，其他目标请将 `--parent` 和 `--production-file` 同步替换为对应的 `src/deep_research/skills/<skill>.md`。
 
 数据文件采用以下结构（这里是格式说明，不是新增测试题）：
 
@@ -109,7 +123,7 @@ python -m scripts.research_agent.skill_evolution report --dir .local/evolution/E
 
 优化执行作用域独立捕获实际来源正文，不依赖研究图成功返回。如果工具内部或后续压缩／模型步骤异常，已取得的有界正文、哈希和位置仍进入失败记录；来源仍受原用户范围约束，失败状态与不完整标记保留。普通嵌套来源捕获、其他并发研究和摘要线程的上下文隔离保持不变。进程被强制终止前尚未落盘的内存记录不保证可恢复。
 
-候选包含父／子修订、完整正文、diff、理由、预期改善、影响范围和诊断哈希。确定性检查锁住 frontmatter/name/元数据与已有用户范围句，要求固定用户优先政策，限制长度，拦截新增具体 URL、日期、价格和开发答案／标准原句。**这些检查不能识别所有语义改写或所有易变事实**；实际使用时仍应审阅 diff，确认只有方法变化。生产 Skill 本轮没有修改。
+候选包含父／子修订、完整正文、diff、理由、预期改善、影响范围和诊断哈希。确定性检查锁住 frontmatter/name/元数据与已有用户范围句和隐私边界，要求固定用户优先政策，限制长度，拦截新增具体 URL、日期、价格和开发答案／标准原句。**这些检查不能识别所有语义改写或所有易变事实**；实际使用时仍应审阅 diff，确认只有方法变化。生产 Skill 本轮没有修改。
 
 ## 比较、计费与完成性
 
@@ -119,7 +133,7 @@ python -m scripts.research_agent.skill_evolution report --dir .local/evolution/E
 
 门槛要求平均配对 coverage 改善达到预设增量、每题来源支持度达到底线、没有新增硬约束违规、每题每项回归在容忍内、成本与长度预算合规、运行／证据／评分完整。输出 `pass`、`reject` 或 `insufficient_evidence`；缺失运行、基础设施失败、评分缺失、统计未知优先归为证据不足，并保留已知质量问题。退出码 0 只表示命令完成，必须查看结果与门槛。
 
-基线和候选均须提供实际加载 `product-comparison` 的成功工具记录，且加载正文、声明的修订与对应版本一致。仅在执行配置中登记 Skill，或只有加载名称但没有相符正文，都不能通过门槛；即使其他分数和成本满足要求，也不能冻结或晋升。
+基线和候选均须提供实际加载目标 Skill 的成功工具记录，且加载正文、声明的修订与对应版本一致。仅在执行配置中登记 Skill，或只有加载名称但没有相符正文，都不能通过门槛；即使其他分数和成本满足要求，也不能冻结或晋升。
 
 搜索工具调用数在调用前计数（失败也计），并有调用前上限；耗时覆盖研究与评分。tokens 和包含 SDK／raw HTTP 内部重试的失败总数默认未知，因为现有返回值不能证明完整。工具级失败仍在 trace 中保存。不能用成功请求 usage 代替全部成本。
 

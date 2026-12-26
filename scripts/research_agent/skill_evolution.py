@@ -100,7 +100,7 @@ def main(argv=None):
                 store.initialize(spec, args.parent.read_text(encoding="utf-8"))
             elif args.command == "validate":
                 manifest = store.manifest
-                if revision(skill_definition(store.get("parent"))) != manifest.parent_revision:
+                if revision(skill_definition(store.get("parent"), skill=manifest.skill)) != manifest.parent_revision:
                     raise ValueError("parent hash mismatch")
                 for name in store.names():
                     store.get(name)

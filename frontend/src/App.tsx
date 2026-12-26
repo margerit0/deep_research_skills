@@ -10,6 +10,7 @@ import './apple.css'
 import './app.css'
 import './demo.css'
 
+const SkillEvolution = lazy(() => import('./components/evolution/SkillEvolution'))
 const WorkflowWorkspace = lazy(() =>
   import('./components/workflow/WorkflowWorkspace').then((module) => ({
     default: module.WorkflowWorkspace,
@@ -29,11 +30,11 @@ export default function App() {
     isLive,
   } = controller
   const [mobileOpen, setMobileOpen] = useState(false)
-  const [workflowView, setWorkflowView] = useState(() =>
-    window.location.hash.startsWith('#workflows'),
-  )
+  const [hash, setHash] = useState(() => window.location.hash)
+  const workflowView = hash.startsWith('#workflows')
+  const evolutionView = hash.split('/')[0] === '#skill-evolution'
   useEffect(() => {
-    const change = () => setWorkflowView(window.location.hash.startsWith('#workflows'))
+    const change = () => setHash(window.location.hash)
     window.addEventListener('hashchange', change)
     return () => window.removeEventListener('hashchange', change)
   }, [])
@@ -85,13 +86,23 @@ export default function App() {
       ref={root}
       id="atlas-conversation-workspace"
       data-palette="apple"
-      data-view={workflowView ? 'workflows' : 'research'}
+      data-view={workflowView ? 'workflows' : evolutionView ? 'evolution' : 'research'}
       data-graph={state.graphOpen ? 'open' : 'closed'}
       data-demo={demo.active ? (demo.playing ? 'playing' : 'paused') : undefined}
       data-demo-target={demo.active ? demo.scene.target : undefined}
       aria-label="星图工作台 · Apple 银白"
     >
-      {workflowView ? (
+      {evolutionView ? (
+        <Suspense
+          fallback={
+            <div className="cw-workflow-loading" role="status">
+              正在加载 Skill 进化中心…
+            </div>
+          }
+        >
+          <SkillEvolution route={hash.split('/')[1] ?? ''} targetName={hash.split('/')[2]} />
+        </Suspense>
+      ) : workflowView ? (
         <Suspense
           fallback={
             <div className="cw-workflow-loading" role="status">
@@ -110,6 +121,14 @@ export default function App() {
         <>
           <Sidebar
             controller={controller}
+            onEvolution={
+              controller.live.connection.config?.skill_evolution_version === 1
+                ? () => {
+                    demo.pause()
+                    window.location.hash = 'skill-evolution'
+                  }
+                : undefined
+            }
             onWorkflows={
               controller.live.connection.config?.workflow_editor_version === 1
                 ? () => {

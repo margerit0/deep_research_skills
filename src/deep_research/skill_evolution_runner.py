@@ -14,7 +14,6 @@ from deep_research.run_configuration import (
     with_skill_revision,
 )
 from deep_research.skill_evolution import (
-    SKILL,
     Attempt,
     Candidate,
     Contract,
@@ -78,26 +77,30 @@ def load_environment():
     load_dotenv(ROOT / ".env")
 
 
-def capture_configuration():
+def capture_configuration(*, running_server=False):
     """Archive existing role configuration without invoking any model."""
-    load_environment()
-    from deep_research.model_config import get_chat_model
-    from deep_research.run_configuration import ROLES, register_model, resolve_selection
-    from deep_research.structured_output_fallback import model_connection
+    if not running_server:
+        load_environment()
 
-    for role in ROLES:
-        get_chat_model(role, max_tokens=32000 if role == "COMPRESSION" else None)
+    from deep_research.model_config import _role_or_global, get_chat_model
+    from deep_research.run_configuration import (
+        ROLES,
+        model_definition,
+        resolve_selection,
+    )
+
+    if not running_server:
+        for role in ROLES:
+            get_chat_model(role, max_tokens=32000 if role == "COMPRESSION" else None)
     snapshot = resolve_selection()
     model = get_chat_model("JUDGE")
-    definition = {"kind": "model", "model": model.model_name if hasattr(model, "model_name") else model.model,
-                  "provider": "anthropic" if "anthropic" in type(model).__module__ else "openai",
-                  "max_tokens": model.max_tokens, "temperature": 0.0}
-    # Reuse the same credential-name selection and archive format as all roles.
-    register_model("JUDGE", definition, model_connection(model)[0])
-    from deep_research.run_configuration import _defaults, _definitions
-
-    identifier = _defaults["JUDGE"]
-    archive(identifier, _definitions[identifier])
+    public = {"model": model.model_name if hasattr(model, "model_name") else model.model,
+              "provider": _role_or_global("JUDGE", "PROVIDER") or "openai",
+              "max_tokens": model.max_tokens}
+    definition = model_definition("JUDGE", public, _role_or_global("JUDGE", "BASE_URL") or None,
+                                  reasoning_effort=_role_or_global("JUDGE", "REASONING_EFFORT") or None)
+    identifier = revision(definition)
+    archive(identifier, definition)
     return {"configuration": snapshot, "judge_revision": identifier, **implementation_versions()}
 
 
@@ -129,7 +132,7 @@ def collect(store: Store, items: list[dict]):
             item.trace_complete = False
         if item.skill_revision is not None and item.skill_revision != manifest.parent_revision:
             raise ValueError("development evidence has wrong parent")
-        if item.skill_body is not None and item.skill_body != skill_definition(store.get("parent"))["body"]:
+        if item.skill_body is not None and item.skill_body != skill_definition(store.get("parent"), skill=manifest.skill)["body"]:
             raise ValueError("development skill body mismatch")
     store.put("development_evidence", [e.model_dump() for e in evidence])
 
@@ -175,7 +178,7 @@ def analysis(store: Store):
     store.put("analysis_started", {"evidence_digest": revision([e.model_dump() for e in evidence])})
     load_environment()
     try:
-        result = diagnose(judge_model(manifest), evidence)
+        result = diagnose(judge_model(manifest), evidence, skill=manifest.skill)
         store.put("diagnosis", result.model_dump())
     except Exception as exc:
         store.put("analysis_failed", safe_error(exc))
@@ -191,7 +194,8 @@ def candidates(store: Store):
     store.put("generation_started", {"round": 1, "diagnosis": revision(diagnosis.model_dump())})
     load_environment()
     try:
-        drafts = generate(judge_model(manifest), diagnosis, store.get("parent"), evidence, manifest.budget.candidates)
+        drafts = generate(judge_model(manifest), diagnosis, store.get("parent"), evidence,
+                          manifest.budget.candidates, skill=manifest.skill)
         store.put("drafts", drafts.model_dump())
         for index, draft in enumerate(drafts.candidates):
             try:
@@ -211,35 +215,40 @@ def candidates(store: Store):
         raise
 
 
-def read_dataset(path: Path, manifest: Manifest, split: str) -> list[Example]:
-    """Read only the explicitly requested split and verify all content hashes."""
-    payload = json.loads(path.read_text(encoding="utf-8"))
+def dataset_registry(payload: dict) -> dict:
+    """Validate one supplied export and return only its registered identities."""
     if set(payload) != {"dataset_id", "version", "examples"}:
         raise ValueError("invalid dataset export")
-    dataset = manifest.datasets[split]
-    if payload["dataset_id"] != dataset.dataset_id or payload["version"] != dataset.version:
-        raise ValueError("dataset identity mismatch")
     examples = [Example.model_validate(e) for e in payload["examples"]]
     actual = {e.id: revision({"inputs": e.inputs, "reference_outputs": e.reference_outputs}) for e in examples}
-    if len(actual) != len(examples) or actual != dataset.examples:
-        raise ValueError("dataset membership/content changed")
+    if len(actual) != len(examples):
+        raise ValueError("duplicate example ID")
     for e in examples:
         if not e.reference_outputs.get("criteria") or not isinstance(e.reference_outputs["criteria"], list):
             raise ValueError("existing per-item criteria required")
         if set(e.inputs) - {"researcher_messages", "research_topic", "research_brief", "user_requirements", "research_constraints"}:
             raise ValueError("unsupported evaluation inputs")
     secret_check(payload)
-    return examples
+    return {"dataset_id": payload["dataset_id"], "version": payload["version"], "examples": actual}
+
+
+def read_dataset(path: Path, manifest: Manifest, split: str) -> list[Example]:
+    """Read only the explicitly requested split and verify all content hashes."""
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if dataset_registry(payload) != manifest.datasets[split].model_dump():
+        raise ValueError("dataset membership/content changed")
+    return [Example.model_validate(e) for e in payload["examples"]]
 
 
 def attempts(store: Store) -> list[Attempt]:
     """Prefer completed records but retain every interrupted reservation."""
     result = []
-    for name in store.names("attempt/"):
+    names = set(store.names())
+    for name in sorted(n for n in names if n.startswith("attempt/")):
         end = name.replace("attempt/", "result/", 1)
-        row = Attempt.model_validate(store.get(end if end in store.names() else name))
+        row = Attempt.model_validate(store.get(end if end in names else name))
         accounting = f"accounting/{row.run_id}"
-        if accounting in store.names():
+        if accounting in names:
             row.statistics = Statistics.model_validate(store.get(accounting)["statistics"])
         result.append(row)
     return result
@@ -261,7 +270,7 @@ def compare(store: Store, candidate_id: str, split="selection"):
             if row.evidence.run_id != row.run_id or row.evidence.skill_revision != expected:
                 raise ValueError("attempt evidence mismatch")
             document = store.get("parent") if row.arm == "baseline" else candidate["document"]
-            if row.evidence.skill_body != skill_definition(document)["body"]:
+            if row.evidence.skill_body != skill_definition(document, skill=manifest.skill)["body"]:
                 raise ValueError("attempt Skill body mismatch")
     return decide(manifest, rows, candidate_id, split)
 
@@ -316,7 +325,7 @@ def evaluate(store: Store, split: str, dataset_path: Path):
         # Alternate order to reduce a fixed baseline-first ordering effect.
         for arm, document in (arms if index % 2 == 0 else list(reversed(arms))):
             run_id = str(uuid.uuid4())
-            definition = skill_definition(document)
+            definition = skill_definition(document, skill=manifest.skill)
             record = Attempt(run_id=run_id, example_id=example.id, split=split, arm=arm,
                              skill_revision=revision(definition), status="running")
             store.put(f"attempt/{run_id}", record.model_dump())
@@ -332,7 +341,7 @@ def evaluate(store: Store, split: str, dataset_path: Path):
             inputs["research_constraints"] = constraints
             with capture_tools(manifest.budget) as trace:
                 try:
-                    snapshot = with_skill_revision(manifest.configuration, SKILL, definition)
+                    snapshot = with_skill_revision(manifest.configuration, manifest.skill, definition)
                     with configuration_scope(snapshot):
                         output = researcher_agent_skills.invoke(inputs, config={
                             "run_id": uuid.UUID(run_id), "recursion_limit": manifest.budget.recursion_limit,
@@ -386,7 +395,7 @@ def evaluate(store: Store, split: str, dataset_path: Path):
         collect(store, [a.evidence.model_dump() for a in attempts(store) if a.split == split and a.evidence is not None])
 
 
-def report(store: Store) -> str:
+def report(store: Store, *, include_paths=True) -> str:
     """Render evidence → hypotheses → diffs → item results → gate reasons."""
     manifest = store.manifest
     lines = [f"# Skill evolution: {manifest.experiment_id}", "",
@@ -406,7 +415,10 @@ def report(store: Store) -> str:
     lines += ["\n## All attempts (including incomplete/failures)"]
     for item in attempts(store):
         lines += ["```json", item.model_dump_json(indent=2), "```"]
-    lines += ["\n## Lifecycle", "```json", json.dumps({name: store.get(name) for name in store.names()
-              if name in {"frozen", "promotion", "promotion_completed", "rollback", "rollback_completed"}
-              or name.startswith(("candidate_rejected/", "command_failed/", "batch/", "accounting/"))}, ensure_ascii=False, indent=2), "```"]
+    lifecycle = {name: store.get(name) for name in store.names()
+                 if name in {"workspace", "frozen", "promotion", "promotion_completed", "rollback", "rollback_completed"}
+                 or name.startswith(("started/", "done/", "failed/", "candidate_rejected/", "command_failed/", "batch/", "accounting/"))}
+    if not include_paths and "promotion" in lifecycle:
+        lifecycle["promotion"].pop("path", None)
+    lines += ["\n## Lifecycle", "```json", json.dumps(lifecycle, ensure_ascii=False, indent=2), "```"]
     return "\n".join(lines) + "\n"

@@ -7,11 +7,13 @@ export function Sidebar({
   mobileOpen,
   onClose,
   onWorkflows,
+  onEvolution,
 }: {
   controller: WorkspaceController
   mobileOpen: boolean
   onClose: () => void
   onWorkflows?: () => void
+  onEvolution?: () => void
 }) {
   const { state, dispatch } = controller
   const dialog = useRef<HTMLDialogElement>(null)
@@ -59,6 +61,19 @@ export function Sidebar({
         >
           <Icon name="workflow" />
           流程管理
+        </button>
+      )}
+      {onEvolution && (
+        <button
+          type="button"
+          className="cw-workflows-entry"
+          onClick={() => {
+            onEvolution()
+            onClose()
+          }}
+        >
+          <Icon name="branch" />
+          Skill 进化中心
         </button>
       )}
       <div className="cw-sidebar-label">最近对话</div>

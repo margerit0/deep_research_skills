@@ -5,6 +5,7 @@ import os
 import re
 import sqlite3
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 from deep_research.run_configuration import archive, revision
@@ -66,7 +67,7 @@ class Store:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self.path = self.root / "evolution.sqlite3"
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS records (name TEXT PRIMARY KEY, digest TEXT NOT NULL, body TEXT NOT NULL)")
 
     def connect(self):
@@ -78,12 +79,12 @@ class Store:
     def put(self, name, value):
         """Insert exactly once; failures and interrupted reservations remain."""
         secret_check(value)
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             db.execute("INSERT INTO records VALUES (?, ?, ?)", (name, revision(value), json.dumps(value, ensure_ascii=False)))
 
     def get(self, name):
         """Read a record after verifying its content address."""
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             row = db.execute("SELECT digest, body FROM records WHERE name=?", (name,)).fetchone()
         if not row:
             raise ValueError(f"missing artifact: {name}")
@@ -94,7 +95,7 @@ class Store:
 
     def names(self, prefix=""):
         """List explicit artifact names; never choose a latest experiment."""
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             return [r[0] for r in db.execute("SELECT name FROM records ORDER BY name") if r[0].startswith(prefix)]
 
     @property
@@ -104,12 +105,12 @@ class Store:
 
     def initialize(self, manifest: Manifest, parent: str):
         """Seal the parent and manifest atomically; refuse directory reuse."""
-        definition = skill_definition(parent)
+        definition = skill_definition(parent, skill=manifest.skill)
         if revision(definition) != manifest.parent_revision:
             raise ValueError("parent revision mismatch")
         values = {"manifest": manifest.model_dump(), "parent": parent}
         secret_check(values)
-        with self.connect() as db:
+        with closing(self.connect()) as db, db:
             if db.execute("SELECT count(*) FROM records").fetchone()[0]:
                 raise ValueError("experiment directory already initialized")
             for name, value in values.items():
@@ -133,8 +134,9 @@ def replace_document(path: Path, document: str):
 
 def promote(store: Store, path: Path, candidate: dict, decision: dict):
     """Promote only an explicitly passed frozen candidate; archive the old file."""
-    if path.name != "product-comparison.md" or decision["status"] != "pass":
-        raise ValueError("promotion requires pass and product-comparison.md")
+    manifest = store.manifest
+    if path.name != f"{manifest.skill}.md" or decision["status"] != "pass":
+        raise ValueError("promotion requires pass and the registered Skill file")
     frozen = store.get("frozen")
     if frozen["revision"] != candidate["revision"] or frozen["selection_decision"]["status"] != "pass":
         raise ValueError("candidate not frozen")
@@ -142,13 +144,15 @@ def promote(store: Store, path: Path, candidate: dict, decision: dict):
     if compare(store, frozen["candidate_id"], "final").model_dump() != decision:
         raise ValueError("promotion conclusion does not match final results")
     original = path.read_text(encoding="utf-8")
-    if revision(skill_definition(original)) != candidate["parent_revision"]:
+    if (candidate["parent_revision"] != manifest.parent_revision
+            or revision(skill_definition(original, skill=manifest.skill)) != manifest.parent_revision):
         raise ValueError("production parent changed")
-    if revision(skill_definition(candidate["document"])) != candidate["revision"]:
+    definition = skill_definition(candidate["document"], skill=manifest.skill)
+    if revision(definition) != candidate["revision"]:
         raise ValueError("candidate revision mismatch")
     store.put("promotion", {"path": str(path.resolve()), "before": original, "after_revision": candidate["revision"],
                             "decision": decision, "candidate": candidate["revision"]})
-    archive(candidate["revision"], skill_definition(candidate["document"]))
+    archive(candidate["revision"], definition)
     replace_document(path, candidate["document"])
     store.put("promotion_completed", {"revision": candidate["revision"]})
 
@@ -156,7 +160,10 @@ def promote(store: Store, path: Path, candidate: dict, decision: dict):
 def rollback(store: Store, path: Path):
     """Restore the archived predecessor, refusing unrelated production edits."""
     record = store.get("promotion")
-    if str(path.resolve()) != record["path"] or revision(skill_definition(path.read_text(encoding="utf-8"))) != record["after_revision"]:
+    manifest = store.manifest
+    if (path.name != f"{manifest.skill}.md" or str(path.resolve()) != record["path"]
+            or revision(skill_definition(record["before"], skill=manifest.skill)) != manifest.parent_revision
+            or revision(skill_definition(path.read_text(encoding="utf-8"), skill=manifest.skill)) != record["after_revision"]):
         raise ValueError("rollback target changed")
     store.put("rollback", {"from": record["after_revision"], "to": store.manifest.parent_revision})
     replace_document(path, record["before"])

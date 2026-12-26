@@ -14,7 +14,7 @@
 | [流程编辑与版本管理](specs/workflow-management/spec.md) | `workflow-management` | [test_workflow_definition.py](../tests/test_workflow_definition.py)、[test_workflow_store.py](../tests/test_workflow_store.py)、[workflow-contract.spec.ts](../frontend/tests/workflow-contract.spec.ts)、[workflow-editor.spec.ts](../frontend/tests/workflow-editor.spec.ts) |
 | [发布流程执行与绑定](specs/workflow-execution/spec.md) | `workflow-execution` | [test_workflow_execution.py](../tests/test_workflow_execution.py)、[test_workflow_factory.py](../tests/test_workflow_factory.py)、[workflow-execution.spec.ts](../frontend/tests/workflow-execution.spec.ts) |
 | [分层评估与结果回读](specs/evaluation/spec.md) | `evaluation` | [run_scoping_eval.py](../scripts/scoping/run_scoping_eval.py)、[fetch_last_eval.py](../scripts/scoping/fetch_last_eval.py)、[test_eval_retry.py](../tests/test_eval_retry.py) |
-| [Skill 优化实验](specs/skill-evolution/spec.md) | `skill-evolution` | [test_skill_evolution.py](../tests/test_skill_evolution.py)、[skill_evolution.py](../scripts/research_agent/skill_evolution.py) |
+| [Skill 优化实验](specs/skill-evolution/spec.md) | `skill-evolution` | [test_skill_evolution.py](../tests/test_skill_evolution.py)、[test_skill_evolution_api.py](../tests/test_skill_evolution_api.py)、[skill-evolution.spec.ts](../frontend/tests/skill-evolution.spec.ts)、[skill_evolution.py](../scripts/research_agent/skill_evolution.py) |
 
 ## 如何使用原有文档
 
