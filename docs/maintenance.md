@@ -167,7 +167,9 @@ M4 修正原生回读：为状态／历史临时构造的 JSON saver 只共享�
 
 后端 `.env` 的 `ATLAS_MODEL_CATALOG` 可配置额外模型数组，每项包含 `model`、`provider`、`base_url`、`key_env` 和可选 `max_tokens`、`reasoning_effort`。凭据放在 `key_env` 指定的独立后端环境变量中，缺少凭据的条目不会出现在工作台。新增模型保留六个角色的默认值，在新研究的模型下拉框中按次选择。修改后需重启后端；不要中断正在执行的研究。
 
-思考强度支持 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`，用于 `openai`、`openai-responses` 或 `xai` 兼容模型，具体模型及网关是否接受由供应商决定。角色读取 `{ROLE}_REASONING_EFFORT`，未设置时回退到 `LLM_REASONING_EFFORT`；额外模型独立使用目录项中的值，例如 `"reasoning_effort":"xhigh"`。Responses 请求发送 `reasoning.effort`，Chat Completions 请求发送 `reasoning_effort`。显式强度进入不可变修订，重试、结构化纠正、兼容读取和恢复继续使用原值；未配置的旧修订保持原行为。更改后刷新目录并在新研究中选择新修订，已有任务的快照不被改写。网关拒绝参数时按原规则报告，增加强度仍需通过原输出校验。
+使用 `openai`、`openai-responses` 或 `xai` 的 Grok 模型默认发送 `xhigh`。模型名以 `grok-` 开头即可识别，忽略大小写和命名空间前缀。研究和评估角色优先读取 `{ROLE}_REASONING_EFFORT`，其次读取 `LLM_REASONING_EFFORT`。额外模型只读取目录项的 `reasoning_effort`。两种来源都允许显式覆盖默认值，可选 `none`、`minimal`、`low`、`medium`、`high`、`xhigh`。其他模型未配置时仍省略该参数。
+
+Responses 请求发送 `reasoning.effort`，Chat Completions 请求发送 `reasoning_effort`。重启后端并刷新目录后，新研究使用新修订，也可手选分角色平衡预设。生效强度随修订固定，重试、结构化纠正、兼容读取和恢复继续使用原值。未配置强度的旧任务仍省略该参数。网关拒绝参数时按原规则报告，不自动降低强度。
 
 `provider="openai-responses"` 强制通过 Responses API 调用；启动、按次选择、结构化输出、JSON 兼容和归档恢复均保留协议。网关根地址通常对应 `/v1` API base URL。目录只公开修订和描述，凭据不进入规范、前端或模型归档。恢复旧任务时保留原凭据变量和归档库；缺少原凭据会在请求前拒绝恢复，不能使用其他网关的全局凭据。
 

@@ -46,6 +46,15 @@ class ConfigurationError(ValueError):
     """Unknown, changed or unsupported configuration."""
 
 
+def resolve_reasoning_effort(model: str, provider: str, effort: str | None) -> str | None:
+    """Apply model defaults only when creating a new configuration."""
+    from deep_research.model_transport import is_grok_name
+
+    if effort is None and provider in REASONING_PROVIDERS and is_grok_name(model):
+        return "xhigh"
+    return effort
+
+
 class CatalogModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     model: str = Field(min_length=1)
@@ -148,6 +157,7 @@ def model_definition(role, public, base_url, *, summary_strategy=None, reasoning
     }
     if summary_strategy:
         definition["summary_strategy"] = summary_strategy
+    reasoning_effort = resolve_reasoning_effort(public["model"], public["provider"], reasoning_effort)
     if reasoning_effort is not None:
         definition["reasoning_effort"] = reasoning_effort
     return definition
@@ -195,11 +205,12 @@ def catalog():
     for item in additional:
         if not os.getenv(item.key_env):
             continue
-        definition = {"kind": "model", **item.model_dump(), "temperature": 0.0}
-        if item.reasoning_effort is None:
-            definition.pop("reasoning_effort")  # Preserve existing revision IDs.
+        definition = {"kind": "model", **item.model_dump(exclude={"reasoning_effort"}), "temperature": 0.0}
+        effort = resolve_reasoning_effort(item.model, item.provider, item.reasoning_effort)
+        if effort is not None:
+            definition["reasoning_effort"] = effort
         definitions[revision(definition)] = definition
-    # Offer distinct immutable revisions only for explicitly configured high-effort models.
+    # Offer distinct immutable revisions for all xhigh models.
     # Selecting the preset is a user action; the configured defaults never change.
     profiles = {}
     for identifier, definition in list(definitions.items()):
@@ -405,7 +416,8 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 kwargs["rate_limiter"] = get_agent_rate_limiter()
             if role == "SUMMARIZATION" and (strategy := definition.get("summary_strategy")):
                 kwargs["metadata"] = {"structured_output_strategy": strategy}
-            model = init_configured_chat_model(**kwargs)
+            # An absent effort in a legacy revision must stay absent.
+            model = init_configured_chat_model(**kwargs, from_archive=True)
             if tools is not None:
                 model = model.bind_tools(tools)
             if retry and definition["provider"] not in REASONING_PROVIDERS and not is_grok_model(model):

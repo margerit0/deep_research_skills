@@ -190,7 +190,8 @@ def test_retry_budget_and_empty_output(capture, mode):
     assert capture.journal.read(capture.identity)["sealed"]
 
 
-def test_grok_truncated_writer_attempts_are_never_reviewed(capture, monkeypatch):
+@pytest.mark.parametrize("responses", [False, True])
+def test_grok_truncated_writer_attempts_are_never_reviewed(capture, monkeypatch, responses):
     monkeypatch.setattr(reports, "wait_exponential_jitter", lambda: lambda _: 0)
     calls = 0
     reviewed = []
@@ -201,13 +202,15 @@ def test_grok_truncated_writer_attempts_are_never_reviewed(capture, monkeypatch)
         if calls < 4:
             yield AIMessageChunk(content="discard this")
             return
-        yield AIMessageChunk(content="complete report", response_metadata={"finish_reason": "stop"})
+        metadata = {"status": "completed"} if responses else {"finish_reason": "stop"}
+        yield AIMessageChunk(content="complete report", response_metadata=metadata)
 
     async def review(report, identity):
         reviewed.append(report)
 
     report, _ = asyncio.run(reports.stream_final_report(
-        SimpleNamespace(model_name="grok-4.7", astream=stream), [], capture.state, review=review,
+        SimpleNamespace(model_name="grok-4.7", astream=stream, use_responses_api=responses),
+        [], capture.state, review=review,
     ))
     assert report == "complete report" and reviewed == [report]
     assert calls == 4

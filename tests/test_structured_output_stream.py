@@ -46,7 +46,7 @@ def model_for(handler, **kwargs):
 
 
 @pytest.mark.parametrize("strategy", ["native", "json_stream", "json_raw"])
-def test_grok_http_reads_use_240_seconds_in_native_and_compatibility_paths(monkeypatch, strategy):
+def test_grok_http_reads_preserve_defaults_in_native_and_compatibility_paths(monkeypatch, strategy):
     from deep_research import structured_output_fallback as fallback
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     sent = []
@@ -76,6 +76,8 @@ def test_grok_http_reads_use_240_seconds_in_native_and_compatibility_paths(monke
             options = {"strategy": "json_object"} if strategy == "json_stream" else {}
             result = invoke_with_validated_output(model, Brief, "question", **options)
     assert result.research_brief == "complete" and len(sent) == 1
+    payload = json.loads(sent[0].content)
+    assert payload["reasoning_effort"] == "xhigh" and "reasoning" not in payload
 
 
 def grok_stream(text='{"research_brief":"complete"}', *, delta=None, finish="stop", done=True):

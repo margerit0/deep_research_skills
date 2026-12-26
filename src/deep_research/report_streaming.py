@@ -26,7 +26,9 @@ from tenacity import (
 
 from deep_research.event_journal import EventIdentity, EventJournal, journal_path
 from deep_research.activity_events import CallStatus
-from deep_research.model_transport import GROK_MODEL_ATTEMPTS, IncompleteModelStream, is_grok_model, retryable_model_read
+from deep_research.model_transport import (
+    GROK_MODEL_ATTEMPTS, IncompleteModelStream, is_grok_model, is_responses_model, retryable_model_read,
+)
 from deep_research.workflow_contract import is_research_note
 
 logger = logging.getLogger(__name__)
@@ -249,6 +251,7 @@ async def write_report_draft(model, messages, recorder):
     pending = ""
     length = 0
     last_flush = time.monotonic()
+    finish_key, success = ("status", "completed") if is_responses_model(model) else ("finish_reason", "stop")
     finish_reason = None
 
     def accept(text):
@@ -282,7 +285,7 @@ async def write_report_draft(model, messages, recorder):
                         chunk = task.result()
                     except StopAsyncIteration:
                         break
-                    finish_reason = getattr(chunk, "response_metadata", {}).get("finish_reason") or finish_reason
+                    finish_reason = getattr(chunk, "response_metadata", {}).get(finish_key) or finish_reason
                     accept(public.feed(report_text(chunk)))
                     task = asyncio.create_task(anext(iterator))
             finally:
@@ -297,7 +300,7 @@ async def write_report_draft(model, messages, recorder):
         if is_grok_model(model):
             if not finish_reason:
                 raise IncompleteModelStream("Report stream ended without a finish reason")
-            if finish_reason != "stop":
+            if finish_reason != success:
                 raise ValueError("Report stream did not complete successfully")
         accept(public.feed("", final=True))
         report = "".join(parts).strip()

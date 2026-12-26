@@ -221,16 +221,22 @@ def test_grok_streaming_is_enabled_for_startup_and_restored_models(directory, mo
     monkeypatch.setattr(model_config, "_model_snapshots", {})
     monkeypatch.setenv("SCOPING_PROVIDER", "openai")
     monkeypatch.setenv("SCOPING_MODEL", "grok-4.7-build-fast")
+    monkeypatch.setenv("SCOPING_REASONING_EFFORT", "")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "")
     factory = Mock(side_effect=lambda **kwargs: SimpleNamespace(**kwargs))
     monkeypatch.setattr(model_config, "init_chat_model", factory)
 
     initial = model_config.get_chat_model("SCOPING")
     snapshot = config.resolve_selection()
+    identifier = snapshot["selection"]["models"]["SCOPING"]
+    assert config.archive(identifier)["reasoning_effort"] == "xhigh"
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "low")
     monkeypatch.setattr(config, "_defaults", {})
     monkeypatch.setattr(config, "_definitions", {})
 
     with config.configuration_scope(snapshot):
         restored = config.selected_model("SCOPING", None)
+        assert initial.reasoning_effort == restored.reasoning_effort == "xhigh"
         assert initial.streaming is restored.streaming is True
         assert initial.max_retries == restored.max_retries == 0
         assert initial.timeout.read == restored.timeout.read == 240.0
@@ -240,6 +246,53 @@ def test_grok_streaming_is_enabled_for_startup_and_restored_models(directory, mo
         config.selected_model("SUPERVISOR", None)
         assert "streaming" not in factory.call_args.kwargs
         assert "timeout" not in factory.call_args.kwargs
+
+
+def test_grok_catalog_defaults_and_legacy_restoration(directory, monkeypatch):
+    entry = {"model": "x-ai/Grok-4.7", "provider": "openai-responses", "key_env": "FIXTURE_KEY"}
+    monkeypatch.setenv("FIXTURE_KEY", "test")
+    monkeypatch.setenv("LLM_REASONING_EFFORT", "medium")
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([entry]))
+    monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
+    legacy = {"kind": "model", **entry, "base_url": None, "max_tokens": None, "temperature": 0.0}
+    old_id = config.revision(legacy)
+    config.archive(old_id, legacy)
+    current = config.catalog()
+    new_id = config.revision({**legacy, "reasoning_effort": "xhigh"})
+    assert current["efforts"][new_id] == "xhigh"
+    assert old_id not in {item["id"] for item in current["models"]}
+    chosen = selection(directory)
+    chosen["models"]["SCOPING"] = new_id
+    chosen["models"]["SUMMARIZATION"] = current["balanced"][new_id]["SUMMARIZATION"]
+    snapshot = config.resolve_selection(chosen)
+    monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([{**entry, "reasoning_effort": "none"}]))
+    assert any(item["id"] == config.revision({**legacy, "reasoning_effort": "none"})
+               for item in config.catalog()["models"])
+    monkeypatch.setattr(config, "_definitions", {})
+    with config.configuration_scope(snapshot):
+        assert config.selected_model("SCOPING", None).reasoning_effort == "xhigh"
+        assert config.selected_model("SUMMARIZATION", None).reasoning_effort == "low"
+    snapshot["selection"]["models"]["SCOPING"] = old_id
+    next(item for item in snapshot["models"] if item["role"] == "SCOPING")["config_id"] = old_id
+    with config.configuration_scope(snapshot):
+        assert not hasattr(config.selected_model("SCOPING", None), "reasoning_effort")
+
+
+@pytest.mark.parametrize("provider, global_effort, role_effort, expected", [
+    ("xai", "", "", "xhigh"),
+    ("openai", "high", "", "high"),
+    ("openai-responses", "high", "none", "none"),
+    ("anthropic", "", "", None),
+])
+def test_grok_judge_reasoning_priority(monkeypatch, provider, global_effort, role_effort, expected):
+    monkeypatch.setattr(model_config, "_model_snapshots", {})
+    monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
+    monkeypatch.setenv("JUDGE_MODEL", "x-ai/GROK-4")
+    monkeypatch.setenv("JUDGE_PROVIDER", provider)
+    monkeypatch.setenv("LLM_REASONING_EFFORT", global_effort)
+    monkeypatch.setenv("JUDGE_REASONING_EFFORT", role_effort)
+    judge = model_config.get_chat_model("JUDGE")
+    assert getattr(judge, "reasoning_effort", None) == expected
 
 
 def test_summary_output_strategy_is_pinned_and_only_used_for_summaries(directory, monkeypatch):

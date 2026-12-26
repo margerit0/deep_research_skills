@@ -103,7 +103,9 @@ def retry_grok_read(model, read, *, retryable=retryable_model_read):
     return Retrying(**grok_retry_options(retryable=retryable), before_sleep=status.before_sleep)(observed)
 
 
-def complete_grok_message(response):
+def complete_grok_message(model, response):
+    if is_responses_model(model):
+        return complete_research_message(model, response)
     if not response.response_metadata.get("finish_reason"):
         raise IncompleteModelStream("Model stream ended without a finish reason")
     return response
@@ -128,7 +130,7 @@ def invoke_with_stream_retry(model, messages):
                     return complete_research_message(model, model.invoke(messages, **options))
             return Retrying(**research_retry_options(status.maximum), before_sleep=status.before_sleep)(read)
         return retry_grok_read(model, lambda: model.invoke(messages, **options))
-    return retry_grok_read(model, lambda: complete_grok_message(model.invoke(messages, **options)))
+    return retry_grok_read(model, lambda: complete_grok_message(model, model.invoke(messages, **options)))
 
 
 async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None):
@@ -139,7 +141,7 @@ async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None):
             if before_attempt is not None:
                 before_attempt()
             with status.reading():
-                return complete_grok_message(await model.ainvoke(messages, **streaming_options(model)))
+                return complete_grok_message(model, await model.ainvoke(messages, **streaming_options(model)))
 
         return await AsyncRetrying(**grok_retry_options(), before_sleep=status.before_sleep)(read)
 

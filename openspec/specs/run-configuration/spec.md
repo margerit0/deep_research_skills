@@ -156,7 +156,17 @@ Scoping SHALL 对一次逻辑模型决策最多尝试 6 次，含首次请求、
 
 ### Requirement: 配置并固定模型思考强度
 
-系统 SHALL 接受后端为 OpenAI、Responses 或 xAI 兼容模型显式配置的 `reasoning_effort`，取值为 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`。角色配置优先于全局配置，额外模型使用自身配置。该值属于不可变模型修订，普通调用、结构化输出、纠正、兼容读取及恢复均须传递；未配置时保持原修订及调用行为。
+系统 SHALL 接受后端为 OpenAI、Responses 或 xAI 兼容模型显式配置的 `reasoning_effort`，取值为 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`。角色配置优先于全局配置，额外模型使用自身配置。在这些兼容连接上，新建的 Grok 配置未指定强度时 SHALL 默认使用 `xhigh`。生效值属于不可变模型修订，普通调用、结构化输出、纠正、兼容读取及恢复均须传递。
+
+#### Scenario: Grok 默认使用 xhigh
+
+- **WHEN** 研究或评估角色使用 Grok 且角色与全局均未指定强度，或额外 Grok 模型未指定自身强度
+- **THEN** 新修订固定 `xhigh`，Chat Completions 请求发送 `reasoning_effort=xhigh`，Responses 请求发送 `reasoning.effort=xhigh`，带命名空间和不同大小写的 Grok 模型遵循相同规则
+
+#### Scenario: 显式调整 Grok 强度
+
+- **WHEN** Grok 有适用的显式强度（包括 `none`），或用户选择分角色平衡预设
+- **THEN** 发送选定强度并随修订固定，默认值不覆盖显式选择
 
 #### Scenario: 选择配置为 xhigh 的额外模型
 
@@ -175,7 +185,7 @@ Scoping SHALL 对一次逻辑模型决策最多尝试 6 次，含首次请求、
 
 #### Scenario: 未配置的既有修订
 
-- **WHEN** 旧归档或新配置没有显式思考强度
+- **WHEN** 旧归档（含 Grok）或非 Grok 新配置没有指定思考强度
 - **THEN** 不增加该参数，既有修订 ID、公开目录及快照字段保持兼容
 
 #### Scenario: 无效配置或网关拒绝

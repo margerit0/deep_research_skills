@@ -759,7 +759,7 @@ def invoke_with_structured_output_fallback(
         result = structured_output_model.invoke([HumanMessage(content=prompt)])
         if not grok:
             return result
-        complete_grok_message(result["raw"])
+        complete_grok_message(model, result["raw"])
         if result["parsing_error"]:
             raise result["parsing_error"]
         if result["parsed"] is None:
@@ -793,7 +793,7 @@ def invoke_with_structured_output_fallback(
             if _budget:
                 def read_text():
                     message = fallback_model.invoke(messages)
-                    return complete_grok_message(message) if grok else message
+                    return complete_grok_message(fallback_model, message) if grok else message
 
                 return schema.model_validate_json(extract_message_text(_budget.read(read_text)))
             raw_response = invoke_with_stream_retry(fallback_model, messages) if grok else retry_grok_read(fallback_model, lambda: fallback_model.invoke(messages))

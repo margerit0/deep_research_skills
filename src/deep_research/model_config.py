@@ -28,7 +28,7 @@ OpenAI、Anthropic 或任意 OpenAI 兼容网关 (如 ModelScope 上的 Qwen、O
     {ROLE}_API_KEY      - 仅对该角色覆盖 ``LLM_API_KEY``。
     {ROLE}_MAX_TOKENS   - 覆盖 ``max_tokens`` 参数。
     {ROLE}_REASONING_EFFORT - 可选，覆盖 LLM_REASONING_EFFORT，取值为
-                             none/minimal/low/medium/high/xhigh。
+                             none/minimal/low/medium/high/xhigh。兼容的 Grok 默认使用 xhigh。
     SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY - 可选，网页摘要使用 native 或 json_object。
 
 本项目使用的角色:
@@ -166,15 +166,21 @@ def get_agent_rate_limiter() -> Optional[InMemoryRateLimiter]:
     return _agent_rate_limiter
 
 
-def init_configured_chat_model(*, model: str, model_provider: str, **kwargs) -> BaseChatModel:
+def init_configured_chat_model(
+    *, model: str, model_provider: str, reasoning_effort: str | None = None,
+    from_archive: bool = False, **kwargs,
+) -> BaseChatModel:
     """Apply protocol rules to startup, selected and restored models."""
-    from deep_research.run_configuration import REASONING_PROVIDERS, ReasoningEffort
+    from deep_research.run_configuration import REASONING_PROVIDERS, ReasoningEffort, resolve_reasoning_effort
 
-    if (effort := kwargs.get("reasoning_effort")) is not None:
-        if effort not in get_args(ReasoningEffort):
+    if not from_archive:
+        reasoning_effort = resolve_reasoning_effort(model, model_provider, reasoning_effort)
+    if reasoning_effort is not None:
+        if reasoning_effort not in get_args(ReasoningEffort):
             raise ValueError("Invalid reasoning_effort configuration")
         if model_provider not in REASONING_PROVIDERS:
             raise ValueError("reasoning_effort requires an OpenAI or xAI compatible provider")
+        kwargs["reasoning_effort"] = reasoning_effort
     if model_provider == "openai-responses":
         from deep_research.responses_compat import AsyncResponsesClient, ResponsesClient
         model_provider = "openai"

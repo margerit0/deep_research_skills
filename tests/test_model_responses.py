@@ -32,8 +32,8 @@ def response(text="ok", *, output=None):
             "input_tokens_details": {"cached_tokens": 0}, "output_tokens_details": {"reasoning_tokens": 0}}}
 
 
-def configured(client, **kwargs):
-    return init_configured_chat_model(model="deepseek-v4.1-flash-1017", model_provider="openai-responses",
+def configured(client, model="deepseek-v4.1-flash-1017", **kwargs):
+    return init_configured_chat_model(model=model, model_provider="openai-responses",
         api_key="fixture-key", base_url="https://responses.invalid/v1", http_client=client, max_retries=0, **kwargs)
 
 
@@ -98,28 +98,46 @@ def test_responses_schema_fallback_shares_six_requests(monkeypatch):
     assert len(sent) == 6
 
 
-def test_responses_buffered_stream_keeps_text_and_completed_status(monkeypatch):
+@pytest.mark.parametrize("name, mode, reasoning", [
+    ("deepseek-v4.1-flash-1017", "text", None),
+    ("x-ai/Grok-4.7", "text", {"effort": "xhigh"}),
+    ("x-ai/Grok-4.7", "json_schema", {"effort": "xhigh"}),
+    ("x-ai/Grok-4.7", "json_object", {"effort": "xhigh"}),
+    ("x-ai/Grok-4.7", "fallback", {"effort": "xhigh"}),
+])
+def test_responses_buffered_stream_keeps_text_and_completed_status(monkeypatch, name, mode, reasoning):
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     sent = []
+    text = "ok" if mode == "text" else '{"answer":"ok"}'
     def handle(request):
         assert request.url.path == "/v1/responses"
         payload = json.loads(request.content)
         assert payload["stream"] is True
         sent.append(payload)
-        completed = response("ok")
+        if mode == "fallback" and len(sent) == 1:
+            return httpx.Response(400, json={"error": {"message": "unsupported schema"}})
+        completed = {**response(text), "model": name, "text": payload.get("text")}
         events = [
             {"type": "response.output_item.added", "output_index": 0, "item": {**completed["output"][0], "content": []}},
-            {"type": "response.output_text.delta", "item_id": "msg_fixture", "output_index": 0, "content_index": 0, "delta": "ok", "logprobs": []},
+            {"type": "response.output_text.delta", "item_id": "msg_fixture", "output_index": 0, "content_index": 0, "delta": text, "logprobs": []},
             {"type": "response.output_item.done", "output_index": 0, "item": completed["output"][0]},
             {"type": "response.completed", "response": completed},
         ]
         body = "".join("data: " + json.dumps({**e, "sequence_number": i}) + "\n\n" for i, e in enumerate(events))
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
     with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
-        result = invoke_with_stream_retry(configured(client), "question")
-        assert extract_message_text(result) == "ok"
-        assert result.response_metadata["status"] == "completed"
-    assert len(sent) == 1
+        model = configured(client, model=name)
+        if mode == "text":
+            result = invoke_with_stream_retry(model, "question")
+            assert extract_message_text(result) == "ok"
+            assert result.response_metadata["status"] == "completed"
+        else:
+            options = {"strategy": "json_object"} if mode == "json_object" else {}
+            assert invoke_with_validated_output(model, Answer, "question", **options).answer == "ok"
+            formats = ["json_schema", "json_object"] if mode == "fallback" else [mode]
+            assert [p["text"]["format"]["type"] for p in sent] == formats
+    assert len(sent) == (2 if mode == "fallback" else 1)
+    assert all("reasoning_effort" not in p and p.get("reasoning") == reasoning for p in sent)
 
 
 def completion_body(text="ok", tools=None):
