@@ -11,13 +11,14 @@ from langchain_core.exceptions import OutputParserException
 from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.runnables.base import RunnableBindingBase
 from langchain_openai import ChatOpenAI
+from langsmith import trace
 from openai import APIError, APIStatusError, OpenAI
 from pydantic import BaseModel, ValidationError
 
 from deep_research.call_retries import MAX_ATTEMPTS, RETRY_DELAYS, transient_read
 from deep_research.review_diagnostics import safe_provider_error
 from deep_research.model_transport import (
-    TRANSIENT_STREAM_ERROR_CODES, complete_grok_message, invoke_with_stream_retry,
+    TRANSIENT_STREAM_ERROR_CODES, IncompleteModelStream, complete_grok_message, invoke_with_stream_retry,
     is_grok_model, is_responses_model, retry_grok_read, retryable_model_read,
 )
 
@@ -81,6 +82,7 @@ class _DecisionBudget:
     def __init__(self, maximum=MAX_ATTEMPTS):
         self.attempts = 0
         self.maximum = maximum
+        self.grok_json_object = False
         from deep_research.activity_events import CallStatus
         self.status = CallStatus("model", maximum)
 
@@ -245,7 +247,7 @@ def invoke_with_validated_output(model, schema: type[StructuredResponseT], promp
     raise AssertionError("Unreachable: validation exhausted")
 
 
-def _read_json_stream(response):
+def _read_json_stream(response, *, assistant_text=False):
     """Buffer SSE content only, require the terminal event, and reject errors.
 
     Read raw SDK lines because its parsed Stream API hides [DONE]. This also
@@ -284,12 +286,21 @@ def _read_json_stream(response):
         choices = payload.get("choices")
         if choices is not None and not isinstance(choices, list):
             raise StructuredOutputStreamError("invalid_choices", finish_reason=finish)
+        if assistant_text and (choices is None or len(choices) > 1):
+            raise StructuredOutputStreamError("invalid_choices", finish_reason=finish)
         for choice in choices or []:
             if not isinstance(choice, dict) or choice.get("index", 0) != 0:
                 raise StructuredOutputStreamError("invalid_choices", finish_reason=finish)
             choices_seen = True
-            delta = choice.get("delta") or {}
+            delta = choice.get("delta")
+            if not assistant_text:
+                delta = delta or {}
             if not isinstance(delta, dict) or delta.get("tool_calls"):
+                raise StructuredOutputStreamError("invalid_delta", finish_reason=finish)
+            if assistant_text and (
+                finish is not None or delta.get("role") not in (None, "assistant")
+                or delta.get("refusal") or delta.get("function_call") or "message" in choice
+            ):
                 raise StructuredOutputStreamError("invalid_delta", finish_reason=finish)
             content = delta.get("content")
             if content is not None:
@@ -311,6 +322,10 @@ def _read_json_stream(response):
             data.append(line[5:].removeprefix(" "))
     if data and not done:
         consume()
+    if assistant_text and finish in (None, "stop") and (
+        not done or finish is None or not any(part.strip() for part in parts)
+    ):
+        raise IncompleteModelStream("Incomplete structured assistant text")
     if not done or (choices_seen and finish != "stop"):
         raise StructuredOutputStreamError("incomplete_response", finish_reason=finish, done=done)
     return {
@@ -318,6 +333,50 @@ def _read_json_stream(response):
         "choices": [{"message": {"content": "".join(parts)}, "finish_reason": finish}]
         if choices_seen else last.get("choices"),
     }
+
+
+def _read_grok_decision(base, bound, schema, prompt, budget):
+    """Validate the original text before any chat-message conversion can lose it."""
+    # Use the same strict schema conversion as the SDK's native streaming parser.
+    from openai.lib._parsing import type_to_response_format_param
+
+    params = {**base._default_params, **bound}
+    if params.get("tools") or params.get("n", 1) != 1:
+        raise ValueError("Structured text requires one response without tools")
+    params.update(messages=[{"role": "user", "content": prompt}], stream=True)
+    params.setdefault("stream_options", {"include_usage": True})
+    client = base.root_client.with_options(max_retries=0)
+    native_format = type_to_response_format_param(schema)
+
+    def read():
+        # Keep the choice local to this decision, including subsequent corrections.
+        fmt = {"type": "json_object"} if budget.grok_json_object else native_format
+        if base.rate_limiter is not None:
+            base.rate_limiter.acquire(blocking=True)
+        with trace("Grok Scoping", run_type="llm", inputs={"messages": params["messages"]},
+                   metadata={"ls_model_name": base.model_name, "response_format": fmt["type"]},
+                   exceptions_to_handle=(Exception,)) as run:
+            try:
+                with client.chat.completions.with_streaming_response.create(
+                    **{**params, "response_format": fmt},
+                ) as response:
+                    result = _read_json_stream(response, assistant_text=True)
+                value = schema.model_validate_json(result["choices"][0]["message"]["content"])
+            except Exception as exc:
+                if isinstance(exc, APIStatusError) and exc.status_code == 504:
+                    budget.grok_json_object = True
+                # Do not attach HTML error pages or invalid model output to the trace.
+                detail = type(exc).__name__
+                if isinstance(exc, APIStatusError):
+                    detail += f" HTTP {exc.status_code}"
+                elif isinstance(exc, StructuredOutputStreamError):
+                    detail += f" {exc.diagnostics['reason']}"
+                run.end(error=detail)
+                raise
+            run.end(outputs=result)
+            return value
+
+    return budget.read(read)
 
 
 def model_connection(model, base_url=None, api_key=None):
@@ -685,10 +744,16 @@ def invoke_with_structured_output_fallback(
         )
 
     grok = is_grok_model(model)
-    native_options = {"method": native_method} if native_method else {}
-    if grok:
-        native_options["include_raw"] = True
-    structured_output_model = model.with_structured_output(schema, **native_options)
+    base, bound = _bound_model_options(model)
+    grok_scoping = (
+        grok and _budget is not None and native_method in (None, "json_schema")
+        and isinstance(base, ChatOpenAI) and base.streaming and not is_responses_model(model)
+    )
+    if not grok_scoping:
+        native_options = {"method": native_method} if native_method else {}
+        if grok:
+            native_options["include_raw"] = True
+        structured_output_model = model.with_structured_output(schema, **native_options)
 
     def read_native():
         result = structured_output_model.invoke([HumanMessage(content=prompt)])
@@ -702,6 +767,8 @@ def invoke_with_structured_output_fallback(
         return result["parsed"]
 
     try:
+        if grok_scoping:
+            return _read_grok_decision(base, bound, schema, prompt, _budget)
         return cast(
             StructuredResponseT,
             _budget.read(read_native) if _budget else retry_grok_read(model, read_native),

@@ -78,6 +78,138 @@ def test_grok_http_reads_use_240_seconds_in_native_and_compatibility_paths(monke
     assert result.research_brief == "complete" and len(sent) == 1
 
 
+def grok_stream(text='{"research_brief":"complete"}', *, delta=None, finish="stop", done=True):
+    envelope = {"id": "completion", "object": "chat.completion.chunk", "created": 1, "model": "grok-4.7"}
+    body = event({**envelope, "choices": [{"index": 0, "delta": {"content": text, **(delta or {})},
+                                          "finish_reason": None}]})
+    body += event({**envelope, "choices": [{"index": 0, "delta": {}, "finish_reason": finish}]})
+    return body + ("data: [DONE]\n\n" if done else "")
+
+
+@pytest.fixture
+def grok_wire(monkeypatch):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setattr("deep_research.structured_output_fallback.time.sleep", Mock())
+    replies, sent = [], []
+
+    def handle(request):
+        sent.append(json.loads(request.content))
+        assert request.url.path == "/v1/chat/completions"
+        assert request.extensions["timeout"]["read"] == 240
+        assert request.extensions["timeout"]["connect"] == 10
+        reply = replies.pop(0)
+        if isinstance(reply, int):
+            return httpx.Response(reply, text="<html>PRIVATE Gateway error</html>")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=reply)
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as client:
+        model = init_configured_chat_model(model="grok-4.7", model_provider="openai",
+            api_key="test", base_url="https://model.invalid/v1", http_client=client,
+            reasoning_effort="high", rate_limiter=Mock(spec=BaseRateLimiter))
+        yield model, replies, sent
+
+
+@pytest.mark.parametrize("delta", [{}, {"role": None}, {"role": "assistant"}])
+def test_grok_scoping_role_optional_on_complete_text(grok_wire, delta):
+    model, replies, sent = grok_wire
+    replies.append(grok_stream(delta=delta))
+    assert invoke_with_validated_output(model, Brief, "已搜索").research_brief == "complete"
+    assert len(sent) == 1
+    assert sent[0]["response_format"]["type"] == "json_schema"
+    assert sent[0]["response_format"]["json_schema"]["strict"] is True
+
+
+@pytest.mark.parametrize("body", [
+    grok_stream(delta={"role": "user"}),
+    grok_stream(delta={"refusal": "PRIVATE"}),
+    grok_stream(delta={"tool_calls": [{"index": 0}]}),
+    grok_stream(delta={"function_call": {"name": "PRIVATE"}}),
+    grok_stream(finish="length"),
+    grok_stream(finish="content_filter"),
+    event({"choices": [{"index": 0, "delta": {}}, {"index": 1, "delta": {}}]}) + grok_stream(),
+    event({"error": {"message": "PRIVATE", "code": "invalid_api_key"}}) + grok_stream(),
+])
+def test_grok_scoping_never_repairs_unsafe_streams(grok_wire, body):
+    model, replies, sent = grok_wire
+    replies.append(body)
+    with pytest.raises(StructuredOutputStreamError) as error:
+        invoke_with_validated_output(model, Brief, "question")
+    assert "PRIVATE" not in str(error.value.diagnostics)
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("body", [grok_stream(done=False), grok_stream(finish=None), grok_stream(" ")])
+def test_grok_scoping_discards_incomplete_text_without_correction(grok_wire, body):
+    model, replies, sent = grok_wire
+    replies.extend([body, grok_stream('{"research_brief":"retry"}')])
+    assert invoke_with_validated_output(model, Brief, "question").research_brief == "retry"
+    assert len(sent) == 2 and sent[0] == sent[1]
+
+
+def test_grok_scoping_504_switches_format_for_this_decision_only(grok_wire, monkeypatch):
+    from deep_research.activity_events import CallStatus
+
+    observed = []
+    monkeypatch.setattr(CallStatus, "emit",
+                        lambda self, kind, **details: observed.append((self.id, kind, details)))
+    model, replies, sent = grok_wire
+    replies.extend([504, grok_stream(done=False), grok_stream('{"research_brief":42}'),
+                    grok_stream(), grok_stream()])
+    for prompt in ["已搜索的材料", "另一次决策"]:
+        assert invoke_with_validated_output(model, Brief, prompt).research_brief == "complete"
+    assert [p["response_format"]["type"] for p in sent] == [
+        "json_schema", "json_object", "json_object", "json_object", "json_schema"]
+    assert sent[0]["messages"] == sent[1]["messages"] == sent[2]["messages"]
+    correction = sent[3]["messages"][0]["content"]
+    assert "research_brief：请核对字段类型" in correction and "已搜索的材料" in correction
+    assert correction.count("上次结果未通过校验") == 1 and "PRIVATE" not in str(sent)
+    assert all(p["reasoning_effort"] == "high" and p["stream"] for p in sent)
+    assert model.rate_limiter.acquire.call_count == 5
+    assert len({call for call, _, _ in observed}) == 2
+    assert [d["reason"] for _, kind, d in observed if kind == "failed"] == [
+        "server", "incomplete", "validation"]
+    assert [d["delay"] for _, kind, d in observed if kind == "retry_wait"] == [1, 2, 0]
+    assert observed[1][2]["http_status"] == 504 and "PRIVATE" not in str(observed)
+
+
+@pytest.mark.parametrize("status,attempts", [(504, 6), (401, 1), (403, 1)])
+def test_grok_scoping_limits_http_errors(grok_wire, status, attempts):
+    from openai import APIStatusError
+
+    model, replies, sent = grok_wire
+    replies.extend([status] * attempts)
+    with pytest.raises(APIStatusError) as caught:
+        invoke_with_validated_output(model, Brief, "已搜索")
+    assert caught.value.status_code == status and len(sent) == attempts
+    assert all(p["messages"] == sent[0]["messages"] for p in sent)
+    assert all(p["response_format"]["type"] == "json_object" for p in sent[1:])
+
+
+def test_grok_scoping_retry_preserves_search_and_correction_budget(grok_wire, monkeypatch):
+    import asyncio
+    from unittest.mock import AsyncMock
+
+    from deep_research import scoping_reads, scoping_service
+    from tests.test_scoping_service import HITS, LOOKUP, READY, START, STATE
+
+    model, replies, sent = grok_wire
+    search = AsyncMock(return_value=HITS)
+    monkeypatch.setattr(scoping_reads, "search_once", search)
+    monkeypatch.setattr(scoping_service, "decide",
+                        lambda schema, prompt: invoke_with_validated_output(model, schema, prompt))
+    bad = {**READY, "directions": []}
+    replies.extend([grok_stream(json.dumps(LOOKUP)), grok_stream(json.dumps(bad)), 504, 504,
+                    grok_stream(done=False), grok_stream(json.dumps(bad)), grok_stream(json.dumps(READY))])
+    result = asyncio.run(scoping_service.generate(STATE, START, Mock()))
+    assert result.status == "ready" and search.await_count == 1 and len(sent) == 7
+    assert sent[1]["response_format"]["json_schema"]["name"] == "ScopingDecision"
+    assert sent[2]["messages"] == sent[3]["messages"] == sent[4]["messages"] == sent[5]["messages"]
+    prompt = sent[-1]["messages"][0]["content"]
+    assert "Orca Systems 文档" in prompt and "对比 Claude Code 和 Orca" in prompt
+    assert prompt.count("directions：ready 必须提供至少一个具体研究方向") == 2
+    assert sent[-1]["response_format"]["type"] == "json_object"
+
+
 def test_json_object_uses_one_streamed_request_and_keeps_model_options():
     requests = []
     def handler(request):

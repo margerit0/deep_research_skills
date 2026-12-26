@@ -177,6 +177,10 @@ M4 修正原生回读：为状态／历史临时构造的 JSON saver 只共享�
 
 Scoping 节点和 LangSmith 结构化评估器复用 [structured_output_fallback.py](../src/deep_research/structured_output_fallback.py)。新增评估器应调用共享 helper，避免独立实现一套 `with_structured_output()` 路径。
 
+Grok 预研通过 OpenAI 兼容的 Chat Completions 接口读取结构化文本流。正常结束的单条助手文本允许缺少 `role` 或返回 `null`。程序必须收到 `finish_reason=stop` 和 `[DONE]`，并按原提案规则校验内容。其他角色、拒答、工具调用和截断输出都不能作为提案。可恢复的断流只重读本次请求，不要求模型改写提案字段。
+
+预研首次使用 `json_schema`。若收到 HTTP 504，退避后在同一网关上改用 `json_object`，继续携带完整 schema 和已有材料。该选择只影响当前决策，所有读取合计最多 6 次，内容纠正最多 2 次。可从活动日志核对 HTTP 状态和尝试次数。启用追踪时，查看 `Grok Scoping` 的 `response_format`。如果仍连续出现 504，请根据请求时间排查网关及其上游超时。延长本机读取窗口无法撤回网关已经返回的错误。
+
 当前 helper 对符合其判定条件的 Qwen 模型使用 `/no_think` JSON 路径，经 OpenAI SDK 的 `with_raw_response.create()` 读取原始响应，再由项目代码检查 `choices`、提取 JSON、执行 schema 校验和有限重试。保留这一层的诊断信息；不要把空 `choices` 当成有效结果。不同网关对 `enable_thinking` 的支持不同，替换模型或端点时需要验证相应路径。
 
 2026 年 5 月的一次 403 故障由特定网关对旧 urllib 客户端签名的拦截造成，后来更换了 transport。该记录说明排障应对比请求头、响应状态和客户端行为，不能把所有 403 都归因于同一个原因。后续的 `KeyError('research_brief')` 也可能只是上游失败后缺少输出的连带结果。
