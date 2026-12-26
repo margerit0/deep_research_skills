@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { LiveResearch, LiveTurn } from './liveSchema'
+import type { NodeEvent } from './schema'
 
 const id = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/)
 const text = z.string().trim().min(1).max(500)
@@ -136,15 +137,26 @@ const labels = {
   ready: '提案就绪',
 }
 
-export function scopeTimeline(run: LiveResearch): [string, string, string][] {
+export function scopeTimeline(run: LiveResearch): NodeEvent[] {
   return run.turns.flatMap((turn, index) =>
     (turn.scopeLogs ?? []).flatMap((log) => {
-      const rows = log.events.map((e): [string, string, string] => [
-        new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
-        '第 ' + (index + 1) + ' 次提交 · ' + labels[e.kind],
-        e.query ?? e.url ?? (e.attempts ? e.attempts + ' 次尝试' : '澄清需求'),
-      ])
-      if (log.gap) rows.push(['—', '第 ' + (index + 1) + ' 次提交', '预研记录不完整'])
+      const current =
+        index === run.turns.length - 1 &&
+        log.runId === (run.execution?.run_id ?? turn.runId) &&
+        !log.gap &&
+        !log.sealed &&
+        run.status === 'running' &&
+        (!run.execution || run.execution.status === 'accepted')
+      const rows = log.events
+        .filter((e) => e.research_id === run.id && e.turn_id === turn.id && e.run_id === log.runId)
+        .map((e): NodeEvent => [
+          new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
+          '第 ' + (index + 1) + ' 次提交 · ' + labels[e.kind],
+          e.query ?? e.url ?? (e.attempts ? e.attempts + ' 次尝试' : '澄清需求'),
+          { source: 'scope', event: e, turn: index + 1, current },
+        ])
+      if (log.gap)
+        rows.push(['—', '第 ' + (index + 1) + ' 次提交', '预研记录不完整', { source: 'gap' }])
       return rows
     }),
   )

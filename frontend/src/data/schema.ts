@@ -1,5 +1,8 @@
 import { z } from 'zod'
-import { liveThreadSchema } from './liveSchema'
+import { liveThreadSchema, type LiveResearch, type ResearchEvent } from './liveSchema'
+import type { ActivityEvent } from './activityEvents'
+import type { ScopingEvent } from './scoping'
+import type { WorkflowNodeEvent } from './workflowSchema'
 
 export const modelSchema = z.enum(['qwen', 'deepseek', 'gpt4o'])
 export const skillSchema = z.enum([
@@ -59,6 +62,18 @@ export type Thread = z.infer<typeof threadSchema>
 export type Workspace = z.infer<typeof workspaceSchema>
 export type InspectorTab = Workspace['inspectorTab']
 export type NodeStatus = 'pending' | 'waiting' | 'running' | 'completed' | 'failed' | 'partial'
+// Simulations only have a display time. Live rows retain the typed event until the inspector
+// groups them, so neither timestamps nor call identity need to be inferred from localized text.
+type EventContext =
+  | { source: 'research'; event: ResearchEvent }
+  | { source: 'activity'; event: ActivityEvent; current: boolean; execution?: string }
+  | { source: 'scope'; event: ScopingEvent; turn: number; current: boolean }
+  | { source: 'workflow'; event: WorkflowNodeEvent }
+  | { source: 'observation'; event: LiveResearch['observations'][number] }
+  | { source: 'http'; event: { at: string; status?: number; interrupted: boolean } }
+  | { source: 'gap' }
+export type NodeEvent = [time: string, title: string, detail: string, context?: EventContext]
+
 export interface NodeDetail {
   id: string
   title: string
@@ -76,7 +91,8 @@ export interface NodeDetail {
   query: string
   input: string
   output: string
-  events: [string, string, string][]
+  events: NodeEvent[]
+  notice?: string
   researcher: boolean
   modelRole?: string
 }

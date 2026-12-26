@@ -118,6 +118,7 @@ test('actual streamed tasks drive parallel and later-round nodes while demo stay
     await page.getByRole('tab', { name: '输入 / 输出' }).click()
     await expect(page.getByTestId('node-output')).toHaveText('有效的研究笔记 A')
     await page.getByRole('tab', { name: '执行记录' }).click()
+    await page.getByRole('button', { name: /检索与核对/ }).click()
     await expect(page.getByRole('list', { name: '节点执行时间线' })).toContainText(
       'Python 官方 free-threading 文档',
     )
@@ -237,6 +238,13 @@ for (const width of [1440, 390, 320]) {
       await node(page, taskA).click()
       await page.getByRole('tab', { name: '执行记录' }).click()
       await expect(page.getByRole('list', { name: '节点执行时间线' })).toBeVisible()
+      await expect(page.getByRole('button', { name: /检索与核对/ })).toHaveAttribute(
+        'aria-expanded',
+        'true',
+      )
+      await expect(page.locator('#cw-pane-events')).toContainText('一个较长的实际查询')
+      await page.getByRole('button', { name: /全部事件/ }).click()
+      await expect(page.locator('.cw-event')).toHaveCount(2)
       expect(
         await page.locator('.cw-event').evaluateAll((events) =>
           events.every((event) => {

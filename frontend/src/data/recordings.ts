@@ -1,6 +1,6 @@
 import { liveResearchSchema, type LiveResearch } from './liveSchema'
 import { getLiveNodes } from './live'
-import type { Workspace } from './schema'
+import type { NodeEvent, Workspace } from './schema'
 
 export interface PlaybackScene {
   id: string
@@ -170,10 +170,18 @@ export function recordingNodes(record: Recording, frame: LiveResearch, scene: st
       ...node,
       countLabel: 'HTTP 尝试',
       count: String(calls.length),
-      events: calls.map((call): [string, string, string] => [
+      events: calls.map((call): NodeEvent => [
         new Date(call.startedAt).toLocaleTimeString('zh-CN', { hour12: false }),
         `模型请求 · ${call.responseFormat ?? '文本 / 工具'}`,
         `SDK 重试序号 ${call.sdkRetryCount ?? 0} · ${'headersSeconds' in call && call.headersSeconds != null ? `响应头 ${call.headersSeconds} s` : `${call.seconds ?? '—'} s`} · ${call.httpStatus ? `HTTP ${call.httpStatus}` : call.outcome === 'in_flight' ? '响应未记录' : '连接失败'}`,
+        {
+          source: 'http',
+          event: {
+            at: call.startedAt,
+            status: call.httpStatus ?? undefined,
+            interrupted: call.outcome === 'in_flight',
+          },
+        },
       ]),
     }
   })

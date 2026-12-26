@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import type { LiveResearch } from './liveSchema'
-import type { NodeDetail } from './schema'
+import type { NodeDetail, NodeEvent } from './schema'
 
 export const activityEventSchema = z
   .strictObject({
@@ -66,7 +66,7 @@ export const activityLogSchema = z.object({
 })
 export type ActivityLog = z.infer<typeof activityLogSchema>
 
-const operations: Record<ActivityEvent['operation'], string> = {
+export const operations: Record<ActivityEvent['operation'], string> = {
   model_request: '模型',
   search: '检索工具',
   read_page: '网页读取工具',
@@ -77,7 +77,7 @@ const operations: Record<ActivityEvent['operation'], string> = {
   page_summary: '网页摘要',
   task_progress: '任务进度',
 }
-const reasons = {
+export const reasons = {
   timeout: '请求超时',
   connection: '连接中断',
   validation: '结果校验未通过',
@@ -113,88 +113,87 @@ export function nodeActivity(
 ) {
   const turn = run?.turns.at(-1)
   const currentRun = run?.execution?.run_id ?? turn?.runId
-  const logs = run?.activityLogs ?? []
-  const belongs = (event: ActivityEvent) =>
-    event.research_id === run?.id &&
-    event.turn_id === turn?.id &&
-    (node.researcher
-      ? event.task_id === node.id.replace(/^researcher-/, '')
-      : !event.task_id && event.node_id === node.backendId)
-  const timeline: [string, string, string][] = logs
-    .flatMap((log) => log.events.filter(belongs))
-    .sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.sequence - b.sequence)
-    .map((e) => [
-      new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
-      activityCaption(e),
-      [
-        `已用 ${(e.elapsed_ms / 1000).toFixed(1)} 秒`,
-        e.operation === 'task_progress' || ['cached', 'original'].includes(e.outcome ?? '')
-          ? ''
-          : `最多 ${e.max_attempts} 次应用层请求`,
-        e.http_status ? `HTTP ${e.http_status}` : '',
-        e.reason ? reasons[e.reason] : '',
-      ]
-        .filter(Boolean)
-        .join(' · '),
-    ])
-  const log = logs.find((l) => l.runId === currentRun)
-  const summaries =
-    log?.events.filter((e) => belongs(e) && e.operation === 'page_summary' && e.outcome) ?? []
-  if (summaries.length) {
-    const count = (outcome: ActivityEvent['outcome']) =>
-      summaries.filter((e) => e.outcome === outcome).length
-    timeline.push([
-      '汇总',
-      '本次网页处理',
-      `摘要完成 ${count('summarized')} · 复用 ${count('cached')} · 直接取原文 ${count('original')} · 回退原文 ${count('fallback')}`,
-    ])
+  const knownRuns = new Set([
+    currentRun,
+    turn?.runId,
+    turn?.eventRunId,
+    ...(run?.execution?.attempts ?? []).map((a) => a.run_id),
+  ])
+  const logs = (run?.activityLogs ?? []).filter((log) => knownRuns.has(log.runId))
+  const timeline: NodeEvent[] = []
+  let notice: string | undefined
+  let caption: string | undefined
+  for (const log of logs) {
+    const events = log.events.filter(
+      (event) =>
+        event.run_id === log.runId &&
+        event.research_id === run?.id &&
+        event.turn_id === turn?.id &&
+        (node.researcher
+          ? event.task_id === node.id.replace(/^researcher-/, '')
+          : !event.task_id && event.node_id === node.backendId),
+    )
+    if (!events.length) continue
+    const attempt = run?.execution?.attempts?.findIndex((a) => a.run_id === log.runId) ?? -1
+    const execution =
+      logs.length < 2
+        ? undefined
+        : attempt >= 0
+          ? `第 ${attempt + 1} 次执行`
+          : log.runId === currentRun
+            ? '本次执行'
+            : '历史执行'
+    // Continuity belongs to the whole stream, including parallel tasks.
+    const gap = log.gap || log.conflict || log.events.some((e, i) => e.sequence !== i + 1)
+    const live =
+      log.runId === currentRun &&
+      run?.status === 'running' &&
+      (!run.execution || run.execution.status === 'accepted')
+    const latest = new Map(events.map((e) => [e.call_id, e]))
+    const pending = [...latest.values()].filter((e) => ['running', 'retry_wait'].includes(e.kind))
+    const active = new Set(
+      pending.filter((e) => live && !gap && !log.sealed && e.sequence > log.unconfirmedBefore),
+    )
+    if (gap) notice = live ? '调用记录不完整 · 当前状态未确认' : '历史调用记录不完整'
+    else if (live && pending.length && !active.size) notice ??= '调用状态未确认'
+    if (active.size) {
+      const last = [...active].sort((a, b) => b.sequence - a.sequence)[0]
+      caption = activityCaption(last) + (active.size > 1 ? ` · ${active.size} 项调用并行` : '')
+    }
+    for (const e of events) {
+      timeline.push([
+        new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
+        e.kind === 'running'
+          ? `${operations[e.operation]}开始调用 · 第 ${e.attempt} 次请求`
+          : activityCaption(e),
+        [
+          execution,
+          `已用 ${(e.elapsed_ms / 1000).toFixed(1)} 秒`,
+          e.operation === 'task_progress' ||
+          e.reason === 'capacity' ||
+          ['cached', 'original'].includes(e.outcome ?? '')
+            ? ''
+            : `最多 ${e.max_attempts} 次应用层请求`,
+          e.http_status ? `HTTP ${e.http_status}` : '',
+          e.reason ? reasons[e.reason] : '',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        { source: 'activity', event: e, current: active.has(e), execution },
+      ])
+    }
   }
-  if (
-    !log ||
-    run?.status !== 'running' ||
-    ['blocked', 'interrupted', 'completed'].includes(run.execution?.status ?? '')
-  )
-    return { timeline }
-  if (log.gap)
-    return { timeline, notice: timeline.length ? '调用记录不完整 · 当前状态未确认' : undefined }
-  const latest = new Map<string, ActivityEvent>()
-  for (const event of log.events) {
-    if (event.sequence <= log.unconfirmedBefore) continue
-    if (belongs(event)) latest.set(event.call_id, event)
-  }
-  // A missing predecessor must not make a later start look confirmed.
-  const contiguous = log.events.every((e, i) => e.sequence === i + 1)
-  if (!contiguous)
-    return { timeline, notice: timeline.length ? '调用记录不完整 · 当前状态未确认' : undefined }
-  const lastObserved = log.events.filter(belongs).at(-1)
-  if (
-    lastObserved &&
-    ['running', 'retry_wait'].includes(lastObserved.kind) &&
-    (log.sealed || lastObserved.sequence <= log.unconfirmedBefore)
-  )
-    return { timeline, notice: '调用状态未确认' }
-  const pending = [...latest.values()]
-    .filter((e) => !log.sealed && ['running', 'retry_wait'].includes(e.kind))
-    .sort((a, b) => b.sequence - a.sequence)
-  const last = pending[0]
-  return {
-    timeline,
-    caption: last
-      ? `${activityCaption(last)}${pending.length > 1 ? ` · ${pending.length} 项调用并行` : ''}`
-      : undefined,
-  }
+  return { timeline, notice, caption }
 }
 
 export function withNodeActivity(run: LiveResearch | undefined, node: NodeDetail): NodeDetail {
   const activity = nodeActivity(run, node)
+  const status = node.status === 'running' ? (activity.caption ?? activity.notice) : undefined
   return {
     ...node,
-    caption:
-      node.status === 'running'
-        ? (activity.caption ?? activity.notice ?? node.caption)
-        : node.caption,
-    tool:
-      node.status === 'running' ? (activity.caption ?? activity.notice ?? node.tool) : node.tool,
+    caption: status ?? node.caption,
+    tool: status ?? node.tool,
+    notice: [node.notice, activity.notice].filter(Boolean).join(' · ') || undefined,
     events: [...node.events, ...activity.timeline],
   }
 }

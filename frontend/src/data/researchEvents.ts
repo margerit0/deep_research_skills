@@ -1,5 +1,5 @@
 import type { LiveResearch, ResearchEvent, SubmissionReceipt } from './liveSchema'
-import type { NodeDetail, NodeStatus } from './schema'
+import type { NodeDetail, NodeEvent, NodeStatus } from './schema'
 
 const labels: Record<ResearchEvent['kind'], string> = {
   delegated: '收到研究任务',
@@ -47,7 +47,7 @@ export function mergeResearchEvents(run: LiveResearch, incoming: ResearchEvent[]
   return [...events.values()].sort((a, b) => a.sequence - b.sequence)
 }
 
-export function eventTimeline(events: ResearchEvent[]): [string, string, string][] {
+export function eventTimeline(events: ResearchEvent[]): NodeEvent[] {
   return events.map((event) => [
     new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false }),
     labels[event.kind],
@@ -59,6 +59,7 @@ export function eventTimeline(events: ResearchEvent[]): [string, string, string]
     ]
       .filter(Boolean)
       .join(' · '),
+    { source: 'research', event },
   ])
 }
 
@@ -147,6 +148,7 @@ export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
             ? '任务未返回有效笔记。'
             : '等待研究任务返回笔记。'),
       events: eventTimeline(events),
+      notice: run.eventRecovery?.gap ? '研究记录不完整' : undefined,
       researcher: true,
     }
   })

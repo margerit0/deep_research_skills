@@ -263,6 +263,7 @@ export function getLiveNodes(run?: LiveResearch): NodeDetail[] {
   if (run?.workflow) return getWorkflowNodes(run)
   const ids = ['clarify', 'brief', 'supervisor', 'report']
   const active = ids.indexOf(currentLiveNode(run))
+  const scope = run ? scopeTimeline(run) : []
   const titles = ['澄清需求', '研究简报', '研究协调器', '最终报告']
   const backendIds = [
     'clarify_with_user',
@@ -343,11 +344,11 @@ export function getLiveNodes(run?: LiveResearch): NodeDetail[] {
           ? '本阶段未返回完整结果。'
           : '等待节点返回结果。'),
       events:
-        id === 'clarify' && run && scopeTimeline(run).length
-          ? scopeTimeline(run)
+        id === 'clarify' && scope.length
+          ? scope
           : id === 'supervisor' && run?.events.length
             ? eventTimeline(
-                run.events.filter((event) =>
+                mergeResearchEvents(run, []).filter((event) =>
                   ['delegated', 'completed', 'failed'].includes(event.kind),
                 ),
               )
@@ -357,9 +358,13 @@ export function getLiveNodes(run?: LiveResearch): NodeDetail[] {
                   new Date(event.at).toLocaleTimeString('zh-CN', { hour12: false }),
                   `回读：${liveStatusText[event.status]}`,
                   livePhaseText[event.phase],
+                  { source: 'observation', event },
                 ]),
+      notice: id === 'supervisor' && run?.eventRecovery?.gap ? '研究记录不完整' : undefined,
       researcher: false,
     }
   })
-  return [...mainNodes.slice(0, 3), ...getResearcherNodes(run), mainNodes[3]].map((node) => withNodeActivity(run, node))
+  return [...mainNodes.slice(0, 3), ...getResearcherNodes(run), mainNodes[3]].map((node) =>
+    withNodeActivity(run, node),
+  )
 }

@@ -8,6 +8,75 @@ import evidence from '../docs/provider-2026-10-17-deepseek-p0-evidence.json' wit
 
 const records = [latest, ...history]
 
+test('execution history groups the recorded task, reveals its queries and exports only filtered metadata', async ({
+  page,
+}, testInfo) => {
+  await fakeLangGraph(page)
+  await page.goto('/')
+  await page.clock.install({ time: new Date('2026-10-13T00:00:00Z') })
+  await page.clock.pauseAt(new Date('2026-10-13T00:00:01Z'))
+  await page.getByRole('button', { name: '全流程演示', exact: true }).click()
+  await page.getByRole('button', { name: '跳转：实际研究事件', exact: true }).click()
+  const workers = page.locator('[data-flow-node^="researcher-"]')
+  await workers.nth(1).click()
+  await page.getByRole('tab', { name: '执行记录' }).click()
+  const pane = page.locator('#cw-pane-events')
+  await expect(pane.getByRole('button', { name: /关键步骤 3/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await expect(pane).toContainText('检索 3 次 · 去重后 2 个来源')
+  await expect(pane).toContainText('已加载 product-comparison')
+  await expect(pane).toContainText('2 分 38 秒')
+  await expect(pane).not.toContainText('强制前置步骤')
+  await page
+    .locator('#cw-inspector')
+    .screenshot({ path: testInfo.outputPath('steps.png'), animations: 'disabled' })
+  await pane.getByRole('button', { name: /准备研究/ }).press('Enter')
+  await expect(pane).toContainText('强制前置步骤')
+  await pane.getByRole('button', { name: /准备研究/ }).press('Space')
+  await expect(pane).not.toContainText('强制前置步骤')
+  await pane.getByRole('button', { name: /检索与核对/ }).click()
+  await expect(pane).toContainText('PyUnstable_Module_SetGIL')
+  await pane.getByRole('button', { name: /全部事件 24/ }).click()
+  await expect(pane.locator('.cw-event')).toHaveCount(24)
+  await expect(pane).not.toContainText('强制前置步骤')
+  await pane.getByText('任务说明', { exact: true }).click()
+  await expect(pane).toContainText('强制前置步骤')
+  await pane.getByLabel('筛选事件').selectOption('tool')
+  await pane.getByLabel('搜索执行记录').fill('site:docs.python.org')
+  await expect(pane.locator('.cw-event')).toHaveCount(2)
+  const download = page.waitForEvent('download')
+  await pane.getByRole('button', { name: '导出脱敏日志' }).click()
+  const json = readFileSync(await (await download).path(), 'utf8')
+  expect(JSON.parse(json)).toHaveLength(2)
+  expect(json).not.toMatch(
+    /docs\.python|query|topic|task_id|research_id|turn_id|run_id|call_id|https:/,
+  )
+  await pane.getByLabel('筛选事件').selectOption('attention')
+  await expect(pane.getByRole('button', { name: '导出脱敏日志' })).toBeDisabled()
+  await workers.first().click()
+  await expect(pane.getByRole('button', { name: /关键步骤/ })).toHaveAttribute(
+    'aria-pressed',
+    'true',
+  )
+  await pane.getByRole('button', { name: /全部事件 18/ }).click()
+  await expect(pane.getByLabel('搜索执行记录')).toHaveValue('')
+  await expect(pane.getByLabel('筛选事件')).toHaveValue('all')
+  await page.getByLabel('演示数据来源').selectOption('kimi')
+  await page.getByRole('button', { name: '跳转：实际研究事件', exact: true }).click()
+  await workers.first().click()
+  await page.getByRole('tab', { name: '执行记录' }).click()
+  await expect(pane.getByRole('button', { name: /工具执行失败/ })).toHaveAttribute(
+    'aria-expanded',
+    'true',
+  )
+  await expect(pane).toContainText('PEP 703 free-threaded')
+  await page
+    .locator('#cw-inspector')
+    .screenshot({ path: testInfo.outputPath('failure.png'), animations: 'disabled' })
+})
+
 test('DeepSeek recording matches accepted report, identity and source constraints', () => {
   expect(createHash('sha256').update(latest.research.report).digest('hex')).toBe(
     evidence.native_attempt.report_sha256,

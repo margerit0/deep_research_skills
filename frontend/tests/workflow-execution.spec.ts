@@ -20,6 +20,7 @@ import {
 } from '../src/data/workflowRuntime'
 import { readResearchEvents } from '../src/api/researchStream'
 import type { ActivityEvent } from '../src/data/activityEvents'
+import { executionHistory } from '../src/data/executionHistory'
 
 const at = '2026-11-15T08:00:00Z'
 const pageErrors = new WeakMap<Page, string[]>()
@@ -620,8 +621,19 @@ test('scoping history stays on clarification and does not inflate research count
     },
   ]
   const nodes = getWorkflowNodes(research)
-  const logs = nodes.find((n) => n.id === 'clarify_with_user')!.events
-  expect(logs.map((row) => row[1])).toEqual(['第 1 次提交 · 搜索命中', '第 1 次提交 · 已读正文'])
+  const node = nodes.find((n) => n.id === 'clarify_with_user')!
+  expect(node.events.map((row) => row[1])).toEqual([
+    '第 1 次提交 · 搜索命中',
+    '第 1 次提交 · 已读正文',
+  ])
+  const history = executionHistory(node)
+  expect(history.steps).toHaveLength(1)
+  expect(history.steps[0].summary).toBe('搜索命中 1 · 已读正文 1')
+  turn.scopeLogs[0].gap = true
+  const incomplete = executionHistory(getWorkflowNodes(research).find((n) => n.id === node.id)!)
+  expect(incomplete.entries).toHaveLength(2)
+  expect(incomplete.notices).toEqual(['第 1 次提交 · 预研记录不完整'])
+  expect(incomplete.steps[0].state).not.toBe('active')
   expect(research.sources).toHaveLength(sources)
 })
 

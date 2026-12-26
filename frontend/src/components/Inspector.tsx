@@ -3,6 +3,7 @@ import type { InspectorTab, NodeDetail, Run } from '../data/schema'
 import { modelName, statusText } from '../data/mock'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { Icon } from './Icon'
+import { ExecutionHistory } from './ExecutionHistory'
 
 const tabs: { id: InspectorTab; label: string }[] = [
   { id: 'overview', label: '概览' },
@@ -214,27 +215,19 @@ export function Inspector({
         hidden={state.inspectorTab !== 'events'}
         tabIndex={0}
       >
-        {node.events.length ? (
-          <ol className="cw-event-list" aria-label="节点执行时间线">
-            {node.events.map((event, i) => (
-              <li
-                key={i}
-                className="cw-event"
-                data-current={
-                  !recordedInterruption &&
-                  i === node.events.length - 1 &&
-                  node.status !== 'completed'
-                }
-              >
-                <span className="cw-event-time">{event[0]}</span>
-                <span className="cw-event-dot" aria-hidden="true" />
-                <div>
-                  <div className="cw-event-name">{event[1]}</div>
-                  <div className="cw-event-description">{event[2]}</div>
-                </div>
-              </li>
-            ))}
-          </ol>
+        {node.events.length || node.notice ? (
+          state.inspectorTab === 'events' && (
+            <ExecutionHistory
+              key={JSON.stringify([
+                state.activeThreadId,
+                liveRun?.id ?? run?.id,
+                liveRun?.turns.at(-1)?.id,
+                node.id,
+              ])}
+              node={node}
+              interrupted={recordedInterruption}
+            />
+          )
         ) : (
           <div className="cw-inspector-empty">
             {actualMode ? '暂无该节点的执行记录。' : '等待该节点开始执行。'}

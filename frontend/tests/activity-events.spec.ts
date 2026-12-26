@@ -7,6 +7,7 @@ import {
   type ActivityEvent,
 } from '../src/data/activityEvents'
 import { getLiveNodes } from '../src/data/live'
+import { executionHistory, exportDiagnostics, filterEvents } from '../src/data/executionHistory'
 import type { LiveResearch } from '../src/data/liveSchema'
 import type { ServerRun } from '../src/api/langgraph'
 
@@ -101,6 +102,11 @@ test('live graph shows actual model retry and retains history after terminal sta
     const node = page.locator('[data-flow-node="clarify"]')
     await expect(node).toContainText('模型等待第 1 轮重试')
     await expect(node).toContainText('1 秒后再次请求')
+    await page.getByRole('tab', { name: '执行记录' }).click()
+    const retryStep = page.getByRole('button', { name: /等待重试 · 1 次请求/ })
+    await expect(retryStep).toHaveAttribute('aria-expanded', 'true')
+    await expect(page.locator('.cw-history-details:visible')).toContainText('退避 1 秒')
+    await page.getByRole('tab', { name: '概览' }).click()
     events.push(event(run, 4, { attempt: 2 }))
     await expect.poll(() => pending.length).toBeGreaterThan(0)
     pending.shift()!(
@@ -121,6 +127,8 @@ test('live graph shows actual model retry and retains history after terminal sta
     await expect(node).not.toContainText('模型调用中')
     await page.getByRole('tab', { name: '执行记录', exact: true }).click()
     await expect(page.locator('#cw-pane-events')).toContainText('请求超时')
+    await expect(page.locator('#cw-pane-events')).toContainText('结果未确认')
+    await expect(page.locator('#cw-pane-events')).not.toContainText('模型调用中')
     await page.reload()
     await page.getByRole('button', { name: '查看当前步骤' }).click()
     await page.getByRole('tab', { name: '执行记录', exact: true }).click()
@@ -262,9 +270,128 @@ test('parallel researchers keep tool retries separate from nested model calls', 
       }),
     ),
   )
-  const output = nodeActivity(run, nodeA).timeline.flat().join(' ')
+  const history = executionHistory({
+    events: nodeActivity(run, nodeA).timeline,
+    researcher: true,
+    status: 'running',
+  })
+  const output = history.steps.flatMap((s) => [s.summary, ...s.details]).join(' ')
+  expect(history.entries).toHaveLength(5)
   expect(output).toContain('HTTP 503')
   expect(output).toContain('回退原文 1')
   expect(output).toContain('已保存 11 个来源')
   expect(nodeActivity(run, nodeB).timeline.flat().join(' ')).not.toContain('HTTP 503')
+  const retry = executionHistory({
+    events: nodeActivity(run, nodeB).timeline,
+    researcher: true,
+    status: 'running',
+  })
+  expect(retry.steps).toHaveLength(1)
+  expect(retry.steps[0]).toMatchObject({
+    state: 'retry',
+    summary: '等待重试 · 1 次请求 · 第 1 轮重试',
+  })
+  expect(retry.steps[0].details.join(' ')).toContain('退避 2 秒')
+  const warnings = filterEvents(history.entries, 'attention', 'http 503')
+  expect(warnings).toHaveLength(1)
+  expect(exportDiagnostics(warnings)).not.toContain(taskA)
+  expect(JSON.parse(exportDiagnostics(warnings))[0].http_status).toBe(503)
+  for (const outcome of ['summarized', 'cached', 'original'] as const) {
+    events.push(
+      event(server, events.length + 1, {
+        task_id: taskA,
+        call_id: crypto.randomUUID(),
+        operation: 'page_summary',
+        kind: 'finished',
+        outcome,
+      }),
+    )
+  }
+  const mixed = executionHistory({
+    events: nodeActivity(run, nodeA).timeline,
+    researcher: true,
+    status: 'running',
+  })
+  const pages = mixed.steps.find((s) => s.title === '网页处理')!
+  expect(pages.summary).toBe('摘要完成 1 · 复用 1 · 直接取原文 1 · 回退原文 1')
+  expect(pages.details).toHaveLength(1)
+  expect(pages.details[0]).toContain('HTTP 503')
+  expect(mixed.entries).toHaveLength(8)
+  expect(filterEvents(mixed.entries, 'model', '网页摘要')).toHaveLength(1)
+})
+
+test('inspector merges attempts only within their execution and orders streams across midnight', () => {
+  const server: ServerRun = {
+    thread_id: 'thread',
+    run_id: 'new',
+    status: 'running',
+    metadata: { atlas_research_id: 'r', atlas_turn_id: 't' },
+  }
+  const events = [
+    event(server, 1, { at: '2026-12-25T23:59:59Z' }),
+    event(server, 2, { kind: 'failed', reason: 'timeout', at: '2026-12-26T00:00:01Z' }),
+    event(server, 3, {
+      kind: 'retry_wait',
+      attempt: 2,
+      delay_ms: 1500,
+      at: '2026-12-26T00:00:01Z',
+    }),
+    event(server, 4, { attempt: 2, at: '2026-12-26T00:00:03Z' }),
+    event(server, 5, {
+      kind: 'finished',
+      attempt: 2,
+      elapsed_ms: 5000,
+      at: '2026-12-26T00:00:04Z',
+    }),
+  ]
+  const log = { runId: 'new', events, sequence: 5, gap: false, sealed: false, unconfirmedBefore: 0 }
+  const run = {
+    id: 'r',
+    turns: [{ id: 't', runId: 'new', eventRunId: 'old', text: 'question' }],
+    status: 'running',
+    phase: 'clarify',
+    messages: [],
+    notes: [],
+    sources: [],
+    errors: [],
+    events: [],
+    brief: '',
+    report: '',
+    observations: [{ phase: 'clarify', status: 'running', at: '2026-12-26T00:00:00Z' }],
+    activityLogs: [
+      { ...log, runId: 'old', events: [event(server, 1, { run_id: 'old' })] },
+      { ...log, runId: 'foreign', events: [event(server, 1, { run_id: 'foreign' })] },
+      log,
+    ],
+  } as unknown as LiveResearch
+  const history = executionHistory(getLiveNodes(run)[0])
+  expect(history.entries.map((e) => e.ctx?.source)).toEqual([
+    'activity',
+    'activity',
+    'observation',
+    'activity',
+    'activity',
+    'activity',
+    'activity',
+  ])
+  expect(history.entries[3].title).toContain('失败')
+  expect(history.entries[4].title).toContain('等待')
+  const calls = history.steps.filter((step) => step.title === '模型')
+  expect(calls).toHaveLength(2)
+  expect(calls[0].state).toBe('unknown')
+  expect(calls[0].summary).toContain('历史执行')
+  expect(calls[1].summary).toContain('本次执行')
+  expect(calls[1]).toMatchObject({ state: 'recovered', duration: 5000 })
+  expect(calls[1].details.join(' ')).toContain('请求超时')
+  expect(calls[1].details.join(' ')).toContain('退避 1.5 秒')
+  for (const changes of [{ gap: true }, { sealed: true }, { unconfirmedBefore: 1 }]) {
+    const stopped = executionHistory(
+      getLiveNodes({
+        ...run,
+        activityLogs: [{ ...log, events: events.slice(0, 1), ...changes }],
+      })[0],
+    )
+    expect(stopped.steps[0].state).toBe('unknown')
+    expect(stopped.notices.join(' ')).toContain('未确认')
+  }
 })
