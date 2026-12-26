@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from '@playwright/test'
 import type { ZodType } from 'zod'
 import * as workflow from '../src/data/workflowSchema'
+import { workflowChanges } from '../src/data/workflowChanges'
+import { arrangeWorkflow } from '../src/data/workflowEditing'
 
 const fixture = JSON.parse(
   readFileSync(
@@ -95,6 +97,22 @@ for (const [name, sample] of Object.entries(fixture.hash_examples))
     definition.defaults.selection?.skills.allowed.reverse()
     expect(await workflow.workflowSemanticHash(definition)).toBe(sample.semantic_hash)
   })
+
+test('preview ignores ordering and edge IDs and classifies canvas-only changes', () => {
+  const base = workflow.workflowDocumentSchema.parse(examples.WorkflowDocument)
+  const draft = structuredClone(base)
+  draft.definition.nodes.reverse()
+  draft.definition.edges.reverse().forEach((edge, i) => (edge.id = 'new_' + i))
+  arrangeWorkflow(draft, catalog)
+  draft.presentation.nodes.reverse()
+  expect(workflowChanges(base, draft, catalog).execution).toEqual([])
+  expect(workflowChanges(base, draft, catalog).display).toEqual([])
+  draft.presentation.nodes[0].position.x += 80
+  draft.presentation.viewport.zoom = 0.57
+  const changes = workflowChanges(base, draft, catalog)
+  expect(changes.execution).toEqual([])
+  expect(changes.display.map((item) => item.title)).toEqual(['1 个节点的位置变化', '画布视口变化'])
+})
 
 test('workflow hash changes when processing instructions change', async () => {
   const definition = workflow.workflowDefinitionSchema.parse(

@@ -46,11 +46,19 @@ import {
   workflowPositions,
 } from '../../data/workflowEditing'
 import { useWorkflowEditor } from '../../state/useWorkflowEditor'
+import { workflowChanges } from '../../data/workflowChanges'
+import { WorkflowSteps, examples } from './WorkflowSteps'
+import { WorkflowLibrary } from './WorkflowLibrary'
+import { WorkflowPreview, useBaseRevision } from './WorkflowPreview'
 import { WorkflowCanvas } from './WorkflowCanvas'
 import type { WorkflowCanvasHandle } from './WorkflowCanvas'
 import { WorkflowDialog, WorkflowGlyph, workflowDate } from './WorkflowUI'
 
 type Props = {
+  favorites: string[]
+  onChoose: (id: string) => void
+  requiresClarification: boolean
+  launching: boolean
   api: WorkflowApi
   catalog: WorkflowNodeCatalog
   draft: WorkflowDraft
@@ -93,7 +101,12 @@ export function WorkflowEditor(props: Props) {
   const { session, state } = useWorkflowEditor(api, shownDraft, permanentlyReadOnly)
   const [narrow, setNarrow] = useState(() => window.matchMedia('(max-width:760px)').matches)
   const [panel, setPanel] = useState<'canvas' | 'library' | 'inspector'>('canvas')
-  const [selected, setSelected] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(
+    () =>
+      state.document.definition.nodes.find(
+        (n) => n.type === 'optimize_plan' || n.type === 'organize_notes',
+      )?.id ?? null,
+  )
   const [selectedEdge, setSelectedEdge] = useState<string | null>(null)
   const [notice, setNotice] = useState('')
   const [showIssues, setShowIssues] = useState(false)
@@ -117,6 +130,26 @@ export function WorkflowEditor(props: Props) {
   const readOnly = permanentlyReadOnly || narrow
   const locked = readOnly || state.busy || !!state.pendingPublish
   const preflight = useMemo(() => validateWorkflowStructure(document, catalog), [document, catalog])
+  const broken =
+    document.definition.nodes.some((n) => !catalog.node_types.some((t) => t.type === n.type)) ||
+    preflight.issues.some(
+      (issue) =>
+        !['schema_invalid', 'node_parameters_invalid', 'document_too_large'].includes(issue.code),
+    )
+  const [advanced, setAdvanced] = useState(broken)
+  const steps = !advanced && !broken
+  const base = useBaseRevision(
+    api,
+    summary.workflow_id,
+    permanentlyReadOnly ? null : state.baseline.base_revision_id,
+  )
+  const changes = useMemo(
+    () => base.revision && workflowChanges(base.revision.document, document, catalog),
+    [base.revision, document, catalog],
+  )
+  const missingClarification =
+    props.requiresClarification &&
+    !document.definition.nodes.some((n) => n.type === 'clarify_with_user')
   const validation = state.validation ?? preflight
   const issues = validation.issues
   const issueNodes = useMemo(
@@ -164,19 +197,28 @@ export function WorkflowEditor(props: Props) {
     session.endGroup()
     if (narrow && nodeId) setPanel('inspector')
   }
-  const insert = (typeName: string, position?: { x: number; y: number }, copy?: string) => {
+  const insert = (
+    typeName: string,
+    position?: { x: number; y: number },
+    copy?: string,
+    after?: string,
+  ) => {
     if (locked) return
     let id: string | null = null
     session.change((document) => {
       id = insertWorkflowNode(document, catalog, typeName, {
-        after: selected ?? undefined,
+        after: after ?? selected ?? undefined,
         position,
         copy,
       })
     })
     if (id) {
       select(id)
-      setNotice('已添加节点。可在右侧修改要求，连线需保持研究阶段顺序。')
+      setNotice(
+        steps
+          ? '已添加步骤并连接前后节点。'
+          : '已添加节点。可在右侧修改要求，连线需保持研究阶段顺序。',
+      )
       if (!position) requestAnimationFrame(() => canvas.current?.fit())
     }
   }
@@ -387,7 +429,7 @@ export function WorkflowEditor(props: Props) {
                 }}
               >
                 <ArrowUpRight />
-                <span>{state.pendingPublish ? '重试发布' : '发布'}</span>
+                <span>{state.pendingPublish ? '重试发布' : '发布预览'}</span>
               </button>
             </>
           )}
@@ -405,6 +447,64 @@ export function WorkflowEditor(props: Props) {
         </div>
       </header>
       {narrow && <p className="wf-view-note">窄屏查看 · 请在桌面上编辑流程</p>}
+      {!permanentlyReadOnly && state.baseline.base_revision_id && (
+        <div className="wf-baseline">
+          {base.error ? (
+            <>
+              <span>无法对比基础修订</span>
+              <button className="wf-text-button" onClick={base.retry}>
+                重试对比
+              </button>
+            </>
+          ) : base.revision && changes ? (
+            <>
+              <button
+                className="wf-text-button"
+                onClick={() => void navigate(() => props.onRevision(base.revision!.revision_id))}
+              >
+                查看 v{base.revision.revision_number}
+                {base.revision.document.name !== document.name &&
+                  ' · ' + base.revision.document.name}
+              </button>
+              <span>
+                {!changes.execution.length && !changes.display.length
+                  ? '草稿与发布版一致'
+                  : [
+                      changes.execution.length > 0 && changes.execution.length + ' 处执行变化',
+                      changes.display.length > 0 && changes.display.length + ' 处展示变化',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+              </span>
+              {props.onUse &&
+                (props.requiresClarification &&
+                !base.revision.document.definition.nodes.some(
+                  (n) => n.type === 'clarify_with_user',
+                ) ? (
+                  <span>v{base.revision.revision_number} 缺少澄清需求，不能用于交互提案</span>
+                ) : (
+                  <button
+                    className="wf-button is-primary"
+                    disabled={props.launching || state.busy}
+                    onClick={() => props.onUse?.(base.revision!)}
+                  >
+                    用 v{base.revision.revision_number} 研究
+                    <ArrowUpRight />
+                  </button>
+                ))}
+            </>
+          ) : (
+            <span>正在对比基础修订…</span>
+          )}
+        </div>
+      )}
+      {missingClarification && !summary.archived && (
+        <p className="wf-banner">
+          {revision
+            ? '此版本缺少澄清需求，无法用于新的交互提案。请使用含澄清步骤的版本。'
+            : '此草稿缺少澄清需求，发布后无法用于新的交互提案。可在研究简报前添加澄清需求。'}
+        </p>
+      )}
       {revision && (
         <div className="wf-publication-note">
           <Check />
@@ -412,12 +512,20 @@ export function WorkflowEditor(props: Props) {
             v{revision.revision_number} · {workflowDate(revision.published_at)} · 已固定版本内容
             {revision.note && <span> · {revision.note}</span>}
             <br />
-            {props.onUse
-              ? '新研究将固定使用此版本；请先填写研究问题。'
-              : '当前可查看与复制流程；发起研究将在执行功能开放后可用。'}
+            {summary.archived
+              ? '归档后保留原有研究引用。'
+              : missingClarification
+                ? '仅供查看或复制。'
+                : props.onUse
+                  ? '新研究将固定使用此版本；请先填写研究问题。'
+                  : '当前可查看与复制流程；发起研究将在执行功能开放后可用。'}
           </p>
-          {props.onUse && !summary.archived && (
-            <button className="wf-button is-primary" onClick={() => props.onUse?.(revision)}>
+          {props.onUse && !summary.archived && !missingClarification && (
+            <button
+              className="wf-button is-primary"
+              disabled={props.launching}
+              onClick={() => props.onUse?.(revision)}
+            >
               使用此版本发起研究
             </button>
           )}
@@ -463,76 +571,96 @@ export function WorkflowEditor(props: Props) {
       <div className="wf-mobile-tabs" aria-label="编辑器区域">
         {(['canvas', 'library', 'inspector'] as const).map((item, index) => (
           <button key={item} aria-pressed={panel === item} onClick={() => setPanel(item)}>
-            {['画布', '节点库', '属性'][index]}
+            {(steps ? ['步骤', '我的流程', '属性'] : ['画布', '节点库', '属性'])[index]}
           </button>
         ))}
       </div>
-      <div className="wf-three-pane" data-mobile-panel={panel}>
-        <aside className="wf-library" aria-label="节点库">
-          <div className="wf-pane-heading">
-            <h2>节点库</h2>
-            <span className="wf-tag">首版</span>
-          </div>
-          <p className="wf-hint">{readOnly ? '查看可用步骤与连接顺序' : '点击或拖入画布'}</p>
-          {(['core', 'extension', 'system'] as const).map((kind) => (
-            <div className="wf-library-group" key={kind}>
-              <h3>
-                {kind === 'core' ? '基础流程' : kind === 'extension' ? '研究处理' : '系统节点'}
-              </h3>
-              {catalog.node_types
-                .filter((type) => type.kind === kind)
-                .map((type) => {
-                  const existing = document.definition.nodes.filter(
-                    (node) => node.type === type.type,
-                  )
-                  const full = !!type.max_instances && existing.length >= type.max_instances
-                  const canAdd =
-                    !locked && !full && document.definition.nodes.length < WORKFLOW_MAX_NODES
-                  return (
-                    <button
-                      key={type.type}
-                      className={`wf-library-node${kind === 'extension' ? ' is-extension' : ''}`}
-                      aria-label={`${full ? '查看' : '添加'}${type.label}`}
-                      title={
-                        type.min_instances
-                          ? '必需步骤，随流程保留'
-                          : full
-                            ? '已在流程中'
-                            : '插入相容的研究阶段'
-                      }
-                      draggable={canAdd}
-                      onDragStart={(event) => {
-                        if (canAdd)
-                          event.dataTransfer.setData('application/atlas-workflow-node', type.type)
-                      }}
-                      disabled={!full && !canAdd}
-                      onClick={() => {
-                        if (full) {
-                          select(existing[0].id)
-                          canvas.current?.focus(existing[0].id)
-                        } else insert(type.type)
-                      }}
-                    >
-                      <WorkflowGlyph type={type.type} />
-                      <span>{type.label}</span>
-                      {full ? type.min_instances ? <LockKeyhole /> : <Check /> : <Plus />}
-                    </button>
-                  )
-                })}
+      <div className={'wf-three-pane' + (steps ? ' wf-step-mode' : '')} data-mobile-panel={panel}>
+        {steps ? (
+          <WorkflowLibrary
+            api={api}
+            current={{ ...summary, name: revision ? summary.name : document.name || summary.name }}
+            favorites={props.favorites}
+            onBack={() => void navigate(props.onBack)}
+            onChoose={(id) => void navigate(() => props.onChoose(id))}
+          />
+        ) : (
+          <aside className="wf-library" aria-label="节点库">
+            <div className="wf-pane-heading">
+              <h2>节点库</h2>
+              <span className="wf-tag">首版</span>
             </div>
-          ))}
-          <p className="wf-library-foot">
-            扩展节点会插入相容的阶段，并连接前后节点。
-            <br />
-            <br />
-            最多 30 个主流程节点。研究员任务属于运行实例。
-          </p>
-        </aside>
+            <p className="wf-hint">{readOnly ? '查看可用步骤与连接顺序' : '点击或拖入画布'}</p>
+            {(['core', 'extension', 'system'] as const).map((kind) => (
+              <div className="wf-library-group" key={kind}>
+                <h3>
+                  {kind === 'core' ? '基础流程' : kind === 'extension' ? '研究处理' : '系统节点'}
+                </h3>
+                {catalog.node_types
+                  .filter((type) => type.kind === kind)
+                  .map((type) => {
+                    const existing = document.definition.nodes.filter(
+                      (node) => node.type === type.type,
+                    )
+                    const full = !!type.max_instances && existing.length >= type.max_instances
+                    const canAdd =
+                      !locked && !full && document.definition.nodes.length < WORKFLOW_MAX_NODES
+                    return (
+                      <button
+                        key={type.type}
+                        className={`wf-library-node${kind === 'extension' ? ' is-extension' : ''}`}
+                        aria-label={`${full ? '查看' : '添加'}${type.label}`}
+                        title={
+                          type.min_instances
+                            ? '必需步骤，随流程保留'
+                            : full
+                              ? '已在流程中'
+                              : '插入相容的研究阶段'
+                        }
+                        draggable={canAdd}
+                        onDragStart={(event) => {
+                          if (canAdd)
+                            event.dataTransfer.setData('application/atlas-workflow-node', type.type)
+                        }}
+                        disabled={!full && !canAdd}
+                        onClick={() => {
+                          if (full) {
+                            select(existing[0].id)
+                            canvas.current?.focus(existing[0].id)
+                          } else insert(type.type)
+                        }}
+                      >
+                        <WorkflowGlyph type={type.type} />
+                        <span>{type.label}</span>
+                        {full ? type.min_instances ? <LockKeyhole /> : <Check /> : <Plus />}
+                      </button>
+                    )
+                  })}
+              </div>
+            ))}
+            <p className="wf-library-foot">
+              扩展节点会插入相容的阶段，并连接前后节点。
+              <br />
+              <br />
+              最多 30 个主流程节点。研究员任务属于运行实例。
+            </p>
+          </aside>
+        )}
         <section className="wf-canvas-panel" aria-label="主流程">
           <div className="wf-canvas-toolbar">
             <div className="wf-actions">
-              <Link2 />
-              <strong>主流程</strong>
+              {!narrow && (
+                <button
+                  className="wf-button wf-mode-switch"
+                  disabled={broken}
+                  onClick={() => {
+                    setAdvanced(!advanced)
+                    if (!steps && (edge || type?.kind === 'system')) select(null)
+                  }}
+                >
+                  {steps ? '高级画布' : '步骤视图'}
+                </button>
+              )}
               <span className="wf-tag">{document.definition.nodes.length} 节点</span>
             </div>
             <div className="wf-actions">
@@ -554,21 +682,37 @@ export function WorkflowEditor(props: Props) {
               >
                 <Redo2 />
               </button>
-              <button
-                className="wf-icon"
-                aria-label="自动排列"
-                title="自动排列"
-                disabled={locked}
-                onClick={() => {
-                  session.change((document) => arrangeWorkflow(document, catalog))
-                  requestAnimationFrame(() => canvas.current?.fit())
-                }}
-              >
-                <LayoutGrid />
-              </button>
+              {!steps && (
+                <button
+                  className="wf-icon"
+                  aria-label="自动排列"
+                  title="自动排列"
+                  disabled={locked}
+                  onClick={() => {
+                    session.change((document) => arrangeWorkflow(document, catalog))
+                    requestAnimationFrame(() => canvas.current?.fit())
+                  }}
+                >
+                  <LayoutGrid />
+                </button>
+              )}
             </div>
           </div>
-          {!narrow ? (
+          {broken && <div className="wf-repair">请在画布中修复流程结构后切换到步骤视图。</div>}
+          {steps ? (
+            <WorkflowSteps
+              document={document}
+              catalog={catalog}
+              ordered={orderedNodes}
+              selected={selected}
+              select={select}
+              insert={(type, after) => insert(type, undefined, undefined, after)}
+              locked={locked}
+              readOnly={readOnly}
+              issueNodes={issueNodes}
+              changed={changes?.changed ?? new Map()}
+            />
+          ) : !narrow ? (
             <WorkflowCanvas
               ref={canvas}
               document={document}
@@ -636,33 +780,45 @@ export function WorkflowEditor(props: Props) {
             </div>
           )}
           <div className="wf-canvas-footer">
-            <div className="wf-actions">
+            {steps ? (
               <button
-                className="wf-icon"
-                aria-label="缩小画布"
-                onClick={() => canvas.current?.zoom(-0.1)}
-                disabled={narrow}
+                className="wf-issues-toggle"
+                onClick={() => {
+                  select(null)
+                  if (narrow) setPanel('inspector')
+                }}
               >
-                <Minus />
+                流程信息
               </button>
-              <span className="wf-hint">画布缩放</span>
-              <button
-                className="wf-icon"
-                aria-label="放大画布"
-                onClick={() => canvas.current?.zoom(0.1)}
-                disabled={narrow}
-              >
-                <Plus />
-              </button>
-              <button
-                className="wf-icon"
-                aria-label="适应画布"
-                onClick={() => canvas.current?.fit()}
-                disabled={narrow}
-              >
-                <Maximize />
-              </button>
-            </div>
+            ) : (
+              <div className="wf-actions">
+                <button
+                  className="wf-icon"
+                  aria-label="缩小画布"
+                  onClick={() => canvas.current?.zoom(-0.1)}
+                  disabled={narrow}
+                >
+                  <Minus />
+                </button>
+                <span className="wf-hint">画布缩放</span>
+                <button
+                  className="wf-icon"
+                  aria-label="放大画布"
+                  onClick={() => canvas.current?.zoom(0.1)}
+                  disabled={narrow}
+                >
+                  <Plus />
+                </button>
+                <button
+                  className="wf-icon"
+                  aria-label="适应画布"
+                  onClick={() => canvas.current?.fit()}
+                  disabled={narrow}
+                >
+                  <Maximize />
+                </button>
+              </div>
+            )}
             <button
               className="wf-issues-toggle"
               aria-expanded={showIssues}
@@ -715,7 +871,7 @@ export function WorkflowEditor(props: Props) {
         </section>
         <aside className="wf-inspector" aria-label="节点属性">
           <div className="wf-pane-heading">
-            <h2>{edge ? '连线属性' : node ? '节点属性' : '流程信息'}</h2>
+            <h2>{edge ? '连线属性' : node ? (steps ? '步骤设置' : '节点属性') : '流程信息'}</h2>
             <span className="wf-tag">
               {readOnly ? '只读' : type?.min_instances ? '必需节点' : node ? '可选节点' : '草稿'}
             </span>
@@ -761,7 +917,7 @@ export function WorkflowEditor(props: Props) {
                   <textarea
                     ref={instructions}
                     aria-label="处理要求"
-                    rows={6}
+                    rows={steps ? 4 : 6}
                     readOnly={locked}
                     value={node.parameters.instructions ?? ''}
                     onBlur={session.endGroup}
@@ -778,32 +934,41 @@ export function WorkflowEditor(props: Props) {
                   </span>
                 </label>
               )}
+              {steps && type?.kind === 'extension' && examples[node.type] && !readOnly && (
+                <button
+                  className="wf-button"
+                  disabled={locked}
+                  onClick={() => {
+                    session.change((doc) => {
+                      doc.definition.nodes.find((n) => n.id === node.id)!.parameters.instructions =
+                        examples[node.type]
+                    })
+                    setNotice('已填入示例，可撤销恢复原内容。')
+                    instructions.current?.focus()
+                  }}
+                >
+                  填入示例
+                </button>
+              )}
               {!type && <p className="wf-banner">此节点类型当前不受支持，可以移除或导出后修复。</p>}
-              <div className="wf-role-box">
-                <p>使用的模型角色</p>
-                <strong>
-                  {type?.model_roles.map((role) => roleLabels[role]).join('、') || '无需模型'}
-                </strong>
-                <p>
-                  {document.definition.defaults.selection
-                    ? '使用流程默认配置，发布时核对可用性'
-                    : '沿用本次研究的模型与 Skills 配置'}
-                </p>
-              </div>
               <dl className="wf-node-contract">
                 <dt>输入</dt>
                 <dd>{type?.input_label ?? '无'}</dd>
                 <dt>输出</dt>
                 <dd>{type?.output_label ?? '无'}</dd>
-                <dt>后继</dt>
-                <dd>
-                  {type?.successor_types
-                    .map(
-                      (value) =>
-                        catalog.node_types.find((type) => type.type === value)?.label ?? value,
-                    )
-                    .join(' / ') || '流程结束'}
-                </dd>
+                {!steps && (
+                  <>
+                    <dt>后继</dt>
+                    <dd>
+                      {type?.successor_types
+                        .map(
+                          (value) =>
+                            catalog.node_types.find((type) => type.type === value)?.label ?? value,
+                        )
+                        .join(' / ') || '流程结束'}
+                    </dd>
+                  </>
+                )}
               </dl>
               {node.type === 'clarify_with_user' && (
                 <p className="wf-hint">
@@ -815,25 +980,38 @@ export function WorkflowEditor(props: Props) {
                   研究员由运行时动态创建。请在研究会话中查看任务，不能通过删除卡片取消研究。
                 </p>
               )}
-              <div className="wf-node-actions">
-                {type?.kind === 'extension' && (
+              {(!steps || (!readOnly && type?.min_instances !== 1)) && (
+                <div className="wf-node-actions">
+                  {type?.kind === 'extension' && (
+                    <button
+                      className="wf-button"
+                      disabled={locked || document.definition.nodes.length >= WORKFLOW_MAX_NODES}
+                      onClick={() => insert(node.type, undefined, node.id)}
+                    >
+                      <Copy />
+                      复制
+                    </button>
+                  )}
                   <button
-                    className="wf-button"
-                    disabled={locked || document.definition.nodes.length >= WORKFLOW_MAX_NODES}
-                    onClick={() => insert(node.type, undefined, node.id)}
+                    className="wf-button is-danger"
+                    disabled={locked || !removableWorkflowNode(document, catalog, node.id)}
+                    onClick={requestDelete}
                   >
-                    <Copy />
-                    复制
+                    <Trash2 />
+                    删除节点
                   </button>
-                )}
-                <button
-                  className="wf-button is-danger"
-                  disabled={locked || !removableWorkflowNode(document, catalog, node.id)}
-                  onClick={requestDelete}
-                >
-                  <Trash2 />
-                  删除节点
-                </button>
+                </div>
+              )}
+              <div className="wf-role-box">
+                <p>使用的模型角色</p>
+                <strong>
+                  {type?.model_roles.map((role) => roleLabels[role]).join('、') || '无需模型'}
+                </strong>
+                <p>
+                  {document.definition.defaults.selection
+                    ? '使用流程默认配置，发布时核对可用性'
+                    : '沿用本次研究的模型与 Skills 配置'}
+                </p>
               </div>
               {type?.min_instances === 1 && (
                 <p className="wf-hint">
@@ -862,14 +1040,24 @@ export function WorkflowEditor(props: Props) {
                 <ShieldCheck />
                 <h3>研究流程</h3>
               </div>
-              <p className="wf-description">选择节点查看参数，或连接相容的研究阶段。</p>
+              <p className="wf-description">
+                {steps
+                  ? '选择步骤查看输入和输出。可在简报后优化计划，在报告前整理材料。'
+                  : '选择节点查看参数，或连接相容的研究阶段。'}
+              </p>
               <dl className="wf-node-contract">
                 <dt>节点</dt>
                 <dd>{document.definition.nodes.length} / 30</dd>
                 <dt>连线</dt>
                 <dd>{document.definition.edges.length}</dd>
-                <dt>基础版本</dt>
-                <dd>{state.baseline.base_revision_id ? '保留当前发布内容的草稿' : '尚未发布'}</dd>
+                <dt>版本</dt>
+                <dd>
+                  {revision
+                    ? 'v' + revision.revision_number
+                    : state.baseline.base_revision_id
+                      ? '已发布版本的后续草稿'
+                      : '尚未发布'}
+                </dd>
               </dl>
               <div className="wf-role-box">
                 <p>模型与 Skills</p>
@@ -894,90 +1082,99 @@ export function WorkflowEditor(props: Props) {
               </div>
             </>
           )}
-          <details
-            className="wf-connections"
-            open={connectionsOpen}
-            onToggle={(event) => setConnectionsOpen(event.currentTarget.open)}
-          >
-            <summary>
-              <Link2 />
-              连接节点
-            </summary>
-            <p className="wf-hint">也可在画布上拖动端口连线。</p>
-            <label className="wf-field">
-              起点
-              <select
-                aria-label="连接起点"
-                value={connectSource}
-                disabled={locked}
-                onChange={(event) => setConnectSource(event.target.value)}
-              >
-                <option value="">选择输出节点</option>
-                {document.definition.nodes
-                  .filter((node) => node.type !== 'end')
-                  .map((node) => (
-                    <option key={node.id} value={node.id}>
-                      {label(node.id)}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label className="wf-field">
-              终点
-              <select
-                aria-label="连接终点"
-                value={connectTarget}
-                disabled={locked}
-                onChange={(event) => setConnectTarget(event.target.value)}
-              >
-                <option value="">选择输入节点</option>
-                {document.definition.nodes
-                  .filter((node) => node.type !== 'start')
-                  .map((node) => (
-                    <option key={node.id} value={node.id}>
-                      {label(node.id)}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <button
-              className="wf-button"
-              disabled={locked || !connectSource || !connectTarget}
-              onClick={() => connect(connectSource, connectTarget)}
+          {!steps && (
+            <details
+              className="wf-connections"
+              open={connectionsOpen}
+              onToggle={(event) => setConnectionsOpen(event.currentTarget.open)}
             >
-              建立连接
-            </button>
-            <div className="wf-edge-list">
-              {document.definition.edges.map((edge) => (
-                <button
-                  key={edge.id}
-                  aria-label={`选择连线 ${label(edge.source)} 到 ${label(edge.target)}`}
-                  onClick={() => select(null, edge.id)}
+              <summary>
+                <Link2 />
+                连接节点
+              </summary>
+              <p className="wf-hint">也可在画布上拖动端口连线。</p>
+              <label className="wf-field">
+                起点
+                <select
+                  aria-label="连接起点"
+                  value={connectSource}
+                  disabled={locked}
+                  onChange={(event) => setConnectSource(event.target.value)}
                 >
-                  {label(edge.source)} → {label(edge.target)}
-                </button>
-              ))}
-            </div>
-          </details>
+                  <option value="">选择输出节点</option>
+                  {document.definition.nodes
+                    .filter((node) => node.type !== 'end')
+                    .map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {label(node.id)}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <label className="wf-field">
+                终点
+                <select
+                  aria-label="连接终点"
+                  value={connectTarget}
+                  disabled={locked}
+                  onChange={(event) => setConnectTarget(event.target.value)}
+                >
+                  <option value="">选择输入节点</option>
+                  {document.definition.nodes
+                    .filter((node) => node.type !== 'start')
+                    .map((node) => (
+                      <option key={node.id} value={node.id}>
+                        {label(node.id)}
+                      </option>
+                    ))}
+                </select>
+              </label>
+              <button
+                className="wf-button"
+                disabled={locked || !connectSource || !connectTarget}
+                onClick={() => connect(connectSource, connectTarget)}
+              >
+                建立连接
+              </button>
+              <div className="wf-edge-list">
+                {document.definition.edges.map((edge) => (
+                  <button
+                    key={edge.id}
+                    aria-label={`选择连线 ${label(edge.source)} 到 ${label(edge.target)}`}
+                    onClick={() => select(null, edge.id)}
+                  >
+                    {label(edge.source)} → {label(edge.target)}
+                  </button>
+                ))}
+              </div>
+            </details>
+          )}
         </aside>
       </div>
       <p className="wf-editor-notice" role="status" aria-live="polite">
         {notice ||
           (state.status !== 'conflict' ? state.message : '') ||
-          (readOnly ? '此视图只读，可选择节点查看参数。' : '拖动节点 · 连接端口 · 修改后自动保存')}
+          (readOnly
+            ? '此视图只读，可选择节点查看参数。'
+            : steps
+              ? '按执行顺序编辑 · 修改后自动保存'
+              : '拖动节点 · 连接端口 · 修改后自动保存')}
       </p>
       {dialog === 'delete' && node && (
         <WorkflowDialog title={`删除“${label(node.id)}”`} onClose={() => setDialog(null)}>
           <p>将移除此节点及关联连线，操作可以撤销。</p>
-          <label className="wf-check">
-            <input
-              type="checkbox"
-              checked={reconnect && canReconnect}
-              disabled={!canReconnect}
-              onChange={(event) => setReconnect(event.target.checked)}
-            />
-            同时连接前后节点
-          </label>
+          {!steps && (
+            <label className="wf-check">
+              <input
+                type="checkbox"
+                checked={reconnect && canReconnect}
+                disabled={!canReconnect}
+                onChange={(event) => setReconnect(event.target.checked)}
+              />
+              同时连接前后节点
+            </label>
+          )}
+          {steps && canReconnect && <p>移除后会自动连接前后步骤。</p>}
           {!canReconnect && <p className="wf-hint">当前前后连接不相容，移除后请手动连接。</p>}
           <div className="wf-dialog-actions">
             <button className="wf-button" onClick={() => setDialog(null)}>
@@ -1001,11 +1198,18 @@ export function WorkflowEditor(props: Props) {
       )}
       {dialog === 'publish' && (
         <WorkflowDialog title="发布新版本" busy={state.busy} onClose={() => setDialog(null)}>
-          <p>当前草稿已保存并通过服务端校验。发布后将固定完整内容和布局，后续编辑保留在草稿中。</p>
-          <div className="wf-role-box">
-            <strong>{document.name}</strong>
-            <p>{document.definition.nodes.length} 个节点 · 当前草稿</p>
-          </div>
+          <p>「{document.name}」已保存并通过服务端校验。已有研究继续使用原版本。</p>
+          {missingClarification && (
+            <p className="wf-banner">未包含澄清需求，发布后不能用于新的交互提案。</p>
+          )}
+          <WorkflowPreview
+            base={base}
+            changes={changes}
+            first={!state.baseline.base_revision_id}
+            steps={orderedNodes
+              .filter((n) => catalog.node_types.find((t) => t.type === n.type)?.kind !== 'system')
+              .map((n) => label(n.id))}
+          />
           <label className="wf-field">
             版本说明（可选）
             <textarea
@@ -1022,7 +1226,9 @@ export function WorkflowEditor(props: Props) {
             </button>
             <button
               className="wf-button is-primary"
-              disabled={state.busy}
+              disabled={
+                state.busy || (!!state.baseline.base_revision_id && !base.revision && !base.error)
+              }
               onClick={() => void publish()}
             >
               {state.busy ? '正在发布…' : '确认发布'}

@@ -1026,7 +1026,6 @@
   }
   #atlas-conversation-workspace .wf-inspector {
     padding: 16px;
-    display: block;
   }
   #atlas-conversation-workspace .wf-inspector > * {
     flex-shrink: 0;

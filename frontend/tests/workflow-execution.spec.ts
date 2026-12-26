@@ -9,7 +9,7 @@ import type {
 } from '../src/data/liveSchema'
 import { workflowFixture, catalog } from './workflow-fixture'
 import { fakeConfig } from './langgraph-fixture'
-import { insertWorkflowNode } from '../src/data/workflowEditing'
+import { insertWorkflowNode, removeWorkflowNode } from '../src/data/workflowEditing'
 import { workflowSemanticHash } from '../src/data/workflowSchema'
 import type { WorkflowNodeEvent, WorkflowRevision } from '../src/data/workflowSchema'
 import {
@@ -172,6 +172,7 @@ async function backend(page: Page) {
   const { management, revision } = publishedVersion
   await management.attach(page)
   const control = {
+    proposal: false,
     executable: true,
     loseResponse: false,
     awaiting: false,
@@ -190,6 +191,7 @@ async function backend(page: Page) {
         ...fakeConfig,
         submission_recovery_version: 1,
         workflow_editor_version: 1,
+        ...(control.proposal ? { scoping_proposal_version: 1 } : {}),
         ...(control.executable
           ? { workflow_execution_version: 1, workflow_events_version: 1 }
           : {}),
@@ -423,6 +425,63 @@ test('120 replayed researcher tasks expand on demand and locate the active group
     contentType: 'application/json',
     body: JSON.stringify({ researchers: 120, ...durations }, null, 2),
   })
+})
+
+for (const source of ['list', 'editor']) {
+  test(
+    'quick start from ' + source + ' uses the published content and waits for input',
+    async ({ page }, info) => {
+      const f = await backend(page)
+      const id = f.revision.workflow_id
+      const draft = f.management.workflows.get(id)!.draft
+      draft.document.name = '尚未发布的新草稿'
+      draft.edit_version++
+      removeWorkflowNode(draft.document, catalog, 'clarify_with_user', true)
+      f.control.proposal = true
+      await page.goto('/#workflows' + (source === 'editor' ? '/' + id : ''))
+      const use = page.getByRole('button', { name: '用 v1 研究' })
+      await expect(use).toBeVisible()
+      if (source === 'editor') {
+        await expect(page.locator('.wf-banner')).toContainText('此草稿缺少澄清需求')
+        await expect(page.locator('.wf-baseline')).toContainText(f.revision.document.name)
+      } else {
+        await expect(page.locator('.wf-workflow-card')).toContainText('发布后已保存草稿')
+      }
+      await page.screenshot({ path: info.outputPath('quick-' + source + '.png') })
+      await use.click()
+      await expect(page.locator('.cw-workflow-choice')).toContainText('M3 流程 · v1')
+      expect(f.creations).toEqual([])
+      expect(f.submissions).toEqual([])
+    },
+  )
+}
+
+test('quick start blocks archived or proposal-incompatible revisions before creating a session', async ({
+  page,
+}) => {
+  const f = await backend(page)
+  f.control.proposal = true
+  const id = f.revision.workflow_id
+  const entry = f.management.workflows.get(id)!
+  removeWorkflowNode(f.revision.document, catalog, 'clarify_with_user', true)
+  f.revision.semantic_hash = await workflowSemanticHash(f.revision.document.definition)
+  await page.goto('/#workflows')
+  const use = page.getByRole('button', { name: '用 v1 研究' })
+  await use.click()
+  await expect(page.getByRole('alert')).toContainText('缺少澄清需求')
+  await page.getByRole('button', { name: '查看 v1' }).click()
+  await expect(page.locator('.wf-banner')).toContainText('缺少澄清需求')
+  await expect(page.getByRole('button', { name: '使用此版本发起研究' })).toHaveCount(0)
+  await page.getByRole('button', { name: '编辑当前草稿' }).click()
+  await expect(page.locator('.wf-baseline')).toContainText('缺少澄清需求')
+  await expect(use).toHaveCount(0)
+  await page.getByRole('button', { name: '流程管理', exact: true }).click()
+  await expect(use).toBeVisible()
+  entry.archived = true
+  await use.click()
+  await expect(page.getByRole('alert')).toContainText('已归档')
+  expect(f.creations).toEqual([])
+  expect(f.submissions).toEqual([])
 })
 
 test('published version opens a new question draft and only sends after input', async ({

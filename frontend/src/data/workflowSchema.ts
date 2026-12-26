@@ -550,9 +550,9 @@ function canonicalJSON(value: unknown): string {
   return JSON.stringify(value)
 }
 
-/** Match the server's hash for validated v1 nodes (only empty or text parameters). */
-export async function workflowSemanticHash(definition: WorkflowDefinition): Promise<string> {
-  const value = structuredClone(workflowDefinitionSchema.parse(definition))
+/** Compare drafts with the same ordering and fields used for the execution hash. */
+export function normalizedWorkflowDefinition(definition: WorkflowDefinition) {
+  const value = structuredClone(definition)
   value.nodes.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
   const edges = value.edges.map(({ source, source_port, target, target_port }) => ({
     source,
@@ -569,7 +569,14 @@ export async function workflowSemanticHash(definition: WorkflowDefinition): Prom
     return 0
   })
   value.defaults.selection?.skills.allowed.sort()
-  const payload = canonicalJSON({ ...value, edges })
+  return { ...value, edges }
+}
+
+/** Match the server's hash for validated v1 nodes (only empty or text parameters). */
+export async function workflowSemanticHash(definition: WorkflowDefinition): Promise<string> {
+  const payload = canonicalJSON(
+    normalizedWorkflowDefinition(workflowDefinitionSchema.parse(definition)),
+  )
   const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload))
   return [...new Uint8Array(hash)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
 }

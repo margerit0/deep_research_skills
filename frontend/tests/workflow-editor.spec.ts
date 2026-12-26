@@ -30,6 +30,7 @@ const open = async (page: Page, workflow: WorkflowFixture) => {
   const id = workflow.seed()
   await page.goto(`/#workflows/${id}`)
   await expect(page.getByLabel('流程名称', { exact: true })).toHaveValue('行业洞察 · 深度研究')
+  await page.getByRole('button', { name: '高级画布' }).click()
   await expect(node(page, 'start')).toBeVisible()
   await expect(node(page, 'end')).toBeInViewport({ ratio: 0.9 })
   return id
@@ -37,7 +38,7 @@ const open = async (page: Page, workflow: WorkflowFixture) => {
 const add = async (page: Page, type = '研究计划优化') =>
   page.getByRole('button', { name: `添加${type}`, exact: true }).click()
 const publish = async (page: Page) => {
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '发布新版本' })).toBeVisible()
   await page.getByRole('button', { name: '确认发布', exact: true }).click()
   await expect(page.locator('.wf-title-line .wf-tag')).toContainText('只读')
@@ -172,6 +173,7 @@ test('drag is one undo step and saves coordinates without per-frame requests', a
       .position,
   ).toEqual(before)
   await page.reload()
+  await page.getByRole('button', { name: '高级画布' }).click()
   await expect(node(page, 'write_research_brief')).toBeVisible()
 })
 
@@ -240,7 +242,7 @@ test('validation locates the empty requirement; publishing snapshots and preserv
   const id = await open(page, workflow)
   await add(page)
   await page.getByRole('textbox', { name: '处理要求' }).fill('')
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await expect(page.getByRole('dialog')).toHaveCount(0)
   await page.locator('.wf-issue').first().click()
   await expect(page.getByRole('textbox', { name: '处理要求' })).toBeFocused()
@@ -379,7 +381,7 @@ test('publication retry survives reload and uses the original identity after lat
 }) => {
   const id = await open(page, workflow)
   workflow.control.losePublishAfter = true
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await page.getByRole('button', { name: '确认发布', exact: true }).click()
   await expect(page.getByRole('button', { name: '重试发布', exact: true })).toBeVisible()
   const entry = workflow.workflows.get(id)!
@@ -402,7 +404,7 @@ test('a changed draft after validation rejects publication and retains local con
   workflow,
 }) => {
   const id = await open(page, workflow)
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await expect(page.getByRole('dialog', { name: '发布新版本' })).toBeVisible()
   const entry = workflow.workflows.get(id)!
   entry.draft = {
@@ -465,7 +467,10 @@ test('import excludes execution and secret fields; incomplete imports remain edi
   await expect(page.getByRole('textbox', { name: '流程名称', exact: true })).toHaveValue(
     '未连接的导入草稿',
   )
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await expect(page.getByRole('button', { name: '步骤视图' })).toBeDisabled()
+  await expect(node(page, 'start')).toBeVisible()
+  expect(workflow.calls.saves).toEqual([])
+  await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await expect(page.locator('.wf-issue').first()).toBeVisible()
   expect(workflow.workflows.size).toBe(2)
   expect(workflow.calls.publishes).toHaveLength(0)
@@ -503,7 +508,7 @@ test('capability gating and unavailable production runtime never launch another 
   const id = workflow.seed()
   await page.goto(`/#workflows/${id}`)
   await page.getByRole('button', { name: '重新连接', exact: true }).click()
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await expect(page.locator('.wf-editor-notice')).toContainText('当前服务尚未开放流程发布')
   await expect(page.getByRole('button', { name: '保存', exact: true })).toBeEnabled()
   expect(workflow.calls.publishes).toHaveLength(0)
@@ -578,6 +583,142 @@ test('clarification can be removed and reinserted; node limits include system no
   )
 })
 
+test('steps share the draft, parameters and undo history with the advanced canvas', async ({
+  page,
+  workflow,
+}, info) => {
+  const id = workflow.seed()
+  workflow.seed('另一套流程')
+  await page.goto('/#workflows/' + id)
+  const steps = page.getByRole('region', { name: '研究步骤' })
+  await expect(steps).toBeVisible()
+  await expect(steps).not.toContainText('研究初始化')
+  await add(page)
+  const field = page.getByRole('textbox', { name: '处理要求' })
+  await field.fill('第一轮优化')
+  await add(page)
+  await field.fill('第二轮优化')
+  await add(page, '材料整理')
+  await page.getByRole('button', { name: '填入示例' }).click()
+  const text = await field.inputValue()
+  expect(text).toContain('链接')
+  await save(page)
+  const doc = workflow.workflows.get(id)!.draft.document
+  expect(validateWorkflowStructure(doc, catalog).valid).toBe(true)
+  const plans = doc.definition.nodes.filter((n) => n.type === 'optimize_plan')
+  expect(
+    doc.definition.edges.some((e) => e.source === plans[0].id && e.target === plans[1].id),
+  ).toBe(true)
+  await page.screenshot({ path: info.outputPath('steps.png') })
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.setViewportSize({ width: 768, height: 780 })
+  await expect(page.getByRole('button', { name: '高级画布' })).toBeInViewport()
+  await expect(steps).toBeInViewport()
+  await page.screenshot({ path: info.outputPath('steps-dark.png') })
+  await page.setViewportSize({ width: 1024, height: 962 })
+  await page.getByRole('button', { name: '高级画布' }).click()
+  await expect(node(page, 'start')).toBeVisible()
+  await expect(field).toHaveValue(text)
+  await page.getByRole('button', { name: '步骤视图' }).click()
+  await expect(page.locator('.wf-save-state')).toHaveText('已保存')
+  await page.getByRole('button', { name: '撤销', exact: true }).click()
+  await expect(field).not.toHaveValue(text)
+  await page.getByRole('button', { name: '重做', exact: true }).click()
+  await expect(field).toHaveValue(text)
+  await page.getByRole('button', { name: '删除节点' }).click()
+  await page.getByRole('button', { name: '确认删除' }).click()
+  await save(page)
+  const saved = workflow.workflows.get(id)!.draft.document
+  expect(saved.definition.nodes.some((n) => n.type === 'organize_notes')).toBe(false)
+  expect(validateWorkflowStructure(saved, catalog).valid).toBe(true)
+  await page.setViewportSize({ width: 320, height: 820 })
+  await expect(steps).toBeVisible()
+  await expect(page.locator('.wf-inspector')).toBeHidden()
+  await expect(page.locator('.wf-collection')).toBeHidden()
+  await expect(steps.getByRole('button', { name: '添加材料整理' })).toHaveCount(0)
+  await page.screenshot({ path: info.outputPath('steps-narrow.png') })
+  await steps
+    .getByRole('button', { name: /研究计划优化/ })
+    .first()
+    .click()
+  await expect(field).toHaveAttribute('readonly', '')
+  await expect(steps).toBeHidden()
+  await page.getByRole('button', { name: '我的流程', exact: true }).click()
+  await expect(page.locator('.wf-collection')).toBeVisible()
+  await expect(page.locator('.wf-inspector')).toBeHidden()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+})
+
+test('publication preview separates instructions, labels, and presentation-only changes', async ({
+  page,
+  workflow,
+}, info) => {
+  const id = workflow.seed()
+  await page.goto('/#workflows/' + id)
+  await add(page, '材料整理')
+  await page.getByLabel('处理要求', { exact: true }).fill('旧版处理要求')
+  await publish(page)
+  await page.getByRole('button', { name: '编辑当前草稿' }).click()
+  await page.getByLabel('节点名称', { exact: true }).fill('只改名称')
+  const preview = page.getByRole('button', { name: '发布预览' })
+  await preview.click()
+  const dialog = page.getByRole('dialog', { name: '发布新版本' })
+  await expect(dialog).toContainText('执行内容未变化')
+  await expect(dialog).toContainText('只改名称')
+  await dialog.getByRole('button', { name: '返回编辑' }).click()
+  await page.getByLabel('处理要求', { exact: true }).fill('新版处理要求')
+  await preview.click()
+  await expect(dialog).toContainText('旧版处理要求')
+  await expect(dialog).toContainText('新版处理要求')
+  await expect(dialog).toContainText('执行变化')
+  await expect(dialog).toContainText('展示变化')
+  await page.screenshot({ path: info.outputPath('preview.png') })
+  expect(workflow.calls.publishes).toHaveLength(1)
+  await page.route('**/revisions/*', (route) => route.abort())
+  await page.reload()
+  await preview.click()
+  await expect(dialog).toContainText('无法读取基础修订')
+  await expect(dialog).not.toContainText('执行内容未变化')
+  await page.unroute('**/revisions/*')
+  await dialog.getByRole('button', { name: '重试对比' }).click()
+  await expect(dialog).toContainText('旧版处理要求')
+})
+
+test('search includes later pages, favorites and recent survive reload, failed saves block switching', async ({
+  page,
+  workflow,
+}) => {
+  const id = workflow.seed('跨页检索 Atlas')
+  for (let i = 0; i < 31; i++) workflow.seed('其他流程 ' + i)
+  await page.goto('/#workflows')
+  const cards = page.locator('.wf-workflow-card')
+  await expect(cards).toHaveCount(30)
+  await page.getByRole('searchbox', { name: '搜索流程名称' }).fill('atlas')
+  await expect(cards).toHaveCount(1)
+  await cards.getByRole('button', { name: '收藏 跨页检索 Atlas' }).click()
+  await page.reload()
+  await page.getByRole('button', { name: '我的收藏' }).click()
+  await expect(cards).toHaveCount(1)
+  await cards.getByRole('button', { name: '继续编辑' }).click()
+  await expect(page.getByLabel('流程名称', { exact: true })).toHaveValue('跨页检索 Atlas')
+  workflow.control.rejectSave = true
+  await page.getByLabel('流程名称', { exact: true }).fill('本地名称')
+  await page.getByRole('button', { name: /其他流程 30/ }).click()
+  await expect(page.getByRole('dialog', { name: '保留当前修改' })).toBeVisible()
+  await page.getByRole('button', { name: '留在此页' }).click()
+  await expect(page.getByLabel('流程名称', { exact: true })).toHaveValue('本地名称')
+  expect(workflow.workflows.get(id)!.draft.document.name).toBe('跨页检索 Atlas')
+  workflow.control.rejectSave = false
+  await page.getByRole('button', { name: /其他流程 30/ }).click()
+  await expect(page.getByLabel('流程名称', { exact: true })).toHaveValue('其他流程 30')
+  await page.getByRole('button', { name: '流程管理', exact: true }).click()
+  await page.reload()
+  await page.getByRole('button', { name: '最近使用' }).click()
+  await expect(cards).toHaveCount(2)
+  await expect(cards.first()).toContainText('其他流程 30')
+  await expect(cards.last()).toContainText('本地名称')
+})
+
 test('temporarily empty names preserve unsaved nodes across reload', async ({ page, workflow }) => {
   const id = await open(page, workflow)
   await add(page)
@@ -627,7 +768,7 @@ test('publication cannot be sent when its request identity cannot be stored', as
       return original.call(this, key, value)
     }
   })
-  await page.getByRole('button', { name: '发布', exact: true }).click()
+  await page.getByRole('button', { name: '发布预览', exact: true }).click()
   await page.getByRole('button', { name: '确认发布', exact: true }).click()
   await expect(page.locator('.wf-editor-notice')).toContainText('无法保存发布请求标识')
   expect(workflow.calls.publishes).toHaveLength(0)

@@ -8,6 +8,8 @@ import {
   MessageSquare,
   Plus,
   RefreshCw,
+  Search,
+  Star,
   Workflow,
 } from 'lucide-react'
 import { Icon } from '../Icon'
@@ -28,8 +30,10 @@ import type {
 } from '../../data/workflowSchema'
 import { workflowStorageKey } from '../../state/useWorkflowEditor'
 import { WorkflowEditor } from './WorkflowEditor'
+import { useWorkflowList, useWorkflowPreferences } from './WorkflowLibrary'
 import { WorkflowDialog, workflowDate } from './WorkflowUI'
 import './workflow.css'
+import './workflow-steps.css'
 
 function readRoute() {
   const parts = window.location.hash
@@ -70,9 +74,10 @@ export function WorkflowWorkspace({
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
-  const [items, setItems] = useState<WorkflowSummary[]>([])
   const [filter, setFilter] = useState('active')
-  const [cursor, setCursor] = useState<number | null>(null)
+  const [search, setSearch] = useState('')
+  const [group, setGroup] = useState('all')
+  const { favorites, recent, toggle, temporary, remember } = useWorkflowPreferences(api.base)
   const [creation, setCreation] = useState<Creation | null>(null)
   const [pendingCreate, setPendingCreate] = useState<CreateWorkflowRequest | null>(null)
   const [creationError, setCreationError] = useState('')
@@ -81,14 +86,90 @@ export function WorkflowWorkspace({
   const [archiveError, setArchiveError] = useState('')
   const [archiving, setArchiving] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
-  const listRequest = useRef(0)
   const navigation = useRef<((action: () => void) => void) | null>(null)
   const registerNavigation = useCallback((guard: ((action: () => void) => void) | null) => {
     navigation.current = guard
   }, [])
   const navigate = (action: () => void) =>
     navigation.current ? navigation.current(action) : action()
-  const ready = controller.live.connection.config?.workflow_editor_version === 1
+  const config = controller.live.connection.config
+  const ready = config?.workflow_editor_version === 1
+  const executable = config?.workflow_execution_version === 1
+  const requiresClarification =
+    config?.scoping_proposal_version === 1 && config.submission_recovery_version === 1
+  const query = search.trim().toLocaleLowerCase()
+  const filtered = !!query || group !== 'all'
+  const list = useWorkflowList(api, ready && !route.id, filter, filtered, generation)
+  const items = list.items.filter(
+    (item) =>
+      item.name.toLocaleLowerCase().includes(query) &&
+      (group === 'all' || (group === 'favorites' ? favorites : recent).includes(item.workflow_id)),
+  )
+  if (group === 'recent')
+    items.sort((a, b) => recent.indexOf(a.workflow_id) - recent.indexOf(b.workflow_id))
+  const [launching, setLaunching] = useState('')
+  const [launchError, setLaunchError] = useState('')
+  const launchRequest = useRef(0)
+  useEffect(() => {
+    setLaunching('')
+    setLaunchError('')
+    return () => {
+      launchRequest.current++
+    }
+  }, [route, executable, requiresClarification, filter, group, search, generation])
+
+  const useVersion = async (
+    summary: WorkflowSummary,
+    version: NonNullable<WorkflowSummary['latest_revision']>,
+  ) => {
+    if (!executable || launching || summary.archived) return
+    const id = summary.workflow_id
+    const request = ++launchRequest.current
+    setLaunching(id)
+    setLaunchError('')
+    try {
+      const [current, revision] = await Promise.all([
+        api.summary(id),
+        api.revision(id, version.revision_id),
+      ])
+      if (request !== launchRequest.current) return
+      if (current.archived) {
+        setLaunchError('此流程已归档，无法用于新研究。')
+        return
+      }
+      if (
+        revision.revision_number !== version.revision_number ||
+        revision.semantic_hash !== version.semantic_hash
+      ) {
+        setLaunchError('版本信息不一致，请刷新后重试。')
+        return
+      }
+      if (
+        requiresClarification &&
+        !revision.document.definition.nodes.some((n) => n.type === 'clarify_with_user')
+      ) {
+        setLaunchError(
+          '「' +
+            revision.document.name +
+            '」v' +
+            revision.revision_number +
+            ' 缺少澄清需求。请在草稿中添加此步骤后发布，或选择兼容版本。',
+        )
+        return
+      }
+      navigate(() => {
+        if (request !== launchRequest.current) return
+        remember(id)
+        controller.dispatch({ type: 'new', source: 'live', workflow: revision })
+        onExit()
+        requestAnimationFrame(() => document.getElementById('cw-message')?.focus())
+      })
+    } catch (error) {
+      if (request === launchRequest.current) setLaunchError(workflowErrorMessage(error))
+    } finally {
+      if (request === launchRequest.current) setLaunching('')
+    }
+  }
 
   useEffect(() => {
     const change = () => {
@@ -110,38 +191,11 @@ export function WorkflowWorkspace({
     }
   }, [api])
 
-  const loadList = async (more = false) => {
-    const request = ++listRequest.current
-    setLoading(true)
-    setError('')
-    try {
-      const page = await api.list(filter, more ? (cursor ?? 0) : 0)
-      if (listRequest.current !== request) return
-      setItems((previous) =>
-        more
-          ? [
-              ...previous,
-              ...page.items.filter(
-                (item) => !previous.some((old) => old.workflow_id === item.workflow_id),
-              ),
-            ]
-          : page.items,
-      )
-      setCursor(page.next_cursor)
-    } catch (error) {
-      if (listRequest.current === request) setError(workflowErrorMessage(error))
-    } finally {
-      if (listRequest.current === request) setLoading(false)
-    }
-  }
   useEffect(() => {
     if (!ready) return
     if (!route.id) {
       setLoaded(null)
-      void loadList()
-      return () => {
-        listRequest.current++
-      }
+      return
     }
     let disposed = false
     setLoaded(null)
@@ -154,7 +208,10 @@ export function WorkflowWorkspace({
       route.revisionId ? api.revision(route.id, route.revisionId) : Promise.resolve(undefined),
     ])
       .then(([draft, summary, catalog, revision]) => {
-        if (!disposed) setLoaded({ draft, summary, catalog, revision })
+        if (!disposed) {
+          setLoaded({ draft, summary, catalog, revision })
+          remember(summary.workflow_id)
+        }
       })
       .catch((error) => {
         if (!disposed) setError(workflowErrorMessage(error))
@@ -165,7 +222,7 @@ export function WorkflowWorkspace({
     return () => {
       disposed = true
     }
-  }, [ready, route.id, route.revisionId, filter, generation, api])
+  }, [ready, route.id, route.revisionId, generation, api, remember])
 
   const openCreation = (value: Creation) => {
     setCreationError('')
@@ -332,28 +389,33 @@ export function WorkflowWorkspace({
                 </button>
               </div>
             )}
-            {loaded && (
-              <WorkflowEditor
-                key={`${route.id}:${route.revisionId ?? 'draft'}:${generation}`}
-                api={api}
-                {...loaded}
-                onBack={() => openWorkflow()}
-                onReload={() => setGeneration((value) => value + 1)}
-                onDraft={() => openWorkflow(route.id)}
-                onRevision={(revision) => openWorkflow(route.id, revision)}
-                onCopy={copy}
-                onUse={
-                  controller.live.connection.config?.workflow_execution_version === 1
-                    ? (revision) => {
-                        controller.dispatch({ type: 'new', source: 'live', workflow: revision })
-                        onExit()
-                        requestAnimationFrame(() => document.getElementById('cw-message')?.focus())
-                      }
-                    : undefined
-                }
-                registerNavigation={registerNavigation}
-              />
+            {launchError && (
+              <p className="wf-banner" role="alert">
+                {launchError}
+              </p>
             )}
+            {loaded &&
+              loaded.summary.workflow_id === route.id &&
+              loaded.revision?.revision_id === route.revisionId && (
+                <WorkflowEditor
+                  key={`${route.id}:${route.revisionId ?? 'draft'}:${generation}`}
+                  api={api}
+                  favorites={favorites}
+                  onChoose={openWorkflow}
+                  requiresClarification={requiresClarification}
+                  launching={!!launching}
+                  {...loaded}
+                  onBack={() => openWorkflow()}
+                  onReload={() => setGeneration((value) => value + 1)}
+                  onDraft={() => openWorkflow(route.id)}
+                  onRevision={(revision) => openWorkflow(route.id, revision)}
+                  onCopy={copy}
+                  onUse={
+                    executable ? (revision) => void useVersion(loaded.summary, revision) : undefined
+                  }
+                  registerNavigation={registerNavigation}
+                />
+              )}
           </>
         ) : (
           <section className="wf-management" aria-label="流程管理页面">
@@ -422,6 +484,25 @@ export function WorkflowWorkspace({
               </p>
             )}
             <div className="wf-management-tools">
+              <label className="wf-search">
+                <Search />
+                <input
+                  type="search"
+                  placeholder="搜索流程名称"
+                  aria-label="搜索流程名称"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                />
+              </label>
+              <div className="wf-groups" role="group" aria-label="个人筛选">
+                {Object.entries({ all: '全部', favorites: '我的收藏', recent: '最近使用' }).map(
+                  ([key, label]) => (
+                    <button key={key} aria-pressed={group === key} onClick={() => setGroup(key)}>
+                      {label}
+                    </button>
+                  ),
+                )}
+              </div>
               <label>
                 显示
                 <select
@@ -434,47 +515,73 @@ export function WorkflowWorkspace({
                   <option value="all">全部流程</option>
                 </select>
               </label>
-              <button className="wf-button" disabled={loading} onClick={() => void loadList()}>
+              <button
+                className="wf-button"
+                disabled={list.loading}
+                onClick={() => {
+                  setError('')
+                  setLaunchError('')
+                  list.refresh()
+                }}
+              >
                 <RefreshCw />
                 刷新
               </button>
             </div>
-            {error && (
+            {temporary && <p className="wf-hint">当前浏览器无法持久保存收藏和最近使用记录。</p>}
+            {(error || list.error || launchError) && (
               <p className="wf-banner" role="alert">
-                {error}
+                {error || list.error || launchError}
               </p>
             )}
-            {loading && (
+            {list.loading && (
               <p className="wf-loading" role="status">
                 正在读取流程…
               </p>
             )}
-            {!loading && !items.length && !error && (
-              <div className="wf-empty">
-                <span className="wf-empty-glyph">
-                  <Workflow />
-                </span>
-                <h2>{filter === 'archived' ? '还没有归档流程' : '从一份研究方法开始'}</h2>
-                <p>
-                  {filter === 'archived'
-                    ? '归档后仍可查看草稿与发布版本。'
-                    : '标准模板包含澄清、简报、研究协调和最终报告。'}
-                </p>
-                {filter !== 'archived' && (
+            {!list.loading &&
+              !items.length &&
+              !error &&
+              !list.error &&
+              (filtered ? (
+                <div className="wf-empty">
+                  <h2>没有符合条件的流程</h2>
                   <button
                     className="wf-button"
-                    onClick={() =>
-                      openCreation({
-                        name: '标准深度研究',
-                        source: { kind: 'template', template_id: 'standard_research' },
-                      })
-                    }
+                    onClick={() => {
+                      setSearch('')
+                      setGroup('all')
+                    }}
                   >
-                    使用标准模板
+                    清除搜索与个人筛选
                   </button>
-                )}
-              </div>
-            )}
+                </div>
+              ) : (
+                <div className="wf-empty">
+                  <span className="wf-empty-glyph">
+                    <Workflow />
+                  </span>
+                  <h2>{filter === 'archived' ? '还没有归档流程' : '从一份研究方法开始'}</h2>
+                  <p>
+                    {filter === 'archived'
+                      ? '归档后仍可查看草稿与发布版本。'
+                      : '标准模板包含澄清、简报、研究协调和最终报告。'}
+                  </p>
+                  {filter !== 'archived' && (
+                    <button
+                      className="wf-button"
+                      onClick={() =>
+                        openCreation({
+                          name: '标准深度研究',
+                          source: { kind: 'template', template_id: 'standard_research' },
+                        })
+                      }
+                    >
+                      使用标准模板
+                    </button>
+                  )}
+                </div>
+              ))}
             <div className="wf-workflow-list">
               {items.map((item) => (
                 <article className="wf-workflow-card" key={item.workflow_id}>
@@ -482,6 +589,16 @@ export function WorkflowWorkspace({
                     <span className="wf-card-glyph">
                       <Workflow />
                     </span>
+                    <button
+                      className="wf-icon wf-star"
+                      aria-label={
+                        (favorites.includes(item.workflow_id) ? '取消收藏 ' : '收藏 ') + item.name
+                      }
+                      aria-pressed={favorites.includes(item.workflow_id)}
+                      onClick={() => toggle(item.workflow_id)}
+                    >
+                      <Star />
+                    </button>
                     <span className="wf-tag">
                       {item.archived
                         ? '已归档'
@@ -491,8 +608,25 @@ export function WorkflowWorkspace({
                     </span>
                   </div>
                   <h2>{item.name}</h2>
-                  <p className="wf-hint">最近更新 {workflowDate(item.updated_at)}</p>
+                  <p className="wf-hint">
+                    最近更新 {workflowDate(item.updated_at)}
+                    {item.latest_revision &&
+                      item.edit_version > item.latest_revision.source_edit_version + 1 &&
+                      !item.archived &&
+                      ' · 发布后已保存草稿'}
+                  </p>
                   <div className="wf-card-actions">
+                    {item.latest_revision && executable && !item.archived && (
+                      <button
+                        className="wf-button is-primary"
+                        disabled={!!launching}
+                        onClick={() => void useVersion(item, item.latest_revision!)}
+                      >
+                        {launching === item.workflow_id
+                          ? '正在核对…'
+                          : '用 v' + item.latest_revision.revision_number + ' 研究'}
+                      </button>
+                    )}
                     <button className="wf-button" onClick={() => openWorkflow(item.workflow_id)}>
                       {item.archived ? '查看草稿' : '继续编辑'}
                       <ArrowUpRight />
@@ -524,11 +658,11 @@ export function WorkflowWorkspace({
                 </article>
               ))}
             </div>
-            {cursor !== null && (
+            {list.cursor !== null && (
               <button
                 className="wf-button wf-load-more"
-                disabled={loading}
-                onClick={() => void loadList(true)}
+                disabled={list.loading}
+                onClick={list.more}
               >
                 加载更多流程
               </button>

@@ -81,7 +81,7 @@ test('native workflow: editor publication changes execution and keeps old histor
   const publish = async () => {
     await page.getByRole('button', { name: '保存', exact: true }).click()
     await expect(page.locator('.wf-save-state')).toHaveText('已保存')
-    await page.getByRole('button', { name: '发布', exact: true }).click()
+    await page.getByRole('button', { name: '发布预览', exact: true }).click()
     await page.getByRole('button', { name: '确认发布', exact: true }).click()
     await expect(page.getByRole('button', { name: '使用此版本发起研究' })).toBeVisible()
   }
@@ -154,6 +154,7 @@ test('native workflow: editor publication changes execution and keeps old histor
     await page.screenshot({ path: info.outputPath('native-workflow-v1.png'), fullPage: true })
     await page.getByRole('link', { name: '查看发布版本' }).click()
     await page.getByRole('button', { name: '编辑当前草稿', exact: true }).click()
+    await page.getByRole('button', { name: '高级画布' }).click()
     await page.locator(`.react-flow__node[data-id="${organizeId}"]`).click()
     await page.getByRole('button', { name: '删除节点', exact: true }).click()
     await page.getByRole('button', { name: '确认删除', exact: true }).click()

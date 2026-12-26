@@ -164,6 +164,7 @@ test('one sustained drag creates one undo step and one debounced draft request',
   const original = structuredClone(fixture.workflows.get(id)!.draft.document)
   await fixture.attach(page)
   await page.goto(`/#workflows/${id}`)
+  await page.getByRole('button', { name: '高级画布' }).click()
   const undo = page.getByRole('button', { name: '撤销', exact: true })
   await expect(undo).toBeDisabled()
   const node = page.locator('.react-flow__node[data-id="write_research_brief"]')

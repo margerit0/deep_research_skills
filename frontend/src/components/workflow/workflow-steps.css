@@ -1,0 +1,316 @@
+#atlas-conversation-workspace .wf-management-tools {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+#atlas-conversation-workspace .wf-search {
+  background: var(--cw-input);
+  border: 1px solid var(--cw-line);
+  border-radius: 10px;
+  padding: 7px 12px;
+  flex: 1 1 190px;
+  max-width: 360px;
+  min-width: 0;
+}
+#atlas-conversation-workspace .wf-search:focus-within {
+  border-color: var(--cw-accent);
+}
+#atlas-conversation-workspace .wf-search input {
+  width: 100%;
+  min-width: 0;
+  color: var(--cw-text);
+  background: transparent;
+  border: none;
+  outline: none;
+  font-size: 12px;
+}
+#atlas-conversation-workspace .wf-groups {
+  display: flex;
+  border-radius: 10px;
+  gap: 2px;
+  padding: 3px;
+  background: var(--cw-tabs);
+  margin-right: auto;
+}
+#atlas-conversation-workspace .wf-groups button {
+  color: var(--cw-muted);
+  font-size: 12px;
+  padding: 6px 10px;
+  border-radius: 7px;
+}
+#atlas-conversation-workspace .wf-groups [aria-pressed='true'] {
+  color: var(--cw-text);
+  background: var(--cw-input);
+  box-shadow: 0 1px 3px var(--cw-shadow);
+}
+#atlas-conversation-workspace .wf-star {
+  margin-left: auto;
+  margin-right: 8px;
+}
+#atlas-conversation-workspace .wf-star[aria-pressed='true'] svg {
+  color: var(--cw-accent-text);
+  fill: var(--cw-accent-soft);
+}
+#atlas-conversation-workspace .wf-baseline {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--cw-muted);
+  padding: 0 6px 12px;
+  min-height: 35px;
+}
+#atlas-conversation-workspace .wf-baseline .wf-button {
+  margin-left: auto;
+}
+#atlas-conversation-workspace .wf-baseline .wf-text-button {
+  text-align: left;
+  max-width: min(100%, 360px);
+  overflow-wrap: anywhere;
+}
+#atlas-conversation-workspace .wf-step-mode .wf-node-contract {
+  margin: 14px 0 10px;
+  padding: 12px 0;
+  font-size: 12px;
+  gap: 6px 12px;
+}
+#atlas-conversation-workspace .wf-step-mode .wf-node-actions {
+  margin-top: 12px;
+}
+#atlas-conversation-workspace .wf-step-mode .wf-field {
+  margin-top: 13px;
+}
+#atlas-conversation-workspace .wf-step-mode .wf-inspector-title {
+  margin-top: 12px;
+}
+#atlas-conversation-workspace .wf-text-button {
+  color: var(--cw-accent-text);
+  font-size: 12px;
+}
+#atlas-conversation-workspace .wf-text-button:hover {
+  text-decoration: underline;
+}
+#atlas-conversation-workspace .wf-mode-switch {
+  min-height: 29px;
+  padding: 5px 9px;
+  font-size: 11px;
+}
+#atlas-conversation-workspace .wf-collection .wf-pane-heading {
+  padding: 4px 6px;
+}
+#atlas-conversation-workspace .wf-library-item {
+  display: flex;
+  align-items: flex-start;
+  text-align: left;
+  gap: 9px;
+  padding: 12px 9px;
+  font-size: 13px;
+  line-height: 1.55;
+  margin-bottom: 4px;
+  border-radius: 12px;
+  border: 1px solid transparent;
+}
+#atlas-conversation-workspace .wf-library-item svg {
+  margin-top: 2px;
+  flex: none;
+  color: var(--cw-muted);
+}
+#atlas-conversation-workspace .wf-library-item span {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+#atlas-conversation-workspace .wf-library-item small,
+#atlas-conversation-workspace .wf-step-title small {
+  display: block;
+  color: var(--cw-muted);
+  font-size: 11px;
+  margin-top: 4px;
+}
+#atlas-conversation-workspace .wf-library-item:hover,
+#atlas-conversation-workspace .wf-step:hover:not(:disabled) {
+  background: var(--cw-tabs);
+}
+#atlas-conversation-workspace .wf-library-item[aria-current] {
+  background: var(--cw-accent-soft);
+  color: var(--cw-accent-text);
+  font-weight: 500;
+}
+#atlas-conversation-workspace .wf-library-item[aria-current] svg {
+  color: inherit;
+}
+#atlas-conversation-workspace .wf-steps {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: clamp(12px, 2vw, 28px);
+}
+#atlas-conversation-workspace .wf-steps .wf-pane-heading h2 {
+  font-size: 14px;
+}
+#atlas-conversation-workspace .wf-sequence {
+  display: grid;
+  gap: 7px;
+  position: relative;
+  isolation: isolate;
+}
+#atlas-conversation-workspace .wf-sequence:before {
+  content: '';
+  position: absolute;
+  left: 28px;
+  top: 26px;
+  bottom: 26px;
+  background: var(--cw-edge);
+  width: 1px;
+  z-index: -1;
+}
+#atlas-conversation-workspace .wf-step {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding: 9px 12px;
+  min-height: 54px;
+  border: 1px solid transparent;
+  border-radius: 12px;
+  font-size: 14px;
+  min-width: 0;
+  width: 100%;
+}
+#atlas-conversation-workspace .wf-step[aria-pressed='true'],
+#atlas-conversation-workspace .wf-step[aria-pressed='true']:hover {
+  border-color: var(--cw-accent);
+  background: var(--cw-accent-soft);
+  color: var(--cw-accent-text);
+}
+#atlas-conversation-workspace .wf-step-title {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#atlas-conversation-workspace .wf-step > svg {
+  width: 14px;
+  color: var(--cw-muted);
+}
+#atlas-conversation-workspace .wf-step-icon {
+  display: grid;
+  place-items: center;
+  width: 31px;
+  height: 31px;
+  flex: none;
+  border-radius: 9px;
+  background: var(--cw-solid);
+  border: 1px solid var(--cw-line);
+  color: var(--cw-muted);
+}
+#atlas-conversation-workspace .wf-step.is-extension .wf-step-icon,
+#atlas-conversation-workspace .wf-step .wf-tag {
+  color: var(--cw-accent-text);
+  background: var(--cw-accent-soft);
+}
+#atlas-conversation-workspace .wf-step[aria-pressed='true'] .wf-step-icon {
+  background: var(--cw-text);
+  color: var(--cw-bg);
+  border-color: transparent;
+}
+#atlas-conversation-workspace .wf-step.is-add {
+  font-size: 12px;
+  min-height: 39px;
+  color: var(--cw-accent-text);
+  padding-block: 4px;
+}
+#atlas-conversation-workspace .wf-step.is-add .wf-step-icon {
+  border-style: dashed;
+  color: inherit;
+  border-color: var(--cw-accent);
+}
+#atlas-conversation-workspace .wf-tag.is-warning,
+#atlas-conversation-workspace .wf-repair {
+  color: var(--cw-warn);
+}
+#atlas-conversation-workspace .wf-repair {
+  padding: 8px 12px;
+  font-size: 12px;
+}
+#atlas-conversation-workspace .wf-dialog:has(.wf-preview) {
+  width: min(640px, calc(100vw - 24px));
+}
+#atlas-conversation-workspace .wf-preview {
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+#atlas-conversation-workspace .wf-preview h3 {
+  font-size: 13px;
+  margin: 16px 0 6px;
+}
+#atlas-conversation-workspace .wf-difference {
+  border-top: 1px solid var(--cw-line);
+  padding: 9px 0;
+}
+#atlas-conversation-workspace .wf-difference p {
+  display: grid;
+  grid-template-columns: 38px minmax(0, 1fr);
+  background: var(--cw-tabs);
+  padding: 8px 10px;
+  border-radius: 8px;
+  margin-top: 6px;
+  white-space: pre-wrap;
+}
+#atlas-conversation-workspace .wf-difference p.is-draft {
+  background: var(--cw-accent-soft);
+}
+#atlas-conversation-workspace .wf-difference b {
+  font-weight: 500;
+  color: var(--cw-muted);
+}
+@media (min-width: 761px) {
+  #atlas-conversation-workspace .wf-step-mode {
+    grid-template-columns: clamp(168px, 19vw, 254px) minmax(0, 1fr) clamp(244px, 31vw, 420px);
+  }
+  #atlas-conversation-workspace .wf-step-mode .wf-inspector {
+    padding: clamp(14px, 1.7vw, 25px);
+  }
+  #atlas-conversation-workspace .wf-step-mode .wf-field textarea {
+    font-size: 14px;
+    line-height: 1.8;
+  }
+  #atlas-conversation-workspace .wf-step-mode .wf-inspector .wf-description {
+    font-size: 13px;
+  }
+}
+@media (max-width: 920px) and (min-width: 761px) {
+  #atlas-conversation-workspace .wf-canvas-toolbar .wf-tag {
+    display: none;
+  }
+  #atlas-conversation-workspace .wf-canvas-toolbar {
+    gap: 3px;
+    padding-inline: 4px;
+  }
+}
+@media (max-height: 850px) {
+  #atlas-conversation-workspace .wf-sequence {
+    gap: 4px;
+  }
+  #atlas-conversation-workspace .wf-step:not(.is-add) {
+    min-height: 46px;
+    padding-block: 6px;
+  }
+}
+@media (max-width: 760px) {
+  #atlas-conversation-workspace .wf-library-item {
+    flex-shrink: 0;
+  }
+  #atlas-conversation-workspace .wf-management-tools .wf-search {
+    max-width: none;
+    flex-basis: 100%;
+  }
+  #atlas-conversation-workspace .wf-step-mode .wf-canvas-footer {
+    justify-content: space-between;
+  }
+  #atlas-conversation-workspace .wf-step-mode .wf-canvas-toolbar {
+    display: none;
+  }
+  #atlas-conversation-workspace .wf-baseline {
+    font-size: 11px;
+    gap: 6px;
+  }
+}

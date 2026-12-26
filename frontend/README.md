@@ -4,7 +4,7 @@
 
 独立的 React + TypeScript + Vite 前端。真实模式默认使用 LangGraph 的 `research_agent_full`，也可选择通过 `research_workflow` 执行已发布的研究流程。原有 Apple 银白 / 石墨界面和全流程动画演示继续保留。
 
-后端工作流能力就绪时，侧栏显示 **流程管理**。从标准模板创建草稿后，可在画布上编排节点、修改参数并保存、校验及发布。在发布页点击 **使用此版本发起研究**，新会话会固定使用该版本；已有会话和演示记录不受新版发布影响。使用方法见[流程编辑器](docs/workflow-editor.md)，开发与验证见[实施交接](../docs/graph-canvas-editor-handoff.md)和 [M4 验收记录](../docs/graph-canvas-editor-m4-results.md)。
+后端流程能力就绪时，侧栏显示 **流程管理**。可按名称、收藏或最近使用查找流程。新建草稿后默认按研究步骤编辑，也可切换到 **高级画布**。通过 **发布预览** 核对变更，再确认发布。在列表、编辑页或发布页选择已发布版本发起研究，已有会话继续沿用原版本。使用方法见[流程编辑器](docs/workflow-editor.md)，开发与验证见[实施交接](../docs/graph-canvas-editor-handoff.md)和 [M4 验收记录](../docs/graph-canvas-editor-m4-results.md)。
 
 继续开发先读 [P1 与后续任务交接](docs/handoff-p1-after-deepseek-replay-2026-10-19.md)：P0 已完成，DeepSeek 成功实录已设为默认；文档包含当前提交基线、实验配置、复现入口与验证边界。
 
