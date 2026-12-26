@@ -36,7 +36,19 @@ button {
   cursor: pointer;
 }
 #atlas-conversation-workspace {
+  --cw-content-width: 960px;
   min-height: 100dvh;
+}
+#atlas-conversation-workspace .cw-messages {
+  max-width: none;
+}
+#atlas-conversation-workspace .cw-messages > * {
+  width: 100%;
+  max-width: var(--cw-content-width);
+  align-self: center;
+}
+#atlas-conversation-workspace .cw-composer-wrap {
+  max-width: calc(var(--cw-content-width) + 24px);
 }
 #atlas-conversation-workspace .cw-header {
   padding-right: 18px;
@@ -788,6 +800,7 @@ button {
   #atlas-conversation-workspace .cw-messages {
     overflow-y: auto;
     overscroll-behavior: contain;
+    scrollbar-gutter: stable;
   }
   #atlas-conversation-workspace .cw-graph-panel {
     overflow-y: auto;
