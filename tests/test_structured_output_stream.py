@@ -1,5 +1,6 @@
 """Wire-level checks: complete streams, strict schema, and shared Qwen fallback."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -247,6 +248,60 @@ def test_unknown_validator_message_and_extra_field_are_not_echoed():
         feedback = _correction_feedback(schema, caught.value)
         assert "PRIVATE" not in feedback
         assert "上次结果未通过校验" in feedback
+
+
+@pytest.mark.parametrize("recovers", [True, False])
+def test_recorded_schema_drift_keeps_full_contract_and_previous_corrections(recovers):
+    from deep_research.responses_compat import ResponsesClient
+    from deep_research.scoping_service import Decision
+
+    fixture = json.loads((Path(__file__).parent / "fixtures/scoping-schema-drift-20261226.json").read_text(encoding="utf-8"))
+    for response, count in zip(fixture["responses"], fixture["expected_error_counts"]):
+        with pytest.raises(ValidationError) as error:
+            Decision.model_validate(response)
+        assert error.value.error_count() == count
+
+    sent = []
+    valid = dict(action="ready", queries=[], read_ids=[], objects=[],
+                 directions=[dict(id="d1", title="比较定位与配合方式", checked=True)], excluded=[], notice=None)
+
+    def handler(request):
+        payload = json.loads(request.content)
+        sent.append(payload)
+        assert request.url.path == "/v1/responses"
+        assert payload["reasoning"]["effort"] == "xhigh"
+        wire_format = payload["text"]["format"]
+        assert wire_format["type"] == "json_schema" and wire_format["strict"] is True
+        assert wire_format["schema"]["$defs"]["Subject"]["required"] == ["slot", "name", "candidates", "selected", "status"]
+        content = payload["input"][0]["content"]
+        if isinstance(content, list):
+            content = content[0]["text"]
+        assert content.startswith("原任务：对比 Claude Code 和 Orca；已有材料：来源 s7 至 s12。")
+        contract = json.loads(content.split("仅返回 JSON，不添加未声明的字段。\n", 1)[1].split("\n\n上次结果", 1)[0])
+        assert contract == Decision.model_json_schema()
+        if len(sent) >= 2:
+            assert "directions.0.title：缺少必填字段" in content
+            assert "objects.1.candidates.1.description：缺少必填字段" in content
+            feedback = content.split("上次结果未通过校验", 1)[1]
+            assert "summary" not in feedback and "draft_selection" not in feedback
+        if len(sent) == 3:
+            assert "objects.0.name：缺少必填字段" in content
+            assert "objects.0.candidates.0.source_ids：缺少必填字段" in content
+            assert content.count("上次结果未通过校验") == 2
+        response = valid if recovers and len(sent) == 3 else fixture["responses"][len(sent) - 1]
+        return httpx.Response(200, json={"id": "completion", "object": "chat.completion", "model": "mock",
+            "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": json.dumps(response)}}]})
+
+    with ResponsesClient(transport=httpx.MockTransport(handler)) as http:
+        model = init_configured_chat_model(model="deepseek-v4.1-flash-1017", model_provider="openai-responses",
+            api_key="test", base_url="https://model.invalid/v1", http_client=http, max_retries=0, reasoning_effort="xhigh")
+        prompt = "原任务：对比 Claude Code 和 Orca；已有材料：来源 s7 至 s12。"
+        if recovers:
+            assert invoke_with_validated_output(model, Decision, prompt).action == "ready"
+        else:
+            with pytest.raises(ValueError, match="failed validation"):
+                invoke_with_validated_output(model, Decision, prompt)
+    assert len(sent) == 3
 
 
 def test_grok_json_read_can_recover_after_three_incomplete_streams(monkeypatch):

@@ -200,7 +200,7 @@ def _correction_feedback(schema, error):
     issues = []
     if isinstance(error, ValidationError):
         document = schema.model_json_schema()
-        for item in error.errors(include_input=False, include_url=False)[:8]:
+        for item in error.errors(include_input=False, include_url=False)[:64]:
             field, node = _schema_error_field(document, item["loc"])
             reason = item.get("ctx", {}).get("error")
             business = _SCOPING_CORRECTION_RULES.get(str(reason)) if type(reason) is ValueError else None
@@ -222,7 +222,13 @@ def invoke_with_validated_output(model, schema: type[StructuredResponseT], promp
                                  **options) -> StructuredResponseT:
     """Opt into two feedback rounds within one transport budget per decision."""
     budget = _DecisionBudget()
-    current = prompt
+    initial = prompt + (
+        "\n\n输出必须严格使用下列 JSON Schema 的字段、嵌套结构与取值。"
+        "返回完整 JSON 对象，所有必填字段都须存在；没有内容的数组返回 []。"
+        "仅返回 JSON，不添加未声明的字段。\n"
+    ) + json.dumps(schema.model_json_schema(), ensure_ascii=False)
+    feedback = []
+    current = initial
     for correction in range(3):
         try:
             result = invoke_with_structured_output_fallback(
@@ -233,7 +239,8 @@ def invoke_with_validated_output(model, schema: type[StructuredResponseT], promp
             if correction == 2 or budget.attempts >= MAX_ATTEMPTS:
                 raise ValueError("Structured response failed validation") from None
             budget.status.retry(reason="validation")
-            current = prompt + "\n\n" + _correction_feedback(schema, exc)
+            feedback.append(_correction_feedback(schema, exc))
+            current = initial + "\n\n" + "\n\n".join(feedback)
     raise AssertionError("Unreachable: validation exhausted")
 
 

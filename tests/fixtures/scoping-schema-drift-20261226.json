@@ -1,0 +1,208 @@
+{
+  "trace_id": "2a5cda4d-b382-4a74-8e0d-0c82cedcb2cc",
+  "note": "2026-12-26 最后逻辑决策的三份原始模型 JSON；不作为事实正确性样本。",
+  "expected_error_counts": [
+    19,
+    7,
+    11
+  ],
+  "responses": [
+    {
+      "version": 1,
+      "action": "converge",
+      "ready": true,
+      "notice": null,
+      "queries": [],
+      "read_ids": [],
+      "objects": [
+        {
+          "id": "o1",
+          "name": "Claude Code",
+          "status": "identified",
+          "selected": "cc1",
+          "candidates": [
+            {
+              "id": "cc1",
+              "name": "Claude Code",
+              "summary": "Anthropic 的编码代理，可在终端、IDE 等形态中理解代码库、修改多文件并执行测试、Git 与 GitHub 工作流。",
+              "source_ids": [
+                "s7",
+                "s8",
+                "s9"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "o2",
+          "name": "Orca",
+          "status": "recommended",
+          "selected": "orca1",
+          "candidates": [
+            {
+              "id": "orca1",
+              "name": "Orca（Stably AI 的 coding-agent workspace）",
+              "summary": "面向 Claude Code、Codex 等 CLI coding agent 的桌面工作台或 Agent 开发环境，可在独立 Git worktree 中并行运行多个代理，并提供 diff 审查、终端、文件树和远程主机接入。",
+              "source_ids": [
+                "s11",
+                "s12"
+              ]
+            },
+            {
+              "id": "orca2",
+              "name": "Orca（DeepSeek 原生终端 Coding Agent）",
+              "summary": "本地终端 Coding Agent，采用多轮 Agent 循环，支持文件、Shell、搜索、子 Agent、MCP 工具与上下文压缩。",
+              "source_ids": [
+                "s10"
+              ]
+            }
+          ]
+        }
+      ],
+      "slots": {
+        "comparison_targets": [
+          "cc1",
+          "orca1"
+        ],
+        "dimensions": [
+          "定位",
+          "能力边界",
+          "并行与隔离",
+          "代码审查",
+          "远程开发",
+          "适用场景"
+        ]
+      },
+      "directions": [
+        {
+          "id": "d1",
+          "text": "对比 Claude Code 与 Orca（Stably AI 的 coding-agent workspace）：前者是编码代理本身，后者是可编排 Claude Code、Codex 等多代理的桌面工作台；重点比较定位、并行与隔离、代码审查、远程开发及适用场景。",
+          "checked": true,
+          "object_ids": [
+            "o1",
+            "o2"
+          ],
+          "selected_candidates": [
+            "cc1",
+            "orca1"
+          ]
+        }
+      ],
+      "excluded": [],
+      "draft_selection": {
+        "objects": {
+          "o1": "cc1",
+          "o2": "orca1"
+        },
+        "directions": [
+          "d1"
+        ]
+      }
+    },
+    {
+      "action": "ready",
+      "objects": [
+        {
+          "slot": "cc",
+          "status": "identified",
+          "selected": "cc1",
+          "candidates": [
+            {
+              "id": "cc1",
+              "name": "Claude Code",
+              "description": "Anthropic 的编码代理，可在终端和 IDE 中理解代码库、跨文件修改、运行测试，并处理 Git/GitHub 工作流。"
+            }
+          ]
+        },
+        {
+          "slot": "orca",
+          "status": "recommended",
+          "selected": "o1",
+          "candidates": [
+            {
+              "id": "o1",
+              "name": "Orca",
+              "description": "面向编码代理的桌面工作区，在独立 Git worktree 中并行运行 Claude Code、Codex 等 CLI agent，并提供 diff 审阅和远程主机访问。"
+            },
+            {
+              "id": "o2",
+              "name": "Orca",
+              "description": "DeepSeek 原生的本地终端 Coding Agent，具备多轮工具调用、上下文压缩、子 Agent 与 MCP 工具治理。"
+            }
+          ]
+        }
+      ],
+      "directions": [
+        {
+          "id": "d1",
+          "text": "对比 Claude Code 与 Orca（Stably AI 的 Agent Development Environment）的定位差异：前者是编码代理，后者是并行运行 Claude Code、Codex 等代理的桌面工作区；覆盖工作方式、隔离环境、代码审阅、远程访问与费用。",
+          "checked": true
+        }
+      ],
+      "excluded": [],
+      "notice": null,
+      "queries": [],
+      "read_ids": []
+    },
+    {
+      "version": 1,
+      "action": "ready",
+      "objects": [
+        {
+          "id": "o1",
+          "name": "Claude Code",
+          "status": "identified",
+          "selected": "c1",
+          "candidates": [
+            {
+              "id": "c1",
+              "name": "Claude Code",
+              "summary": "Anthropic 的编码智能体，可在终端、IDE 等环境理解代码库并执行多文件修改、测试、Git/PR 工作流，支持 MCP、子代理和钩子等扩展。",
+              "source_ids": [
+                "s7",
+                "s8",
+                "s9"
+              ]
+            }
+          ]
+        },
+        {
+          "id": "o2",
+          "name": "Orca",
+          "status": "recommended",
+          "selected": "c3",
+          "candidates": [
+            {
+              "id": "c2",
+              "name": "Orca（DeepSeek 原生终端 Coding Agent）",
+              "summary": "本地终端 Coding Agent，采用多轮工具调用循环，支持上下文压缩、子 Agent、MCP 和自定义工具，并以通用工作 Agent 为延伸方向。",
+              "source_ids": [
+                "s10"
+              ]
+            },
+            {
+              "id": "c3",
+              "name": "Orca（Stably AI 的 Agent 开发环境）",
+              "summary": "面向 CLI coding agent 的桌面工作台，用独立 Git worktree 并行运行多个代理，并整合会话、终端、编辑器、diff 审查、远程主机及项目管理集成；可接入 Claude Code、Codex 等。",
+              "source_ids": [
+                "s11",
+                "s12"
+              ]
+            }
+          ]
+        }
+      ],
+      "directions": [
+        {
+          "id": "d1",
+          "title": "对比 Claude Code 与 Orca 的定位、能力边界及配合方式",
+          "checked": true
+        }
+      ],
+      "excluded": [],
+      "notice": null,
+      "queries": [],
+      "read_ids": []
+    }
+  ]
+}
