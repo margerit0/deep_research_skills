@@ -16,8 +16,15 @@ import { recoveryScope, savedRecovery } from '../data/eventRecovery'
 import { applyReceipt } from '../data/executionRecovery'
 import { mergeReportEvents } from '../data/reportEvents'
 import type { ActivityLog } from '../data/activityEvents'
+import {
+  readWorkspace,
+  writeWorkspace,
+  storageFailure,
+  WORKSPACE_STORAGE_KEY,
+} from '../data/workspaceStorage'
+import type { StorageFailure } from '../data/workspaceStorage'
 
-export const STORAGE_KEY = 'atlas-workspace:v1'
+export const STORAGE_KEY = WORKSPACE_STORAGE_KEY
 type Action =
   | { type: 'scope-draft'; turnId: string; selection: ScopeSelection }
   | { type: 'live-config'; selection: RunSelection }
@@ -69,9 +76,9 @@ function newWorkspace(): Workspace {
 
 function restore(): Workspace {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
-    if (!raw) return newWorkspace()
-    const result = workspaceSchema.safeParse(JSON.parse(raw))
+    const restored = readWorkspace()
+    if (!restored) return newWorkspace()
+    const result = workspaceSchema.safeParse(restored)
     if (result.success) {
       const saved = result.data
       if (!saved.threads.some((t) => t.id === saved.activeThreadId))
@@ -471,17 +478,23 @@ function reducer(state: Workspace, action: Action): Workspace {
 export function useWorkspace() {
   const [savedState, setSavedState] = useState(restore)
   const savedRef = useRef(savedState)
-  const [storageError, setStorageError] = useState(false)
+  const [storageFailureReason, setStorageFailureReason] = useState<StorageFailure | null>(null)
+  const persistedRef = useRef<Workspace | null>(null)
+  const persist = (workspace: Workspace): boolean => {
+    try {
+      writeWorkspace(workspace)
+      persistedRef.current = workspace
+      setStorageFailureReason(null)
+      return true
+    } catch (error) {
+      setStorageFailureReason(storageFailure(error))
+      return false
+    }
+  }
   const savedDispatch = (action: Action, durable = false): boolean => {
     const next = reducer(savedRef.current, action)
     if (next === savedRef.current) return true
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
-      setStorageError(false)
-    } catch {
-      setStorageError(true)
-      if (durable) return false
-    }
+    if (!persist(next) && durable) return false
     savedRef.current = next
     setSavedState(next)
     return true
@@ -506,12 +519,7 @@ export function useWorkspace() {
     else demo.interact(reducer(state, action))
   }
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(savedState))
-      setStorageError(false)
-    } catch {
-      setStorageError(true)
-    }
+    if (persistedRef.current !== savedState) persist(savedState)
   }, [savedState])
   useEffect(() => {
     document.documentElement.style.colorScheme =
@@ -552,7 +560,9 @@ export function useWorkspace() {
     thread,
     run,
     nodes,
-    storageError,
+    storageError: storageFailureReason !== null,
+    storageFailureReason,
+    retryStorage: () => persist(savedRef.current),
     inspectNode,
     demo,
     live,

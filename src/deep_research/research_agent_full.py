@@ -387,8 +387,15 @@ async def final_report_generation(state: AgentState):
             + "\n</Accepted sources>"
         )
         selected_writer = selected_model("FINAL_REPORT", writer_model)
+        default_length = (
+            "仅在用户未指定篇幅和详略时，默认正文以 1500–2500 个汉字为参考，简单问题可更短。"
+            if approximate_report_length(state) is None else ""
+        )
         writing_messages = [SystemMessage(content=(
                 "按用户原始要求撰写最终报告，严格遵守其篇幅和比较维度。"
+                + default_length
+                + "未指定格式的比较优先用一张表概括差异，正文只补充条件、证据缺口和建议，避免逐节重复总结。"
+                "只列正文实际引用且能在附带原文中核对的来源，按首次出现顺序编号。"
                 "研究笔记是派生材料，不是已核验的报告，也不是必须照抄的结构。"
                 "优先依据实际来源正文；保留改变结论的条件、例外、测试范围及历史时间属性。"
                 "先为各维度分配篇幅，再选择事实；不要逐项复述资料或展开未要求的 API 示例。"
@@ -407,7 +414,7 @@ async def final_report_generation(state: AgentState):
                 + report_requirements_context(report_state)
                 + report_length_guidance(state)
             )), HumanMessage(content=prompt + writer_evidence_context(
-                state.get("source_evidence", []), state.get("sources", []))
+                state.get("source_evidence", []), state.get("sources", []), state=state)
                 + report_length_guidance(state))]
 
         async def check_report(candidate, writing_attempt_id):
@@ -521,6 +528,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
                     )),
                     HumanMessage(content=writer_evidence_context(
                         state.get("source_evidence", []), state.get("sources", []),
+                        state=report_state, report=candidate,
                     )),
                 ]
                 with CallStatus("model", 1, "report_generation").reading():

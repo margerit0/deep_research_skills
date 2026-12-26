@@ -15,7 +15,7 @@ from deep_research.model_transport import (
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.research_requirements import extract_urls, report_requirements_context, approximate_report_length, report_length_guidance
-from deep_research.source_evidence import writer_evidence_payload
+from deep_research.source_evidence import report_evidence
 from deep_research.structured_output_fallback import build_json_fallback_prompt
 from deep_research.workflow_contract import message_text
 
@@ -297,7 +297,7 @@ def release_decision_excerpt_issues(claims, support, evidence, *, complete=False
 def can_complete_release_excerpts(report, state, rejected):
     """Allow the saved draft to be rechecked when its source can fill an omitted release field."""
     claims = report_claims(report)
-    evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
+    evidence = report_evidence(state, report)
     for item in rejected:
         claim_id = item["claim_id"]
         if not 1 <= claim_id <= len(claims):
@@ -421,13 +421,21 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
         missing_correction = exc.diagnostics.get("validation_errors") == [
             {"type": "missing", "location": ["supplemental_correction"], "location_truncated": False}
         ]
-        if not repair_missing_correction or not missing_correction or context.format_retries:
+        if context.format_retries or context.transport_retries >= GROK_MODEL_ATTEMPTS - 1:
             raise
-        decision, raw, finish_reason = await read(
-            "上一次遗漏了必填的 supplemental_correction。重新审核同一候选稿和补充原文，"
-            "给出有原文依据的结构化修正，或明确填写 null。\n\n" + prompt,
-            repair=True,
-        )
+        if exc.diagnostics["validation_error_types"] == ["json_invalid"]:
+            instruction = (
+                "上一次输出无法解析为 JSON。重新核对相同输入，只返回一个符合 schema 的完整 JSON 对象。"
+                "检查引号、转义、逗号和闭合括号。简明填写各项，不省略必要依据，不附加解释。"
+            )
+        elif repair_missing_correction and missing_correction:
+            instruction = (
+                "上一次遗漏了必填的 supplemental_correction。重新审核同一候选稿和补充原文，"
+                "给出有原文依据的结构化修正，或明确填写 null。"
+            )
+        else:
+            raise
+        decision, raw, finish_reason = await read(instruction + "\n\n" + prompt, repair=True)
     if context.saved_step and finish_reason == "stop":
         context.pending_step = (key, decision.model_dump(mode="json"))
     return decision, raw, finish_reason
@@ -478,8 +486,15 @@ def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, ver
             continue
         claim_hash = record["claim_sha256"]
         if verified_excerpts and claim_hash in verified_excerpts:
-            record["evidence"] = verified_excerpts[claim_hash]
-            continue
+            # A change in the bibliography may move the visible source window.
+            try:
+                for anchor in verified_excerpts[claim_hash]:
+                    source_excerpt(anchor, evidence)
+            except ValueError:
+                pass
+            else:
+                record["evidence"] = verified_excerpts[claim_hash]
+                continue
         anchors = []
         for passage, anchor in zip(item.evidence, record["evidence"]):
             quote = passage.quote.strip()
@@ -580,7 +595,8 @@ def checked_condition_coverage(decision, conditions, claims, raw, finish):
 
 async def review_report(model, state, report, *, supplement=None):
     """Use the existing final writer role; malformed/unavailable review fails closed."""
-    evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
+    independent = report_evidence(state)
+    evidence = report_evidence(state, report)
     task_replies = state.get("_report_task_replies", [])
     public_grounded = bool(state.get("source_evidence"))
     grounded = public_grounded or bool(task_replies)
@@ -591,12 +607,17 @@ async def review_report(model, state, report, *, supplement=None):
         if supplement and (item["url"], item["body_sha256"]) == (supplement["url"], supplement["body_sha256"])
     ]
     context = state.get("_report_review_context") or ReportReviewContext()
-    conditions = await select_source_conditions(model, state, evidence, context) if public_grounded else []
-    condition_locations = [{"condition_id": index,
-                            "kind": "substantive_prerequisite" if index <= context.prerequisite_count else "decision_condition",
-                            "source_excerpt": source_excerpt(source_anchor(item.source, evidence, "", None), evidence),
-                            **item.model_dump()}
-                           for index, item in enumerate(conditions, 1)]
+    conditions = await select_source_conditions(model, state, independent, context) if public_grounded else []
+    # Line numbers in the independent selection need not match the candidate's view.
+    condition_records = [{
+        "condition_id": index, "condition": item.condition,
+        "kind": "substantive_prerequisite" if index <= context.prerequisite_count else "decision_condition",
+        "source": source_anchor(item.source, independent, "", None),
+    } for index, item in enumerate(conditions, 1)]
+    condition_locations = [
+        {**item, "source_excerpt": source_excerpt(item["source"], independent)}
+        for item in condition_records
+    ]
     prompt = (
         "逐句核对候选报告与实际来源，尤其检查建议、总结和重复出现的数字是否丢掉了限定。"
         "每条公开断言都必须由限定网页来源支持，不能用自身知识填补。固定版本中的未来预期"
@@ -727,10 +748,7 @@ async def review_report(model, state, report, *, supplement=None):
         if not lower <= count <= upper:
             length_issue = f"程序实测正文 {count} 个汉字，用户约 {target} 字的范围为 {lower}–{upper}；请重新规划全文至约 {target} 字，删去重复段落、未要求的 API 名单和示例，保留关键条件。"
     if public_grounded:
-        result["source_conditions"] = [{"condition_id": index, "condition": item.condition,
-                                        "kind": "substantive_prerequisite" if index <= context.prerequisite_count else "decision_condition",
-                                        "source": source_anchor(item.source, evidence, raw, finish_reason)}
-                                       for index, item in enumerate(conditions, 1)]
+        result["source_conditions"] = condition_records
         result["source_prerequisites_absent_reason"] = context.prerequisites_absent_reason
     if grounded and decision.passed:
         support = anchored_support(
@@ -804,16 +822,22 @@ def revision_messages(messages, report, decision, state):
         if key in decision:
             feedback[key] = decision[key]
     correction = decision.get("supplemental_correction")
-    if decision.get("source_conditions") or correction:
-        evidence = writer_evidence_payload(state.get("source_evidence", []), state.get("sources", []))
-        if decision.get("source_conditions"):
-            feedback["source_conditions"] = [{**item, "source_excerpt": source_excerpt(item["source"], evidence)}
-                                             for item in decision["source_conditions"]]
-        if correction:
-            feedback["supplemental_correction"] = {
-                **correction, "source_excerpt": source_excerpt(correction["source"], evidence),
-            }
-    editing_scope = "只修改核验指出的实质问题，保留其他已有且正确的句子与结构。"
+    if decision.get("source_conditions"):
+        evidence = report_evidence(state)
+        feedback["source_conditions"] = [{**item, "source_excerpt": source_excerpt(item["source"], evidence)}
+                                         for item in decision["source_conditions"]]
+    if correction:
+        evidence = report_evidence(state, report)
+        feedback["supplemental_correction"] = {
+            **correction, "source_excerpt": source_excerpt(correction["source"], evidence),
+        }
+    editing_scope = (
+        "只修改核验指出的实质问题，保留其他已有且正确的句子与结构。"
+        "逐处复查受影响的数字、表格和结论，保留单位、统计周期、比较基线与适用对象。"
+        "口径不同或不明时分列说明，不因价格或名称相近就等同。"
+        "引用建议时保留触发条件和原本要做的选择，不扩大建议目的。"
+        "无法核实的细节删去或明确标为未知，不用新的推测替代。"
+    )
     if correction:
         editing_scope += (
             "用补充原文纠正指定断言并引用其来源 URL。按原要求保持正文的结论数量。"

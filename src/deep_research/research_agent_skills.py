@@ -219,6 +219,8 @@ def llm_call(state: ResearcherState):
                         date=get_today_str(),
                         skills_index=format_skills_index(),
                     ) + requirements_context(state)
+                    + "\n先核对已有来源是否覆盖子任务。只针对具体证据缺口或相互矛盾的事实继续搜索，"
+                    "不换词重复已解决的问题。证据足够时立即结束检索，说明仍无法核实的限制。"
                 )
             ]
             + decision_messages(state["researcher_messages"]),
@@ -231,10 +233,23 @@ def llm_call(state: ResearcherState):
     return {"researcher_messages": [response]}
 
 
+def _search_key(args):
+    """Keep the original receipt keys while comparing effective Tavily arguments."""
+    effective = dict(args)
+    if isinstance(effective.get("query"), str):
+        effective["query"] = effective["query"].strip()
+    if effective.get("max_results") == 3:
+        del effective["max_results"]
+    if effective.get("topic") == "general":
+        del effective["topic"]
+    return json.dumps(effective, sort_keys=True)
+
+
 def tool_node(state: ResearcherState):
     """执行上一条 LLM 响应中的所有工具调用。"""
     tool_calls = state["researcher_messages"][-1].tool_calls
     search_results = dict(state.get("successful_searches", {}))
+    reusable = {_search_key(json.loads(key)): result for key, result in search_results.items()}
     tool_ids = dict(state.get("search_call_ids", {}))
 
     tool_outputs = []
@@ -252,9 +267,9 @@ def tool_node(state: ResearcherState):
             state.get("loaded_required_skills", [])
         ):
             raise ValueError("Required Skills were not loaded before search")
-        key = json.dumps(tc["args"], sort_keys=True) if name == "tavily_search" else None
-        if key in search_results:
-            observation = search_results[key]
+        key = _search_key(tc["args"]) if name == "tavily_search" else None
+        if key in reusable:
+            observation = reusable[key]
         else:
             try:
                 with capture_source_evidence() as captured:
@@ -264,8 +279,10 @@ def tool_node(state: ResearcherState):
                 continue
             evidence.extend(captured)
             if key is not None and extract_search_sources(message_text(observation)):
-                search_results[key] = observation
-                tool_ids[key] = tc["id"]
+                reusable[key] = observation
+                receipt_key = json.dumps(tc["args"], sort_keys=True)
+                search_results[receipt_key] = observation
+                tool_ids[receipt_key] = tc["id"]
                 confirmed = allowed_sources(merge_sources(
                     state.get("sources", []),
                     *[extract_search_sources(message_text(value)) for value in search_results.values()],
@@ -321,12 +338,14 @@ def compress_research(state: ResearcherState) -> dict:
         }
 
     system_message = compress_research_system_prompt.format(date=get_today_str()) + requirements_context(state)
+    unique_results = dict.fromkeys(
+        message_text(message.content) for message in researcher_messages
+        if isinstance(message, ToolMessage) and message.name in RESEARCH_TOOL_WHITELIST and message.status != "error"
+    )
     messages = (
         [SystemMessage(content=system_message)]
         + [HumanMessage(content="研究子任务：" + state.get("research_topic", ""))]
-        + [HumanMessage(content=message_text(message.content))
-           for message in researcher_messages
-           if isinstance(message, ToolMessage) and message.name in RESEARCH_TOOL_WHITELIST and message.status != "error"]
+        + [HumanMessage(content=body) for body in unique_results]
         + [HumanMessage(content=compress_research_human_message)]
     )
     emit_research_event("compression_started")

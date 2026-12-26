@@ -288,6 +288,25 @@ def test_unconsumed_source_or_invalid_range_fails_with_safe_diagnostics(start, e
     assert "PRIVATE_CANDIDATE" not in str(caught.value) + json.dumps(caught.value.diagnostics)
 
 
+def test_condition_and_claim_anchors_use_their_own_source_views(monkeypatch):
+    state = review_state()
+    url = "https://z.test/results"
+    with source_evidence.capture_source_evidence() as extra:
+        source_evidence.record_source_evidence(url, {"raw_content": "Verified finding.\n" + "x" * 150})
+    state["sources"].append({"url": url})
+    state["source_evidence"].extend(extra)
+    monkeypatch.setattr(source_evidence, "WRITER_LIMIT", len(state["source_evidence"][0]["text"]))
+    report = "Verified finding.[1]\n### 来源\n[1] " + url
+    result = run_review(state, report, {
+        "passed": True, "issues": [],
+        "support": [{"claim_id": 1, "evidence": [passage(1, 1)]}],
+        "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+    })
+    assert result["passed"]
+    assert result["source_conditions"][0]["source"]["url"] == state["sources"][0]["url"]
+    assert result["source_support"][0]["evidence"][0]["url"] == url
+
+
 def test_indexed_review_omits_sources_beyond_writer_budget(monkeypatch):
     state = review_state()
     monkeypatch.setattr(source_evidence, "WRITER_LIMIT", len(state["source_evidence"][0]["text"]))

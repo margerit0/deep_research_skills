@@ -125,6 +125,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 | `GET /atlas/threads/{thread_id}/submissions/{turn_id}`                                        | 对账受理、当前尝试、终态与恢复条件                  |
 | `POST /atlas/threads/{thread_id}/submissions/{turn_id}/recoveries/{attempt_id}`               | 显式恢复已验证的父检查点，或重试同一恢复受理        |
 
+标准工作台的审核返回无效 JSON 时，后端在同一写作节点内至多纠正一次，与补证遗漏字段共用格式额度。最后一次审核仍为 `unavailable` 且仅有 `json_invalid` 时，已完成的受理也可返回 `recovery.allowed=true` 和 `reason=retry_report_review`。旧稿适用相同检查。只有原检查点、配置、研究任务与候选稿日志通过校验后才显示「重试审核」。点击后按原恢复接口分配新 run，不提交补证 URL，不重做检索。
+
 旧契约直接创建 run 的示例（所有 ID 为示意值；新契约见下方 1B 章节）：
 
 ```json
@@ -317,7 +319,9 @@ SQLite 受理意图包含固定 run UUID，在创建原生 run 之前提交。�
 
 M3 原生测试须显式设置 `ATLAS_WORKFLOW_M3_API=1`；浏览器测试代理 `ATLAS_BACKEND_URL` 与 `ATLAS_WORKFLOW_M3_PORT` 一致。入口、完整命令与实测边界见 [M3 记录](../../docs/graph-canvas-editor-m3-results.md)。
 
-旧版 `atlas-workspace:v1` 数据保持兼容；没有 `source` 的旧会话按模拟数据解释。新真实会话单独存储 `live` 映射和报告缓存。服务端会话不存在、接口不可达或提交结果不明时保留本地内容并停止新提交，不自动创建替代 thread。清除浏览器存储后，本轮没有按账号重新发现远端会话的功能。
+旧版 `atlas-workspace:v1` 数据保持兼容；没有 `source` 的旧会话按模拟数据解释。新真实会话单独存储 `live` 映射和报告缓存。较大本地记录以 `storageFormat: lz-utf16-v1` 与 `data` 字段无损保存完整 JSON，读取时解压再校验，较小记录保持原格式。容量不足与存储不可用分别提示，点击「重新保存」只保存当前内容，不提交或恢复研究。所有提交、恢复与回放位置仍先确认保存结果；失败不清理历史、不推进持久位置。旧前端不支持压缩 envelope，回滚前需成功恢复原 JSON 格式。
+
+服务端会话不存在、接口不可达或提交结果不明时保留本地内容并停止新提交，不自动创建替代 thread。清除浏览器存储后，本轮没有按账号重新发现远端会话的功能。
 
 本次依据锁定的 LangGraph 1.1.3、API 0.8.7、inmem runtime 0.28.1、CLI 0.4.26 验证。开发运行时的 SSE `message_stores` 位于进程内存，重启会丢失；原生持久化还存在约 10 秒的后台刷盘边界。新增日志保证已提交事件可以在父研究节点返回前、进程停止后从同一数据库补回，不依赖这两个边界。
 

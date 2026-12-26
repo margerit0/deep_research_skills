@@ -16,6 +16,8 @@ from deep_research.run_configuration import active_model_revision
 from deep_research.source_evidence import SOURCE_LIMIT, record_source_evidence
 
 SHORT_PAGE = 1200
+ORDINARY_PAGES_PER_BATCH = 2
+MAX_QUEUE_WAIT = 5
 TIMEOUT = max(1, min(300, int(os.getenv("ATLAS_SUMMARY_TIMEOUT_SECONDS", "60"))))
 WORKERS = max(1, min(12, int(os.getenv("ATLAS_SUMMARY_CONCURRENCY", "3"))))
 _pool = ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix="page-summary")
@@ -47,8 +49,9 @@ def _read(summarize, body, deadline, call, delay, activity):
         summary_deadline.reset(token)
 
 
-def _submit(summarize, body, deadline, call, activity, delay=0, failure=None):
-    if not _slots.acquire(blocking=False):
+def _submit(summarize, body, deadline, call, activity, delay=0, failure=None, *, queue_until=0):
+    slots = _slots
+    if not slots.acquire(timeout=max(0, queue_until - time.monotonic())):
         return None
     try:
         if failure is not None:
@@ -58,16 +61,20 @@ def _submit(summarize, body, deadline, call, activity, delay=0, failure=None):
             call.emit("running")
         job = _pool.submit(copy_context().run, _read, summarize, body, deadline, call, delay, activity)
     except BaseException:
-        _slots.release()
+        slots.release()
         raise
-    job.add_done_callback(lambda _: _slots.release())
+    job.add_done_callback(lambda _: slots.release())
     return job
 
 
 def process_pages(results, summarize, *, attempts=1):
     revision = active_model_revision("SUMMARIZATION")
-    deadline = time.monotonic() + TIMEOUT
+    started = time.monotonic()
+    deadline = started + TIMEOUT
+    # One short grace period for the entire batch. Retries never wait for slots.
+    queue_until = started + min(MAX_QUEUE_WAIT, TIMEOUT / 10)
     pages, pending = {}, {}
+    candidates = []
     for url, result in results.items():
         record_source_evidence(url, result)
         page = pages[url] = {"title": result["title"]}
@@ -95,8 +102,21 @@ def process_pages(results, summarize, *, attempts=1):
             page["content"] = cached
             call.emit("finished", outcome="cached")
             continue
+        specified = result.get("retrieval") == "specified_url"
+        relevance = score if isinstance(score, (float, int)) else 0
+        candidates.append((specified, relevance, page, body, key, call))
+
+    # Keep result and evidence ordering unchanged. Cache hits do not consume slots.
+    remaining = ORDINARY_PAGES_PER_BATCH
+    for specified, _, page, body, key, call in sorted(candidates, key=lambda row: row[:2], reverse=True):
+        if not specified:
+            if not remaining:
+                page["content"] = original(body)
+                call.emit("finished", outcome="original")
+                continue
+            remaining -= 1
         activity = PageActivity()
-        job = _submit(summarize, body, deadline, call, activity)
+        job = _submit(summarize, body, deadline, call, activity, queue_until=queue_until)
         if job is None:
             page["content"] = original(body, True)
             call.emit("failed", reason="capacity", outcome="fallback")

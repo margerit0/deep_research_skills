@@ -10,10 +10,12 @@ from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
 from deep_research.report_review import (
+    ReportReviewContext,
     ReportReviewFormatError,
     release_decision_excerpt_issues,
     review_record,
     review_report,
+    revision_messages,
     source_span,
 )
 from deep_research.source_evidence import capture_source_evidence, record_source_evidence
@@ -29,6 +31,13 @@ def test_invalid_review_never_means_pass(payload):
     model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=payload)))
     with pytest.raises(ValueError):
         asyncio.run(review_report(model, {}, "Candidate"))
+
+
+def test_revision_keeps_comparison_basis_and_purpose_of_recommendations():
+    decision = {"issues": ["计量周期有误", "建议扩大适用范围"]}
+    prompt = revision_messages([], "待修订段落", decision, {})[-1].content
+    for term in ("统计周期", "比较基线", "触发条件", "原本要做的选择", *decision["issues"]):
+        assert term in prompt
 
 
 def test_reviewer_receives_original_source_independent_of_notes():
@@ -77,7 +86,26 @@ def test_failed_review_diagnostics_exclude_response_and_validation_inputs(payloa
     assert diagnostics["response_characters"] == len(payload)
     assert diagnostics["validation_error_types"] == [expected]
     assert 'SECRET' not in json.dumps(diagnostics) + str(caught.value)
-    assert model.ainvoke.await_count == 1
+    assert model.ainvoke.await_count == (2 if expected == "json_invalid" else 1)
+
+
+def test_json_repair_rechecks_same_input_once_across_drafts():
+    context = ReportReviewContext()
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+        AIMessage(content='{"SECRET":'),
+        AIMessage(content='{"passed":false,"issues":["Missing evidence"]}'),
+        AIMessage(content="not JSON"),
+    ]))
+    state = {"_report_review_context": context}
+    result = asyncio.run(review_report(model, state, "Candidate"))
+    assert not result["passed"] and result["issues"] == ["Missing evidence"]
+    first, repair = (call.args[0] for call in model.ainvoke.await_args_list)
+    assert first[1].content == repair[1].content
+    assert "无法解析" in repair[0].content and "SECRET" not in str(repair)
+    with pytest.raises(ReportReviewFormatError) as caught:
+        asyncio.run(review_report(model, state, "Revised"))
+    assert caught.value.diagnostics["validation_error_types"] == ["json_invalid"]
+    assert context.format_retries == 1 and model.ainvoke.await_count == 3
 
 
 @pytest.mark.parametrize("finish", ["stop", "length"])

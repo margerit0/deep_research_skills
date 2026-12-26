@@ -9,7 +9,7 @@ import httpx
 
 from deep_research.source_evidence import (
     SOURCE_LIMIT, WRITER_LIMIT, capture_source_evidence, fetch_report_source, merge_source_evidence,
-    record_source_evidence, writer_evidence_context, writer_evidence_payload,
+    record_source_evidence, report_evidence, writer_evidence_context, writer_evidence_payload,
 )
 from deep_research.submission_journal import state_digest
 
@@ -135,16 +135,17 @@ def test_source_and_writer_limits_mark_uncovered_text_without_mutating_evidence(
     payload = json.loads(context[context.index('{'):context.rindex('}') + 1])
     assert payload == writer_evidence_payload(records, sources)
     visible = payload["sources"]
-    assert [item["url"] for item in visible] == [item["url"] for item in records[1:4]]
+    assert [item["url"] for item in visible] == [item["url"] for item in records[1:]]
     assert all(item["text"] for item in visible)
     assert sum(len(item["text"]) for item in visible) == WRITER_LIMIT
-    assert payload["missing_source_text"] == [records[0]["url"], records[4]["url"]]
+    assert payload["missing_source_text"] == [records[0]["url"]]
     for item in visible[1:]:
         assert item["body_sha256"] == hashlib.sha256(body.encode()).hexdigest()
         assert item["text"] == body[item["start"]:item["end"]]
         assert item["truncated"]
-    assert visible[-1]["start"] == 1
-    assert visible[-1]["end"] == 1 + WRITER_LIMIT - SOURCE_LIMIT - len("Short excerpt")
+    assert visible[2]["start"] == 1
+    sizes = [len(item["text"]) for item in visible[1:]]
+    assert max(sizes) - min(sizes) <= 1
     assert records == original
 
 
@@ -160,8 +161,8 @@ def test_identical_page_fragment_span_does_not_consume_writer_budget_twice():
     sources = [{"url": item["url"]} for item in records]
     original = deepcopy(records)
     visible = writer_evidence_payload(records, sources)["sources"]
-    assert [item["url"] for item in visible] == [records[i]["url"] for i in (0, 2, 3)]
-    assert visible[1]["text"] == records[2]["text"]
+    assert sorted(item["url"] for item in visible) == sorted(records[i]["url"] for i in (0, 2, 3))
+    assert next(item for item in visible if item["url"] == records[2]["url"])["text"] == records[2]["text"]
     assert sum(len(item["text"]) for item in visible) == WRITER_LIMIT
     assert records == original
 
@@ -183,7 +184,7 @@ def test_extracted_section_stays_visible_when_earlier_pages_fill_writer_budget()
     del section["task_uses"]
     sources = [{"url": item["url"]} for item in [howto, pages[0], legacy]]
     archive = [howto, *pages, legacy]
-    assert section_url in writer_evidence_payload(archive, sources)["missing_source_text"]
+    assert writer_evidence_payload(archive, sources)["sources"][0]["url"] != section_url
 
     original = deepcopy([*archive, section])
     merged = merge_source_evidence(archive, [section], sources=sources)
@@ -207,6 +208,84 @@ def test_snippets_and_legacy_missing_sources_are_explicit():
     changed = deepcopy(current)
     changed["source_evidence"][0]["text"] = "Changed"
     assert state_digest(current) != state_digest(changed)
+
+
+def test_large_report_prioritizes_tasks_and_citations_with_exact_offsets():
+    urls = [f"https://a.test/{i}" for i in range(60)]
+    urls += ["https://docs.blue.test/guide", "https://docs.red.test/guide"]
+    records = [capture(url, "background " * 800 + "exact_setting = 42\n" + "tail " * 400)[0]
+               for url in urls]
+    state = {"sources": [{"url": url} for url in urls], "source_evidence": records,
+             "notes": [f"First task {urls[-1]}", f"Second task {urls[-2]}"],
+             "user_requirements": "Compare blue and red"}
+    original = deepcopy(records)
+    writing = report_evidence(state)
+    assert {item["url"] for item in writing["sources"][:2]} == set(urls[-2:])
+    assert urls[40] in writing["missing_source_text"]
+    cited = urls[16:60]
+    # A second version of one URL cannot evict another cited page.
+    records.extend(capture(cited[0], "version " * 1300))
+    report = "Check exact_setting [25].\n### 来源\n" + "\n".join(
+        f"[{i}] {url}" for i, url in enumerate(cited, 1)
+    ) + "\n[45] https://unaccepted.test"
+    audit = report_evidence(state, report)
+    assert {item["url"] for item in audit["sources"]} == set(cited)
+    assert sum(len(item["text"]) for item in audit["sources"]) == WRITER_LIMIT
+    located = next(item for item in audit["sources"] if item["url"] == urls[40])
+    assert located["start"] > 0 and "exact_setting" in located["text"]
+    assert located["text"] == records[40]["text"][located["start"]:located["end"]]
+    assert located["body_sha256"] == records[40]["body_sha256"] and located["truncated"]
+    assert records[:-1] == original
+
+
+def test_review_completes_table_and_keeps_overlapping_writer_text(monkeypatch):
+    from deep_research.report_review import SourcePassage, source_anchor, source_excerpt
+
+    monkeypatch.setattr("deep_research.source_evidence.WRITER_LIMIT", 8000)
+    table, cost, direct, other = [f"https://trial.test/{i}" for i in range(4)]
+    row = "| Agent | hooks, per-account folders, chat |"
+    table_body = "x" * 1979 + "\n" + row + "\n" + "z" * 2100
+    cost_body = "intro " + "." * 2390 + " separate_compute fees\n" + "." * 1700
+    records = (capture(table, table_body) + capture(cost, cost_body)
+               + capture(direct, "d" * 4000, retrieval="specified_url") + capture(other, "y" * 4000))
+    state = {"sources": [{"url": x["url"]} for x in records], "source_evidence": records,
+             "notes": [f"separate_compute [1]\n[1] {cost}"]}
+    original = deepcopy(records)
+    writing = report_evidence(state)
+    before = {item["url"]: item for item in writing["sources"]}
+    assert before[cost]["start"] == 1000 and row not in before[table]["text"]
+    draft = f"Agent [1]\nintro [2]\n### 来源\n[1] {table}\n[2] {cost}"
+    audit = report_evidence(state, draft)
+    selected = {item["url"]: item for item in audit["sources"]}
+    assert sum(len(item["text"]) for item in selected.values()) == 8000
+    assert selected[direct] == before[direct]
+    assert selected[cost]["text"] == cost_body[:3000]
+    assert selected[table]["text"].endswith(row)
+    number = audit["sources"].index(selected[table]) + 1
+    passage = SourcePassage(source_id=number, start_line=2, end_line=2)
+    anchor = source_anchor(passage, audit, "", None)
+    assert source_excerpt(anchor, audit) == row
+    assert anchor["start"] == table_body.index(row)
+    assert records == original and report_evidence(state) == writing
+
+    # No background budget remains when every other page is also protected.
+    full = report_evidence(state, draft + f"\n[3] {other}")
+    assert {item["url"] for item in full["sources"]} == set(before)
+    assert all(len(item["text"]) == 2000 for item in full["sources"])
+
+
+def test_review_prioritizes_smallest_missing_page_tail(monkeypatch):
+    monkeypatch.setattr("deep_research.source_evidence.WRITER_LIMIT", 6000)
+    urls = [f"https://trial.test/{i}" for i in range(3)]
+    records = [capture(url, "x" * size)[0] for url, size in zip(urls, (3700, 2500, 4000))]
+    state = {"sources": [{"url": url} for url in urls], "source_evidence": records}
+    draft = f"Claim [1][2]\n### 来源\n[1] {urls[0]}\n[2] {urls[1]}"
+    audit = report_evidence(state, draft)
+    selected = {item["url"]: item for item in audit["sources"]}
+    assert selected[urls[1]]["text"] == records[1]["text"]
+    assert not selected[urls[1]]["truncated"]
+    assert len(selected[urls[0]]["text"]) == 2000
+    assert len(selected[urls[2]]["text"]) == 1500
 
 
 def test_concurrent_and_nested_captures_do_not_leak():

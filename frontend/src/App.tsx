@@ -18,7 +18,16 @@ const WorkflowWorkspace = lazy(() =>
 
 export default function App() {
   const controller = useWorkspace()
-  const { state, thread, dispatch, storageError, demo, isLive } = controller
+  const {
+    state,
+    thread,
+    dispatch,
+    storageError,
+    storageFailureReason,
+    retryStorage,
+    demo,
+    isLive,
+  } = controller
   const [mobileOpen, setMobileOpen] = useState(false)
   const [workflowView, setWorkflowView] = useState(() =>
     window.location.hash.startsWith('#workflows'),
@@ -205,7 +214,14 @@ export default function App() {
             )}
             {storageError && (
               <p className="cw-storage-alert" role="status">
-                浏览器暂时无法保存本地会话；当前内容可继续使用，但刷新后可能丢失。
+                浏览器暂时无法保存本地会话：
+                {storageFailureReason === 'quota'
+                  ? '本地存储空间不足。'
+                  : '本地存储不可用，请检查浏览器是否允许此站点保存数据。'}
+                当前内容已保留在页面中，保存成功前不能发送新的研究请求。
+                <button type="button" onClick={retryStorage}>
+                  重新保存
+                </button>
               </p>
             )}
             <div className="cw-workarea">

@@ -189,6 +189,7 @@ def test_clarification_continues_same_thread_and_duplicate_input_is_a_noop(harne
     assert final["messages"][-1].type == "ai"
     assert final["sources"] == [SOURCE]
     assert final["notes"] == ["Valid finding [1]"]
+    assert "1500–2500" in h.writer.await_args.args[0][0].content
 
 
 def test_new_research_clears_all_reduced_channels_and_report(harness):
@@ -775,6 +776,7 @@ def test_review_outcome_is_checkpointed_and_duplicate_turn_never_rewrites(harnes
     assert full.review_report.await_count == h.writer.await_count == 2
     original_messages = h.writer.await_args_list[0].args[0]
     revised_messages = h.writer.await_args_list[1].args[0]
+    assert "1500–2500" not in original_messages[0].content
     assert revised_messages[:-1] == original_messages
     content = revised_messages[-1].content
     feedback, _ = json.JSONDecoder().raw_decode(content[content.index('{"candidate":'):])

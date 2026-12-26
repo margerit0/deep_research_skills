@@ -318,7 +318,7 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         or (
             review.get("error_type") == "ReportReviewFormatError"
             and (review.get("diagnostics") or {}).get("validation_error_types")
-            == ["incomplete_claim_support"]
+            in (["incomplete_claim_support"], ["json_invalid"])
         )
     )
     rejected = (

@@ -56,6 +56,11 @@ class CompressResearchFilterTests(unittest.TestCase):
                         tool_call_id="2",
                     ),
                     ToolMessage(
+                        content="TAVILY_RESULT_TEXT",
+                        name="tavily_search",
+                        tool_call_id="duplicate",
+                    ),
+                    ToolMessage(
                         content="REFLECTION_TEXT",
                         name="think_tool",
                         tool_call_id="3",
@@ -66,7 +71,9 @@ class CompressResearchFilterTests(unittest.TestCase):
             result = mod.compress_research(state)
 
         raw = "\n".join(result["raw_notes"])
-        self.assertIn("TAVILY_RESULT_TEXT", raw)
+        self.assertEqual(raw.count("TAVILY_RESULT_TEXT"), 2)
+        sent = mock_model.invoke.call_args.args[0]
+        self.assertEqual(sum(m.content == "TAVILY_RESULT_TEXT" for m in sent), 1)
         self.assertNotIn("SKILL_BODY_TEXT", raw)
         self.assertNotIn("REFLECTION_TEXT", raw)
         self.assertIn("规划阶段", raw)  # AIMessage 应保留
@@ -123,7 +130,10 @@ class SearchReuseTests(unittest.TestCase):
             search_call("retry", query), search_call("duplicate", query),
         ])
         last_round = AIMessage(content="", tool_calls=[
-            search_call("again", query), search_call("different", {**query, "max_results": 1}),
+            search_call("again", {"query": " site:example.com verification ", "topic": "general", "max_results": 3}),
+            search_call("different", {**query, "max_results": 1}),
+            search_call("news", {**query, "topic": "news"}),
+            search_call("changed", {"query": "site:example.com verification limits"}),
         ])
 
         with patch.object(mod, "_invoke_tool", side_effect=invoke_search) as search:
@@ -136,15 +146,16 @@ class SearchReuseTests(unittest.TestCase):
 
             history += [*retried["researcher_messages"], last_round]
             latest = mod.tool_node({**retried, "researcher_messages": history})
-            self.assertEqual(search.call_count, 3)
+            self.assertEqual(search.call_count, 5)
             self.assertEqual(len(latest["source_evidence"]), 1)
             messages = [*retried["researcher_messages"], *latest["researcher_messages"]]
-            self.assertEqual([msg.tool_call_id for msg in messages], ["retry", "duplicate", "again", "different"])
+            self.assertEqual([msg.tool_call_id for msg in messages],
+                             ["retry", "duplicate", "again", "different", "news", "changed"])
             self.assertTrue(all(msg.content == result for msg in messages))
 
             other_worker = mod.tool_node({"researcher_messages": [first]})
             self.assertEqual(other_worker["researcher_messages"][0].content, result)
-            self.assertEqual(search.call_count, 4)
+            self.assertEqual(search.call_count, 6)
 
 
 class PromptIntegrationTests(unittest.TestCase):

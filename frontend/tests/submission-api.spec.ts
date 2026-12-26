@@ -1154,9 +1154,21 @@ test('super agent: inbox restores two native researches and targets the inactive
 })
 
 test('report native: resume a timed-out review without rewriting or researching', async ({ page }, info) => {
+  await checkReviewRecovery(page, info, 'fail-excerpt-review')
+})
+
+test('report native: retry invalid JSON once and recover the same draft', async ({ page }, info) => {
+  await checkReviewRecovery(page, info, 'invalid-review-json')
+})
+
+async function checkReviewRecovery(
+  page: Page,
+  info: TestInfo,
+  failure: 'fail-excerpt-review' | 'invalid-review-json',
+) {
   const f = await fixture(page.request, info, false, false, true)
   try {
-    await f.pause('fail-excerpt-review')
+    await f.pause(failure)
     await f.release('worker-B')
     await page.goto('/')
     expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(f.id)
@@ -1179,15 +1191,17 @@ test('report native: resume a timed-out review without rewriting or researching'
     expect(originalState.research_status).toBe('partial')
     expect(originalState.report_reviews.at(-1)).toMatchObject({
       status: 'unavailable',
-      error_type: 'ReportReviewRequestError',
-      diagnostics: { http_status: 504 },
+      ...(failure === 'invalid-review-json'
+        ? { error_type: 'ReportReviewFormatError', diagnostics: { validation_error_types: ['json_invalid'] } }
+        : { error_type: 'ReportReviewRequestError', diagnostics: { http_status: 504 } }),
     })
     expect(original.tasks?.map((task) => task.status)).toEqual(['completed', 'completed'])
     expect(original.recovery.reason).toBe('retry_report_review')
     const before = await f.counts()
+    if (failure === 'invalid-review-json') expect(before['excerpt-review']).toBe(2)
     await f.stop()
     await f.start()
-    await f.release('fail-excerpt-review')
+    await f.release(failure)
     await page.reload()
     await expect(page.getByTestId('live-report')).toHaveCount(0)
     const retry = page.waitForRequest(
@@ -1222,7 +1236,7 @@ test('report native: resume a timed-out review without rewriting or researching'
   } finally {
     await f.finish()
   }
-})
+}
 
 test('report native: supplement survives source failure, interrupted acceptance and replay', async ({ page }, info) => {
   const f = await fixture(page.request, info, false, false, true, true)

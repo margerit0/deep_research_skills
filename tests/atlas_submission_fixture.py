@@ -216,6 +216,8 @@ def fixed_report(messages):
     excerpt_rejected = directory / "incomplete-excerpt-reviewed"
     if prompt.startswith("<Claim source excerpts>\n"):
         count("excerpt-review")
+        if waiting("invalid-review-json"):
+            return AIMessage(content='{"checks":', response_metadata={"finish_reason": "stop"})
         if waiting("fail-excerpt-review"):
             response = httpx.Response(504, request=httpx.Request("POST", "http://127.0.0.1/fixture"))
             raise InternalServerError("Fixture gateway timeout", response=response, body=None)

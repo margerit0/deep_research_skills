@@ -127,6 +127,63 @@ def test_existing_langchain_compression_retry_is_observed_without_extra_reads(ob
     assert all("delay_ms" not in e for e in seen if e["kind"] == "retry_wait")
 
 
+def test_summary_prioritizes_direct_and_top_hits_preserving_all_evidence(observed, monkeypatch):
+    from deep_research import page_summaries as pages
+    from deep_research.source_evidence import capture_source_evidence
+    state, _, seen = observed
+    monkeypatch.setattr(pages, "active_model_revision", lambda _: "priority-test")
+    items = {
+        f"https://example.org/{name}": {"title": name, "raw_content": name * 1700, "score": score}
+        for name, score in (("low", .3), ("high", .95), ("mid", .65), ("direct", .1))
+    }
+    items["https://example.org/direct"]["retrieval"] = "specified_url"
+    read = Mock(return_value="summary")
+    with capture_source_evidence() as recorded, activity.capture_activity(state, "supervisor_subgraph"):
+        results = pages.process_pages(items, read)
+    assert [item["url"] for item in recorded] == list(results) == list(items)
+    assert read.call_count == 3
+    assert "lowlow" in results["https://example.org/low"]["content"]
+    assert [item["content"] for item in list(results.values())[1:]] == ["summary"] * 3
+    assert sum(x.get("outcome") == "original" for x in seen) == 1
+    assert not any(x["kind"] == "failed" for x in seen)
+    assert pages.process_pages(items, read)["https://example.org/low"]["content"] == "summary"
+    assert read.call_count == 4
+
+
+@pytest.mark.parametrize("release_after", [1, 100])
+def test_summary_queue_wait_is_shared_and_within_deadline(observed, monkeypatch, release_after):
+    from deep_research import page_summaries as pages
+    from deep_research.source_evidence import capture_source_evidence
+
+    state, _, seen = observed
+    now = 0
+    waits = []
+
+    def acquire(*, timeout):
+        nonlocal now
+        waits.append(timeout)
+        now += min(timeout, max(0, release_after - now))
+        return now >= release_after
+
+    monkeypatch.setattr(pages, "time", SimpleNamespace(monotonic=lambda: now))
+    monkeypatch.setattr(pages, "_slots", SimpleNamespace(acquire=acquire, release=Mock()))
+    monkeypatch.setattr(pages, "TIMEOUT", 20)
+    monkeypatch.setattr(pages, "active_model_revision", lambda _: None)
+    items = {url: {"title": url, "raw_content": url * 150} for url in
+             ("https://first.test", "https://second.test")}
+    read = Mock(return_value="summary")
+    with capture_source_evidence() as recorded, activity.capture_activity(state, "supervisor_subgraph"):
+        results = pages.process_pages(items, read)
+    assert [item["url"] for item in recorded] == list(results) == list(items)
+    if release_after == 1:
+        assert waits == [2, 1] and read.call_count == 2
+        assert all(page["content"] == "summary" for page in results.values())
+    else:
+        assert waits == [2, 0] and not read.called
+        assert [event["reason"] for event in seen] == ["capacity", "capacity"]
+        assert all(items[url]["raw_content"] in page["content"] for url, page in results.items())
+
+
 def test_summary_recovers_from_503_with_status_without_repeating_search(observed, monkeypatch):
     from deep_research import page_summaries as pages
     state, _, seen = observed

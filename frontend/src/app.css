@@ -165,6 +165,15 @@ button {
   font-size: 12px;
   padding: 8px 18px;
 }
+#atlas-conversation-workspace .cw-storage-alert button {
+  margin-left: 8px;
+  padding: 5px 10px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
 
 #atlas-conversation-workspace .cw-live-text {
   white-space: pre-wrap;
