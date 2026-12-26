@@ -39,7 +39,7 @@ class ActivityRecorder:
         except Exception:
             self.journal, self.gap = None, True
 
-    def emit(self, call, kind, *, delay=0, reason=None):
+    def emit(self, call, kind, *, delay=0, reason=None, http_status=None, outcome=None, source_count=None):
         with self.lock:
             self.sequence += 1
             event = dict(version=1, id=str(uuid4()), **self.identity.public(),
@@ -53,7 +53,14 @@ class ActivityRecorder:
                 event["task_id"] = call.task_id
             if kind == "retry_wait" and delay is not None:
                 event["delay_ms"] = max(0, int(delay * 1000))
-            if reason in {"timeout", "connection", "validation", "unavailable", "cancelled"}:
+            if type(http_status) is int and 400 <= http_status <= 599:
+                event["http_status"] = http_status
+            if outcome in {"original", "cached", "fallback", "summarized", "saved", "paused"}:
+                event["outcome"] = outcome
+            if type(source_count) is int and source_count >= 0:
+                event["source_count"] = source_count
+            if reason in {"timeout", "connection", "validation", "unavailable", "cancelled",
+                          "auth", "quota", "rate_limit", "server", "incomplete", "invalid_request", "capacity"}:
                 event["reason"] = reason
             if self.journal:
                 try:
@@ -95,6 +102,41 @@ def capture_activity(state, node_id):
         _recorder.reset(token)
 
 
+class PageActivity:
+    """Close nested compatibility reads with their parent, even on timeout."""
+
+    def __init__(self):
+        self.parent = _recorder.get()
+        self.lock = threading.Lock()
+        self.active = {}
+        self.closed = False
+
+    def emit(self, call, kind, **details):
+        with self.lock:
+            if self.closed or not self.parent:
+                return
+            if kind in {"running", "retry_wait"}:
+                self.active[call.id] = call
+            else:
+                self.active.pop(call.id, None)
+            self.parent.emit(call, kind, **details)
+
+    @contextmanager
+    def capture(self):
+        token = _recorder.set(self)
+        try:
+            yield
+        finally:
+            _recorder.reset(token)
+
+    def close(self):
+        with self.lock:
+            self.closed = True
+            for call in self.active.values():
+                self.parent.emit(call, "failed", reason="timeout")
+            self.active.clear()
+
+
 @contextmanager
 def activity_tool(name):
     operation = {"tavily_search": "search"}.get(name, name)
@@ -105,10 +147,32 @@ def activity_tool(name):
         _tool.reset(token)
 
 
+def http_status(exc):
+    status = getattr(exc, "status_code", None)
+    if type(status) is not int:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status if type(status) is int and 400 <= status <= 599 else None
+
+
 def safe_reason(exc):
     name = type(exc).__name__.lower()
     if not isinstance(exc, Exception):
         return "cancelled"
+    code = http_status(exc)
+    if type(code) is int:
+        if getattr(exc, "code", None) in {"insufficient_quota", "billing_hard_limit_reached", "quota_exceeded"}:
+            return "quota"
+        if code in {401, 403}:
+            return "auth"
+        if code == 429:
+            return "rate_limit"
+        if code == 408:
+            return "timeout"
+        return "server" if code >= 500 else "invalid_request"
+    if name == "incompletemodelstream":
+        return "incomplete"
+    if name in {"validationerror", "outputparserexception", "jsondecodeerror"}:
+        return "validation"
     if "timeout" in name:
         return "timeout"
     if any(part in name for part in ("connection", "network", "protocol", "readerror")):
@@ -136,7 +200,7 @@ class CallStatus:
         try:
             yield
         except BaseException as exc:
-            self.emit("failed", reason=safe_reason(exc))
+            self.emit("failed", reason=safe_reason(exc), http_status=http_status(exc))
             raise
         else:
             self.emit("finished")
@@ -146,6 +210,12 @@ class CallStatus:
 
     def before_sleep(self, retry_state):
         self.retry(retry_state.next_action.sleep, safe_reason(retry_state.outcome.exception()))
+
+
+def task_progress(outcome, source_count):
+    call = CallStatus("tool", 1, "task_progress")
+    call.attempt = 1
+    call.emit("finished", outcome=outcome, source_count=source_count)
 
 
 def observe_runnable_retry(model, messages, options):

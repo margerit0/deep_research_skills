@@ -1,4 +1,6 @@
-import { lazy, Suspense, useEffect, useRef } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import type { LiveResearch } from '../data/liveSchema'
+import { activityCaption } from '../data/activityEvents'
 import type { WorkspaceController } from '../state/useWorkspace'
 import {
   currentLiveNode,
@@ -18,6 +20,59 @@ import { LazyReportCard } from './LazyReportCard'
 import { LiveReportDraft } from './LiveReportDraft'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
+
+function ResearchProgress({ run }: { run: LiveResearch }) {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const turn = run.turns.at(-1)
+  const log = run.activityLogs?.find(
+    (item) => item.runId === (run.execution?.run_id ?? turn?.runId),
+  )
+  if (
+    !log ||
+    log.sealed ||
+    log.gap ||
+    ['blocked', 'completed', 'interrupted'].includes(run.execution?.status ?? '')
+  )
+    return null
+  const entries = log.events.filter(
+    (e) => e.sequence > log.unconfirmedBefore && e.research_id === run.id && e.turn_id === turn?.id,
+  )
+  const last = entries.at(-1)
+  if (!last || !log.events.every((e, i) => e.sequence === i + 1)) return null
+  const latest = [...new Map(entries.map((e) => [e.call_id, e])).values()]
+  const active = latest
+    .filter((e) => e.kind === 'running')
+    .sort((a, b) => a.sequence - b.sequence)[0]
+  const pages = latest.filter((e) => e.operation === 'page_summary')
+  const paused = latest.filter((e) => e.outcome === 'paused')
+  const elapsed = active
+    ? Math.max(0, Math.floor((now - Date.parse(active.at) + active.elapsed_ms) / 1000))
+    : 0
+  return (
+    <>
+      <p className="cw-muted">
+        最近进度 {new Date(last.at).toLocaleTimeString('zh-CN', { hour12: false })}
+        {active && elapsed >= 10 ? ` · ${activityCaption(active)} · 已用 ${elapsed} 秒` : ''}
+        {pages.length
+          ? ` · 网页处理 ${pages.filter((e) => e.outcome).length}/${pages.length} · 回退原文 ${pages.filter((e) => e.outcome === 'fallback').length}`
+          : ''}
+      </p>
+      {paused.map((e) => (
+        <p role="status" key={e.id}>
+          {run.execution?.tasks?.find((t) => t.id === e.task_id)?.topic ??
+            run.events.find((t) => t.task_id === e.task_id && t.topic)?.topic ??
+            '研究任务'}
+          {' · '}
+          {activityCaption(e)}。同批任务结束后可在收件箱处理。
+        </p>
+      ))}
+    </>
+  )
+}
 
 export function ReportText({ children }: { children: string }) {
   return (
@@ -204,11 +259,13 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     run.turns.at(-1)?.proposal?.status === 'needs_input'
                       ? '请查看提案中的补充提示。'
                       : run.status === 'awaiting_input'
-                        ? run.execution?.tasks?.some((task) => task.status === 'awaiting_input')
-                          ? '请在下方回答待答子任务。'
-                          : run.turns.at(-1)?.proposal
-                            ? '等待你确认研究范围。'
-                            : '请在下方回答澄清问题，继续本轮研究。'
+                        ? run.execution?.tasks?.some((task) => task.recovery)
+                          ? '研究出现覆盖缺口，请打开任务选择恢复方式。'
+                          : run.execution?.tasks?.some((task) => task.status === 'awaiting_input')
+                            ? '请在下方回答待答子任务。'
+                            : run.turns.at(-1)?.proposal
+                              ? '等待你确认研究范围。'
+                              : '请在下方回答澄清问题，继续本轮研究。'
                         : run.turns.at(-1)?.transport === 'sending'
                           ? '正在提交研究问题…'
                           : run.status === 'running'
@@ -218,6 +275,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                               )?.caption ?? livePhaseText[run.phase])
                             : livePhaseText[run.phase]}
                   </p>
+                  {run.status === 'running' && run.phase === 'research' && (
+                    <ResearchProgress run={run} />
+                  )}
                   <button
                     type="button"
                     className="cw-open-graph"
@@ -243,6 +303,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                       </a>
                     )}
                     {task.question && <p>{task.question}</p>}
+                    {task.sources.length > 0 && <p>已保存 {task.sources.length} 个来源</p>}
                     {task.note && (
                       <details>
                         <summary>查看研究结论</summary>

@@ -336,6 +336,53 @@ async function configurable(page: Page) {
   return fake
 }
 
+test('balanced preset changes only eligible revisions before submission', async ({ page }) => {
+  const fake = await configurable(page)
+  fake.config.catalog!.balanced = { 'model-a': { RESEARCHER: 'model-b' } }
+  fake.config.catalog!.efforts = { 'model-a': 'xhigh', 'model-b': 'medium' }
+  await page.goto('/')
+  await page.getByRole('button', { name: '查看后端模型' }).click()
+  await page.getByRole('button', { name: /分角色平衡/ }).click()
+  await expect(page.getByRole('combobox', { name: '研究员模型', exact: true })).toHaveValue(
+    'model-b',
+  )
+  await expect(page.getByRole('combobox', { name: '最终报告模型' })).toHaveValue('model-a')
+  expect(fake.posts).toHaveLength(0)
+})
+
+for (const action of ['恢复此任务', '用已有材料继续']) {
+  test(`paused task requires an explicit action · ${action}`, async ({ page }) => {
+    const fake = await managedBackend(page)
+    await send(page)
+    await expect.poll(() => fake.posts.length).toBe(1)
+    const id = crypto.randomUUID()
+    fake.tasks.set(fake.posts[0].turn, [
+      {
+        id,
+        topic: '中断任务',
+        status: 'awaiting_input',
+        recovery: 'decision',
+        question: '模型暂时不可用',
+        note: null,
+        sources: [],
+        source_evidence: [],
+      },
+    ])
+    fake.clarify()
+    await refresh(page)
+    await page.getByRole('link', { name: '打开任务' }).click()
+    const detail = page.getByRole('dialog', { name: '任务详情' })
+    await expect(detail.getByRole('textbox')).toHaveCount(0)
+    await detail.getByRole('button', { name: action }).click()
+    await expect.poll(() => fake.posts.length).toBe(2)
+    expect(fake.posts[1].body).toMatchObject({
+      task_id: id,
+      text: action,
+      expected_turn_id: fake.posts[0].turn,
+    })
+  })
+}
+
 async function choose(page: Page) {
   await page.getByRole('button', { name: '查看后端模型' }).click()
   await page.getByRole('combobox', { name: '研究员模型', exact: true }).selectOption('model-b')

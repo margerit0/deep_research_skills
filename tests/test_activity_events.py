@@ -127,6 +127,21 @@ def test_existing_langchain_compression_retry_is_observed_without_extra_reads(ob
     assert all("delay_ms" not in e for e in seen if e["kind"] == "retry_wait")
 
 
+def test_summary_recovers_from_503_with_status_without_repeating_search(observed, monkeypatch):
+    from deep_research import page_summaries as pages
+    state, _, seen = observed
+    monkeypatch.setattr(pages, "active_model_revision", lambda _: None)
+    response = httpx.Response(503, request=httpx.Request("GET", "https://private.invalid"))
+    read = Mock(side_effect=[httpx.HTTPStatusError("PRIVATE", request=response.request, response=response), "ok"])
+    with activity.capture_activity(state, "supervisor_subgraph"):
+        result = pages.process_pages({"url": {"title": "a", "raw_content": "x"*2000}}, read, attempts=2)
+    assert result["url"]["content"] == "ok" and read.call_count == 2
+    assert [x["kind"] for x in seen] == ["running", "failed", "retry_wait", "running", "finished"]
+    assert seen[1]["http_status"] == 503 and seen[1]["reason"] == "server"
+    assert seen[-1]["outcome"] == "summarized" and seen[-1]["attempt"] == 2
+    assert "private" not in json.dumps(seen).lower()
+
+
 def test_activity_api_is_isolated_and_read_only(observed):
     from deep_research import atlas_api
     state, identity, seen = observed

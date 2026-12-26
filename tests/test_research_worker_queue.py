@@ -77,6 +77,29 @@ def wait_until(check, timeout=15):
         time.sleep(0.025)
 
 
+def test_progress_rejects_expired_worker_and_keeps_confirmed_sources(tmp_path):
+    from deep_research.research_worker_queue import claim_next
+    from deep_research.submission_journal import SubmissionConflict
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "r", "text": "query"})
+    tasks = ResearchTasks(journal, "thread", record, {})
+    call = {"id": "A", "name": "ConductResearch", "args": {"research_topic": "A"}}
+    tasks.save_decision(1, AIMessage(content="", tool_calls=[call]), [call])
+    task = tasks.task_id(1, "A")
+    job = enqueue(tasks, task, {}, 1)
+    assert claim_next(journal)["task_id"] == task
+    progress = {"sources": [{"url": "https://example.com", "title": "a"}], "source_evidence": []}
+    tasks.save_progress(task, progress, job_id=job)
+    with journal.connection() as db:
+        db.execute("UPDATE research_worker_jobs SET lease_until=0 WHERE id=?", (job,))
+    with pytest.raises(SubmissionConflict):
+        tasks.save_progress(task, {"sources": [], "source_evidence": []}, job_id=job)
+    assert delivery(journal, job) == ("receipt_unknown", {})
+    item, = read_tasks(journal, "thread", "r")
+    assert item["sources"] == progress["sources"] and item["status"] == "receipt_unknown"
+    assert claim_next(journal) is None
+
+
 def test_processes_compete_under_one_quota_and_preserve_receipts(tmp_path):
     journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
     state = {"research_brief": "Get evidence", "research_iterations": 1}

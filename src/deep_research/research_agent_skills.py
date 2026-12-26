@@ -24,9 +24,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from deep_research.model_config import get_chat_model, get_agent_rate_limiter
-from deep_research.model_transport import invoke_with_stream_retry, is_grok_model
+from deep_research.model_transport import invoke_with_stream_retry, is_compatible_model
 from deep_research.run_configuration import selected_model
 from deep_research.research_events import emit_research_event
+from deep_research.research_tasks import pause_transient_read, save_search_progress
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, requirements_context, source_scope,
 )
@@ -75,11 +76,11 @@ _agent_rate_limiter = get_agent_rate_limiter()
 
 model = get_chat_model("RESEARCHER", rate_limiter=_agent_rate_limiter)
 model_with_tools = model.bind_tools(tools)
-# Grok 在读取层统一重试；其他模型保留压缩节点原有预算。
+# 兼容模型由读取层统一管理预算。
 compress_model = get_chat_model(
     "COMPRESSION", max_tokens=32000, rate_limiter=_agent_rate_limiter
 )
-if not is_grok_model(compress_model):
+if not is_compatible_model(compress_model):
     compress_model = compress_model.with_retry(stop_after_attempt=3, wait_exponential_jitter=True)
 
 # 只有 tavily_search 的 ToolMessage 进 raw_notes；
@@ -180,7 +181,29 @@ def prepare_requirements(state: ResearcherState) -> Command:
                     "以下是方法论，不是研究证据；其中默认查询、来源和停止策略服从用户要求。\n"
                     + "\n\n".join(bodies), name="loaded_methodology",
         )]
-    return Command(goto="llm_call", update=update)
+    return Command(goto="compress_research" if state.get("resume_compression") else "llm_call", update=update)
+
+
+DECISION_SEARCH_CHARS = 24000
+
+
+def decision_messages(messages):
+    """Keep the original transcript for compression and only trim the decision view."""
+    searches = [m for m in messages if isinstance(m, ToolMessage) and m.name == "tavily_search"]
+    if sum(len(message_text(m.content)) for m in searches) <= DECISION_SEARCH_CHARS:
+        return list(messages)
+    remaining = DECISION_SEARCH_CHARS
+    excerpts = {}
+    for index, message in enumerate(searches):
+        body = message_text(message.content)
+        allowance = remaining // (len(searches) - index)
+        if len(body) > allowance:
+            links = "\n".join(f"URL: {s['url']}" for s in extract_search_sources(body))
+            label = "\n[决策摘录，完整来源已另存，不能推断未展示的内容]\n" + links
+            body = body[:max(0, allowance - len(label))] + label[:allowance]
+        remaining -= len(body)
+        excerpts[id(message)] = message.model_copy(update={"content": body})
+    return [excerpts.get(id(m), m) for m in messages]
 
 
 def llm_call(state: ResearcherState):
@@ -198,10 +221,11 @@ def llm_call(state: ResearcherState):
                     ) + requirements_context(state)
                 )
             ]
-            + state["researcher_messages"],
+            + decision_messages(state["researcher_messages"]),
         )
-    except Exception:
+    except Exception as exc:
         emit_research_event("model_failed")
+        pause_transient_read(state, "decision", exc)
         raise
     emit_research_event("model_finished")
     return {"researcher_messages": [response]}
@@ -211,6 +235,7 @@ def tool_node(state: ResearcherState):
     """执行上一条 LLM 响应中的所有工具调用。"""
     tool_calls = state["researcher_messages"][-1].tool_calls
     search_results = dict(state.get("successful_searches", {}))
+    tool_ids = dict(state.get("search_call_ids", {}))
 
     tool_outputs = []
     evidence = []
@@ -240,6 +265,14 @@ def tool_node(state: ResearcherState):
             evidence.extend(captured)
             if key is not None and extract_search_sources(message_text(observation)):
                 search_results[key] = observation
+                tool_ids[key] = tc["id"]
+                confirmed = allowed_sources(merge_sources(
+                    state.get("sources", []),
+                    *[extract_search_sources(message_text(value)) for value in search_results.values()],
+                ), constraints)
+                save_search_progress(confirmed, merge_source_evidence(
+                    state.get("source_evidence", []), evidence, sources=confirmed,
+                ), dict(search_results), dict(tool_ids))
         tool_outputs.append(ToolMessage(content=observation, name=name, tool_call_id=tc["id"]))
     sources = merge_sources(state.get("sources", []), *[
         extract_search_sources(message_text(message.content))
@@ -247,6 +280,7 @@ def tool_node(state: ResearcherState):
     ])
     sources = allowed_sources(sources, constraints)
     return {"researcher_messages": tool_outputs, "sources": sources, "successful_searches": search_results,
+            "search_call_ids": tool_ids,
             "source_evidence": merge_source_evidence(
                 state.get("source_evidence", []), evidence, sources=sources)}
 
@@ -301,6 +335,8 @@ def compress_research(state: ResearcherState) -> dict:
         response = invoke_with_stream_retry(selected, messages)
     except Exception as exc:
         log_node_failure(logger, "compress_research", exc)
+        if not state.get("accept_partial"):
+            pause_transient_read(state, "compression", exc)
         compressed = ""
     else:
         compressed = message_text(response.content)

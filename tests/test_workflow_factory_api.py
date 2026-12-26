@@ -4,6 +4,7 @@ import json
 import os
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -425,6 +426,16 @@ def test_native_unsafe_research_checkpoint_is_not_resumed(native):
     checkpoint = f.state(s)
     f.stop()
     f.start()
+    # A recorded round can resume its parent while skipping unknown deliveries.
+    # Exercise the unsafe case by invalidating the persisted input binding.
+    intact = f.get(s["path"])
+    assert intact["recovery"]["reason"] == "continue_without_unknown_tasks"
+    assert intact["tasks"][0]["status"] == "receipt_unknown"
+    with sqlite3.connect(f.directory / "submissions.sqlite3") as db:
+        assert db.execute(
+            "UPDATE research_rounds SET input_hash='incompatible' WHERE thread_id=? AND iteration=1",
+            (s["thread"],),
+        ).rowcount == 1
     receipt = f.get(s["path"])
     assert receipt["recovery"] == {
         "allowed": False,

@@ -369,6 +369,12 @@ async def final_report_generation(state: AgentState):
                    else "以下为派生研究笔记，需与附带原文核对：\n" + "\n".join(notes))
             )
         prompt += requirements_context(state)
+        if any(error["code"] in {"researcher_failed", "research_incomplete", "researcher_receipt_unknown"}
+               for error in errors):
+            prompt += (
+                "\n部分委派未完整交付。逐一核对简报中的研究对象，明确说明仍然缺失的对象或维度。"
+                "如果对比任一方的材料不足，只列可核实的事实和缺口，不作优劣排名或选型结论。"
+            )
         if not notes:
             prompt += (
                 "\n研究笔记压缩未完成。直接使用附带的实际来源正文。"

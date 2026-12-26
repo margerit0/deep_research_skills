@@ -17,6 +17,7 @@ from deep_research.activity_events import CallStatus, observe_runnable_retry, sa
 
 
 GROK_MODEL_ATTEMPTS = 4
+RESEARCH_READ_ATTEMPTS = 4
 TRANSIENT_STREAM_ERROR_CODES = {"timeout", "request_timeout", "overloaded", "server_error", "internal_server_error"}
 
 
@@ -40,21 +41,52 @@ def is_responses_model(model):
     return getattr(model, "use_responses_api", None) is True
 
 
+def is_compatible_model(model):
+    while isinstance(model, RunnableBindingBase):
+        model = model.bound
+    return isinstance(model, ChatOpenAI)
+
+
+def complete_research_message(model, response):
+    if not is_compatible_model(model):
+        return response
+    metadata = response.response_metadata
+    if metadata.get("finish_reason") in {"length", "content_filter"} or (
+        metadata.get("status") == "incomplete" and
+        (metadata.get("incomplete_details") or {}).get("reason") in {"max_output_tokens", "content_filter"}
+    ):
+        raise ValueError("Research response stopped by an output constraint")
+    complete = (metadata.get("status") == "completed" if is_responses_model(model)
+                else metadata.get("finish_reason") in {"stop", "tool_calls", "function_call"})
+    if not complete or response.invalid_tool_calls:
+        raise IncompleteModelStream("Incomplete buffered research response")
+    return response
+
+
 def retryable_model_read(exc):
-    if isinstance(exc, (APIConnectionError, httpx.NetworkError, httpx.TimeoutException,
+    if isinstance(exc, (ConnectionError, TimeoutError, APIConnectionError, httpx.NetworkError, httpx.TimeoutException,
                         httpx.RemoteProtocolError, IncompleteModelStream)):
         return True
     # LangChain raises these when an SSE body closes without yielding any chunks.
     if type(exc) is ValueError and str(exc) in {"No generations found in stream.", "No generation chunks were returned"}:
         return True
     code = getattr(exc, "code", None)
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        return status in {408, 409, 429} or 500 <= status < 600
     if isinstance(exc, APIStatusError):
-        return code != "insufficient_quota" and (exc.status_code in {408, 409, 429} or 500 <= exc.status_code < 600)
+        return code not in {"insufficient_quota", "billing_hard_limit_reached", "quota_exceeded"} and (
+            exc.status_code in {408, 409, 429} or 500 <= exc.status_code < 600
+        )
     return isinstance(exc, APIError) and isinstance(code, str) and code in TRANSIENT_STREAM_ERROR_CODES
 
 
 def grok_retry_options(*, retryable=retryable_model_read):
-    return dict(stop=stop_after_attempt(GROK_MODEL_ATTEMPTS),
+    return research_retry_options(GROK_MODEL_ATTEMPTS, retryable)
+
+
+def research_retry_options(attempts, retryable=retryable_model_read):
+    return dict(stop=stop_after_attempt(attempts),
                 retry=retry_if_exception(retryable),
                 wait=wait_exponential_jitter(initial=1, max=8), reraise=True)
 
@@ -89,6 +121,12 @@ def invoke_with_stream_retry(model, messages):
     if not is_grok_model(model):
         if observed := observe_runnable_retry(model, messages, options):
             return observed()
+        if is_compatible_model(model):
+            status = CallStatus("model", RESEARCH_READ_ATTEMPTS)
+            def read():
+                with status.reading():
+                    return complete_research_message(model, model.invoke(messages, **options))
+            return Retrying(**research_retry_options(status.maximum), before_sleep=status.before_sleep)(read)
         return retry_grok_read(model, lambda: model.invoke(messages, **options))
     return retry_grok_read(model, lambda: complete_grok_message(model.invoke(messages, **options)))
 
@@ -105,6 +143,16 @@ async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None):
 
         return await AsyncRetrying(**grok_retry_options(), before_sleep=status.before_sleep)(read)
 
+    if before_attempt is None and is_compatible_model(model):
+        status = CallStatus("model", RESEARCH_READ_ATTEMPTS)
+        async def read_research():
+            with status.reading():
+                response = await model.ainvoke(messages, **streaming_options(model))
+                return complete_research_message(model, response)
+        return await AsyncRetrying(
+            **research_retry_options(status.maximum),
+            sleep=asyncio.sleep, before_sleep=status.before_sleep,
+        )(read_research)
     status = CallStatus("model", 2)
     for attempt in range(2):
         if before_attempt is not None:

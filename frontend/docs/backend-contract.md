@@ -6,7 +6,13 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 `GET /atlas/config` 的 `activity_events_version: 1` 声明独立的 `atlas.activity_event`，与现有事件共用原生 `custom` SSE。`activity_event_replay_version: 1` 声明 GET `/atlas/threads/{thread_id}/runs/{run_id}/activity-events`，分页参数及返回 envelope 沿用研究事件回放，日志和序号独立。旧服务未声明能力时，工作台继续展示原有阶段状态。
 
-事件包含 `version: 1`、事件 UUID `id`、`thread_id/research_id/turn_id/run_id`、单调 `sequence`、UTC `at`、父节点 `node_id`、调用 UUID `call_id`、可选研究员 `task_id`。`category` 为 `model/tool`，`operation` 为 `model_request/search/read_page/load_skill/think_tool/tool_call/report_generation`，`kind` 为 `running/retry_wait/finished/failed`。数值字段为含首次请求的 `attempt`、该逻辑调用上限 `max_attempts` 和调用累计 `elapsed_ms`；退避等待可包含 `delay_ms`，安全原因只允许 `timeout/connection/validation/unavailable/cancelled`。已知等待时长来自实际重试器，未知时不显示秒数。
+事件包含 `version: 1`、事件 UUID `id`、`thread_id/research_id/turn_id/run_id`、单调 `sequence`、UTC `at`、父节点 `node_id`、调用 UUID `call_id`、可选研究员 `task_id`。`category` 为 `model/tool`，`operation` 为 `model_request/search/read_page/load_skill/think_tool/tool_call/report_generation/page_summary/task_progress`，`kind` 为 `running/retry_wait/finished/failed`。数值字段为含首次请求的 `attempt`、该逻辑调用上限 `max_attempts` 和调用累计 `elapsed_ms`。退避等待可包含 `delay_ms`，安全原因允许 `timeout/connection/validation/unavailable/cancelled/auth/quota/rate_limit/server/invalid_request/incomplete/capacity`，可选 `http_status` 为 400–599。已知等待时长来自实际重试器，未知时不显示秒数。
+
+`page_summary` 按页记录 `outcome`。成功摘要为 `summarized`，复用为 `cached`，直接采用原文为 `original`，调用失败、超时或队列满后回退原文为 `fallback`。缓存、原文直用和进度记录不计为模型请求。`task_progress` 的 `saved/paused` 对应已提交的来源数 `source_count`。回放日志中的摘要与进度只用于观察，恢复权限以任务回执为准。旧版严格校验事件的工作台需同步刷新。
+
+托管任务因临时模型故障暂停后，回执为 `status=awaiting_input`，附 `recovery=decision` 或 `compression`。本次执行结束后从任务详情发起普通的定向补答提交，保持原 `research_id`、目标 `task_id`、最新 `expected_turn_id`，使用新 turn。仅接受固定文本「恢复此任务」和「用已有材料继续」。其他文本返回 409 `invalid_task_recovery`。控制操作不进入报告补答证据。选择恢复只继续原决策或压缩，选择已有材料会标记覆盖缺口，缺少材料时跳过任务。未带 `recovery` 的待答任务继续接受普通补答。
+
+模型目录可附 `balanced` 和 `efforts`。前者按原 xhigh 修订 ID、角色映射到可选修订 ID，后者标明对应思考强度。仅在新研究中显式选择后使用，提交仍采用原 `selection.models`。旧目录、历史检查点和默认选择均兼容。
 
 工作台显示的重试轮次为 `attempt - 1`，与研究轮次、提交恢复 attempt 和报告修订分开。次数记录应用层读取；已配置的 LangChain 压缩重试逐次观察，供应商 SDK 内部未公开的自动重试不推算。日志先提交再发送；观察或存储故障不改变调用预算和错误传播。前端按执行归属及 UUID/序号去重并持久化，刷新与回放只观察已有 run。只允许当前 run、业务运行中且记录连续可信的调用覆盖节点状态；旧捕获、缺口、已关闭捕获、结束或中断状态仅保留历史。事件不包含输入、模型推理、工具正文、网关地址、凭据或供应商异常正文。
 

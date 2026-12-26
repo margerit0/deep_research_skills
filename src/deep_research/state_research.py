@@ -38,6 +38,9 @@ class ResearcherState(TypedDict):
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
     successful_searches: dict[str, str]
+    search_call_ids: dict[str, str]
+    resume_compression: bool
+    accept_partial: bool
     planned_clarification_question: str
     clarification_question: str
     evidence_missing: bool

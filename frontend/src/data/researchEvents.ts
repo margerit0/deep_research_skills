@@ -31,6 +31,7 @@ export const researchTaskPresentation = {
 } as const satisfies Record<string, { status: NodeStatus; caption: string }>
 
 export function taskStatusCaption(task: NonNullable<SubmissionReceipt['tasks']>[number]) {
+  if (task.recovery) return '覆盖缺口 · 等待恢复'
   if (task.queue_status === 'waiting_for_quota') return '已排队，等待 Worker 配额'
   if (task.queue_status === 'queued') return '已排队，等待 Worker 领取'
   return researchTaskPresentation[task.status].caption
@@ -87,8 +88,11 @@ export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
     const status: NodeStatus =
       recorded?.status ??
       (completed ? 'completed' : failed ? 'failed' : stillResearching ? 'running' : 'partial')
-    const caption =
-      recorded?.caption ?? (status === 'partial' || !last ? '完成状态未确认' : labels[last.kind])
+    const caption = receipt
+      ? taskStatusCaption(receipt)
+      : status === 'partial' || !last
+        ? '完成状态未确认'
+        : labels[last.kind]
     const sourceEvents = events.filter((event) => event.sources?.length)
     const sources = new Map(
       sourceEvents.flatMap((event) =>

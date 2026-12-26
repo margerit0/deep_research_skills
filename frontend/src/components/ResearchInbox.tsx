@@ -31,7 +31,32 @@ function TaskDetail({ entry, controller }: { entry: Entry; controller: Workspace
       </p>
       <h3>{task.topic}</h3>
       {task.question && <p>{task.question}</p>}
-      {task.status === 'awaiting_input' && canReply && (
+      {task.recovery && task.status === 'awaiting_input' && canReply && (
+        <div>
+          {['恢复此任务', '用已有材料继续'].map((action) => (
+            <button
+              type="button"
+              className="cw-quiet"
+              key={action}
+              disabled={
+                sending || storageError || !live.connection.config || sync?.state !== 'ready'
+              }
+              onClick={async () => {
+                setSending(true)
+                try {
+                  await live.replyToTask(thread.id, research.id, task.id, action)
+                } finally {
+                  setSending(false)
+                }
+              }}
+            >
+              {action}
+            </button>
+          ))}
+          {sync?.message && <p role="status">{sync.message}</p>}
+        </div>
+      )}
+      {!task.recovery && task.status === 'awaiting_input' && canReply && (
         <form
           onSubmit={async (event) => {
             event.preventDefault()

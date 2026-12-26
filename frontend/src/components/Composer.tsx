@@ -13,12 +13,14 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
     lastLive?.execution?.tasks?.filter((task) => task.status === 'awaiting_input') ?? []
   const [selectedTask, setSelectedTask] = useState('')
   const taskId = pending.find((task) => task.id === selectedTask)?.id ?? pending[0]?.id
+  const recovery = pending.find((task) => task.id === taskId)?.recovery
   const liveBusy =
     isLive &&
     (lastLive?.status === 'running' ||
       (lastLive?.execution && lastLive.execution.status !== 'completed') ||
       (lastLive && live.sync[thread.id]?.state !== 'ready'))
   const canSend =
+    !recovery &&
     !demo.active &&
     (!isLive ||
       (!!live.connection.config &&
@@ -64,7 +66,9 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
             : isLive
               ? lastLive?.status === 'awaiting_input'
                 ? taskId
-                  ? '回答待答子任务'
+                  ? recovery
+                    ? '请打开任务选择恢复方式'
+                    : '回答待答子任务'
                   : lastLive.turns.at(-1)?.proposal
                     ? '发送修改意见后将更新提案'
                     : '回答澄清问题，继续本轮研究'
@@ -137,7 +141,7 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
           name="message"
           rows={3}
           maxLength={2000}
-          readOnly={demo.active}
+          readOnly={demo.active || !!recovery}
           value={
             demo.active && demo.scene.id === 'prompt'
               ? demoPrompt.slice(
@@ -150,7 +154,9 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
             isLive
               ? lastLive?.status === 'awaiting_input'
                 ? taskId
-                  ? `回答 ${pending.find((task) => task.id === taskId)?.topic} 的问题…`
+                  ? recovery
+                    ? '在任务详情中恢复或使用已有材料继续'
+                    : `回答 ${pending.find((task) => task.id === taskId)?.topic} 的问题…`
                   : lastLive.turns.at(-1)?.proposal
                     ? '修改研究方向或补充对象线索…'
                     : '回答研究助手的澄清问题…'

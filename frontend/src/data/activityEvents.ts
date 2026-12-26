@@ -24,13 +24,33 @@ export const activityEventSchema = z
       'think_tool',
       'tool_call',
       'report_generation',
+      'page_summary',
+      'task_progress',
     ]),
     kind: z.enum(['running', 'retry_wait', 'finished', 'failed']),
     attempt: z.number().int().positive().max(6),
     max_attempts: z.number().int().positive().max(6),
     elapsed_ms: z.number().int().nonnegative(),
     delay_ms: z.number().int().nonnegative().optional(),
-    reason: z.enum(['timeout', 'connection', 'validation', 'unavailable', 'cancelled']).optional(),
+    http_status: z.number().int().min(400).max(599).optional(),
+    source_count: z.number().int().nonnegative().optional(),
+    outcome: z.enum(['original', 'cached', 'fallback', 'summarized', 'saved', 'paused']).optional(),
+    reason: z
+      .enum([
+        'timeout',
+        'connection',
+        'validation',
+        'unavailable',
+        'cancelled',
+        'auth',
+        'quota',
+        'rate_limit',
+        'server',
+        'invalid_request',
+        'incomplete',
+        'capacity',
+      ])
+      .optional(),
   })
   .refine((e) => e.attempt <= e.max_attempts && (e.kind !== 'retry_wait' || e.attempt > 1))
 export type ActivityEvent = z.infer<typeof activityEventSchema>
@@ -54,6 +74,8 @@ const operations: Record<ActivityEvent['operation'], string> = {
   think_tool: '进度检查工具',
   tool_call: '工具',
   report_generation: '报告模型',
+  page_summary: '网页摘要',
+  task_progress: '任务进度',
 }
 const reasons = {
   timeout: '请求超时',
@@ -61,9 +83,21 @@ const reasons = {
   validation: '结果校验未通过',
   unavailable: '请求未成功',
   cancelled: '调用已中断',
+  server: '服务端异常',
+  auth: '鉴权失败',
+  quota: '配额耗尽',
+  rate_limit: '请求限流',
+  invalid_request: '请求被拒绝',
+  incomplete: '输出不完整',
+  capacity: '摘要队列已满',
 }
 
 export function activityCaption(event: ActivityEvent) {
+  if (event.operation === 'task_progress')
+    return `${event.outcome === 'paused' ? '覆盖缺口 · 等待恢复' : '检索进度'} · 已保存 ${event.source_count ?? 0} 个来源`
+  if (event.outcome === 'original') return '直接采用网页原文'
+  if (event.outcome === 'cached') return '复用网页摘要'
+  if (event.outcome === 'fallback') return '摘要未完成 · 已回退原文'
   const operation = operations[event.operation]
   const retry = event.attempt > 1 ? ` · 第 ${event.attempt - 1} 轮重试` : ''
   if (event.kind === 'retry_wait')
@@ -94,13 +128,27 @@ export function nodeActivity(
       activityCaption(e),
       [
         `已用 ${(e.elapsed_ms / 1000).toFixed(1)} 秒`,
-        `最多 ${e.max_attempts} 次应用层请求`,
+        e.operation === 'task_progress' || ['cached', 'original'].includes(e.outcome ?? '')
+          ? ''
+          : `最多 ${e.max_attempts} 次应用层请求`,
+        e.http_status ? `HTTP ${e.http_status}` : '',
         e.reason ? reasons[e.reason] : '',
       ]
         .filter(Boolean)
         .join(' · '),
     ])
   const log = logs.find((l) => l.runId === currentRun)
+  const summaries =
+    log?.events.filter((e) => belongs(e) && e.operation === 'page_summary' && e.outcome) ?? []
+  if (summaries.length) {
+    const count = (outcome: ActivityEvent['outcome']) =>
+      summaries.filter((e) => e.outcome === outcome).length
+    timeline.push([
+      '汇总',
+      '本次网页处理',
+      `摘要完成 ${count('summarized')} · 复用 ${count('cached')} · 直接取原文 ${count('original')} · 回退原文 ${count('fallback')}`,
+    ])
+  }
   if (
     !log ||
     run?.status !== 'running' ||

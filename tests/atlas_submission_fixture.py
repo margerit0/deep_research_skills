@@ -134,6 +134,11 @@ def research(messages):
             return AIMessage(content="", tool_calls=[
                 {"id": f"search-{topic}", "name": "tavily_search", "args": {"query": topic}}
             ])
+        if topic == "A" and waiting("decision-outage"):
+            raise InternalServerError(
+                "fixture outage", response=httpx.Response(503, request=httpx.Request("POST", "https://fixture.invalid")),
+                body={"code": "server_error"},
+            )
         if topic == "A" and (directory / "probe-A-question").exists():
             rejection = next((m for m in messages if isinstance(m, ToolMessage)
                               and m.tool_call_id == "unplanned-question-A"), None)

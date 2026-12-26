@@ -49,6 +49,8 @@ OpenAI、Anthropic 或任意 OpenAI 兼容网关 (如 ModelScope 上的 Qwen、O
 
 import os
 import threading
+import time
+from contextvars import ContextVar
 from typing import Optional, get_args
 
 import httpx
@@ -80,6 +82,37 @@ def _role_or_global(role_upper: str, suffix: str) -> Optional[str]:
 
 _agent_rate_limiter: Optional[InMemoryRateLimiter] = None
 _agent_rate_limiter_lock = threading.Lock()
+summary_deadline = ContextVar("summary_deadline", default=None)
+
+
+class AgentRateLimiter(InMemoryRateLimiter):
+    """Keep the shared token bucket and give waiting decisions priority over page work."""
+
+    def __init__(self, **options):
+        super().__init__(**options)
+        self._priority_lock = threading.Lock()
+        self._waiting = 0
+
+    def acquire(self, *, blocking=True):
+        deadline = summary_deadline.get()
+        if deadline is None:
+            with self._priority_lock:
+                self._waiting += 1
+            try:
+                return super().acquire(blocking=blocking)
+            finally:
+                with self._priority_lock:
+                    self._waiting -= 1
+        while time.monotonic() < deadline:
+            with self._priority_lock:
+                if not self._waiting and super().acquire(blocking=False):
+                    return True
+            if not blocking:
+                return False
+            time.sleep(self.check_every_n_seconds)
+        raise TimeoutError("Summary expired before model admission")
+
+
 _model_snapshots: dict[str, dict] = {}
 MODEL_ROLES = ("SCOPING", "SUPERVISOR", "RESEARCHER", "SUMMARIZATION", "COMPRESSION", "FINAL_REPORT")
 
@@ -125,7 +158,7 @@ def get_agent_rate_limiter() -> Optional[InMemoryRateLimiter]:
         if rpm > 0:
             with _agent_rate_limiter_lock:
                 if _agent_rate_limiter is None:
-                    _agent_rate_limiter = InMemoryRateLimiter(
+                    _agent_rate_limiter = AgentRateLimiter(
                         requests_per_second=rpm / 60.0,
                         check_every_n_seconds=0.1,
                         max_bucket_size=1,
@@ -188,8 +221,11 @@ def get_chat_model(
         "model_provider": _role_or_global(role_upper, "PROVIDER") or "openai",
         "temperature": temperature,
     }
-    if role_upper == "SCOPING":
-        kwargs["max_retries"] = 0  # Shared decision budget owns all transport attempts.
+    if role_upper == "SCOPING" or (
+        role_upper in {"SUPERVISOR", "RESEARCHER", "COMPRESSION", "SUMMARIZATION"}
+        and kwargs["model_provider"] in {"openai", "openai-responses", "xai"}
+    ):
+        kwargs["max_retries"] = 0  # The application owns the read budget.
     base_url = _role_or_global(role_upper, "BASE_URL")
     if base_url:
         kwargs["base_url"] = base_url

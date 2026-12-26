@@ -212,19 +212,9 @@ class CompressModelRetryTests(unittest.TestCase):
     抖动可自愈, 不让一次失败拖垮整个 research 节点.
     """
 
-    def test_compress_model_wrapped_with_retry(self):
-        """Structural: production wiring uses langchain RunnableRetry, 3 attempts."""
-        from langchain_core.runnables.retry import RunnableRetry
-
+    def test_compress_model_uses_application_budget(self):
         from deep_research import research_agent_skills as mod
-
-        self.assertIsInstance(
-            mod.compress_model,
-            RunnableRetry,
-            "compress_model 应通过 .with_retry() 包成 RunnableRetry",
-        )
-        self.assertEqual(mod.compress_model.max_attempt_number, 3)
-        self.assertTrue(mod.compress_model.wait_exponential_jitter)
+        self.assertEqual(mod.compress_model.max_retries, 0)
 
     def test_retry_recovers_from_transient_error(self):
         """Behavioral: 第一次 invoke 抛 503, 第二次成功 → compress_research 拿到成功结果.

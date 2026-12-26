@@ -32,7 +32,7 @@ from pydantic import ValidationError
 
 from deep_research.call_retries import retry_read
 from deep_research.model_config import get_chat_model
-from deep_research.model_transport import ainvoke_with_stream_retry
+from deep_research.model_transport import ainvoke_with_stream_retry, RESEARCH_READ_ATTEMPTS
 from deep_research.run_configuration import selected_model
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, requirements_context, resolve_constraints, share_specified_sources,
@@ -41,7 +41,9 @@ from deep_research.source_evidence import has_compression_fallback, merge_source
 from deep_research.prompts import lead_researcher_prompt
 from deep_research.research_events import emit_research_event, researcher_task
 from deep_research.research_manager import ManagerDecision, manage_round, manager_enabled, worker_concurrency
-from deep_research.research_tasks import current_tasks
+from deep_research.research_tasks import current_tasks, capture_progress, PausedRead, USE_MATERIAL
+from deep_research.activity_events import task_progress, safe_reason
+from deep_research.submission_journal import SubmissionConflict
 from deep_research.research_worker_queue import background_workers_enabled, enqueue, wait_for_delivery
 from deep_research.research_agent_skills import researcher_agent_skills as researcher_agent
 from deep_research.state_multi_agent_supervisor import (
@@ -53,7 +55,7 @@ from deep_research.state_multi_agent_supervisor import (
     ResearchComplete
 )
 from deep_research.structured_output_fallback import (
-    StructuredOutputStreamError, invoke_with_structured_output_fallback,
+    StructuredOutputStreamError, invoke_with_structured_output_fallback, _DecisionBudget,
 )
 from deep_research.utils import get_today_str, think_tool
 from deep_research.workflow_contract import is_research_note, merge_sources, message_text, research_error, log_node_failure
@@ -136,6 +138,7 @@ async def initial_delegation_fallback(state):
     try:
         plan = await asyncio.to_thread(
             invoke_with_structured_output_fallback, model, InitialResearchPlan, prompt, strategy="json_object",
+            _budget=_DecisionBudget(RESEARCH_READ_ATTEMPTS),
         )
     except StructuredOutputStreamError as exc:
         if exc.diagnostics["reason"] != "schema_validation":
@@ -153,6 +156,7 @@ async def manager_decision(prompt):
     return await asyncio.to_thread(
         invoke_with_structured_output_fallback, selected_model("SUPERVISOR", supervisor_model),
         ManagerDecision, prompt, strategy="json_object",
+        _budget=_DecisionBudget(RESEARCH_READ_ATTEMPTS),
     )
 
 # ===== 监督者节点 (SUPERVISOR NODES) =====
@@ -312,7 +316,7 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
                     "researcher_receipt_unknown" if missing else "researcher_failed",
                     reason, "supervisor_subgraph"
                 ))
-            content = f"## 研究未完成\n{reason}"
+            content = f"## 研究未完成\n{reason}\n覆盖缺口：{call['args']['research_topic']}。请核对是否需要补证，不能据此推断事实。"
         tool_messages.append(ToolMessage(
             content=content, name="ConductResearch", tool_call_id=call["id"],
             status="success" if valid else "error",
@@ -377,7 +381,9 @@ async def investigate(state, call, tasks, *, job=None):
             pass
     question_to_ask = planned_question if not answer else None
     continuation = saved.get("continuation", {})
-    if answer and continuation:
+    if saved.get("recovery"):
+        messages = messages_from_dict(saved["history"])
+    elif answer and continuation:
         # Older receipts may already be waiting on a tool call emitted by the Worker.
         messages = messages_from_dict(continuation["messages"])
         paused_calls = messages[-1].tool_calls
@@ -391,7 +397,7 @@ async def investigate(state, call, tasks, *, job=None):
         if planned_question:
             messages.append(AIMessage(content=planned_question))
         messages.append(HumanMessage(content=answer))
-    if tasks and (approach := tasks.reassigned_approach(task_id)):
+    if tasks and not saved.get("recovery") and (approach := tasks.reassigned_approach(task_id)):
         messages.append(HumanMessage(content="保持原任务及来源约束，采用以下补充取证办法。\n" + approach))
     constraints = constraints_for(state)
     if tasks:
@@ -407,9 +413,15 @@ async def investigate(state, call, tasks, *, job=None):
                 url for url in task_urls if global_urls is None or url in global_urls
             ]}
     reader = partial(tasks.read_shared_source, task_id, job_id=job["id"] if job else None) if tasks else None
-    with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader):
+    recovery = saved.get("recovery")
+    partial_result = recovery and answer == USE_MATERIAL
+    if recovery:
+        constraints = saved["constraints"]
+        question_to_ask = None
+    progress = capture_progress(tasks, task_id, job["id"] if job else None, saved)
+    with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader), progress as latest:
         try:
-            result = await researcher_agent.ainvoke({
+            inputs = {
                 "researcher_messages": messages, "research_topic": topic,
                 "research_brief": state.get("research_brief", ""),
                 "user_requirements": state.get("user_requirements", ""),
@@ -419,16 +431,48 @@ async def investigate(state, call, tasks, *, job=None):
                     "loaded_required_skills": continuation["loaded_required_skills"],
                     "source_evidence": saved.get("source_evidence", []),
                     "sources": saved.get("sources", []),
-                } if continuation and answer else {}),
-            })
+                } if continuation and answer and not recovery else {}),
+            }
+            if recovery:
+                inputs.update({key: saved[key] for key in (
+                    "successful_searches", "search_call_ids", "sources", "source_evidence", "loaded_required_skills"
+                ) if key in saved})
+                inputs["resume_compression"] = bool(partial_result or recovery == "compression")
+                inputs["accept_partial"] = bool(partial_result)
+            if partial_result and (not saved.get("sources") or recovery == "compression"):
+                result = {key: saved.get(key, []) for key in ("sources", "source_evidence")}
+                if result["sources"]:
+                    result["research_errors"] = [research_error(
+                        "compression_failed", "压缩读取中断，已保留原始材料。", "compress_research")]
+            else:
+                result = await researcher_agent.ainvoke(inputs)
+            if partial_result:
+                result["research_errors"] = [*result.get("research_errors", []), research_error(
+                    "research_incomplete", "已按选择保留现有材料，该任务的研究覆盖不完整。", "supervisor_subgraph")]
+        except PausedRead as exc:
+            output = {**latest, **exc.payload}
+            count = len(output.get("sources", []))
+            output["clarification_question"] = (
+                f"模型暂时不可用，本任务已保存 {count} 个来源。请选择“恢复此任务”或“用已有材料继续”。"
+                + ("继续将跳过本任务。" if not count else "继续可能导致覆盖不完整。")
+            )
+            tasks.finish(task_id, "awaiting_input", output, job_id=job["id"] if job else None)
+            task_progress("paused", count)
+            emit_research_event("failed", sources=output.get("sources", []), output=output["clarification_question"])
+            return "awaiting_input", output
+        except SubmissionConflict:
+            raise
         except Exception as exc:
             log_node_failure(logger, "researcher", exc)
-            result = {}
+            result = {key: latest.get(key, []) for key in ("sources", "source_evidence")}
+            result["failure_reason"] = safe_reason(exc)
 
         content = message_text(result.get("compressed_research"))
         output = {
-            key: result[key] for key in ("raw_notes", "research_errors") if key in result
+            key: result[key] for key in ("raw_notes", "research_errors", "failure_reason") if key in result
         }
+        if saved.get("recovery_turns"):
+            output["recovery_turns"] = saved["recovery_turns"]
         sources = allowed_sources(result.get("sources", saved.get("sources", [])), constraints)
         output["sources"] = sources
         evidence = result.get("source_evidence", [])

@@ -291,7 +291,8 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
                     "empty_topic": invalid_calls, "invalid_json": []}
     harness.planner.side_effect = [AIMessage(content="已分派", tool_calls=native_calls[native_result]), completion]
 
-    def json_plan(model, schema, prompt, *, strategy):
+    def json_plan(model, schema, prompt, *, strategy, _budget):
+        assert _budget.maximum == 4
         assert strategy == "json_object"
         assert state["research_brief"] in prompt
         if native_result == "invalid_json":
@@ -351,6 +352,61 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
         assert [m.content for m in worker_state["researcher_messages"]] == ["B", question, "3.14"]
         assert "planned_clarification_question" not in worker_state
         assert fallback.call_count == (native_result != "valid")
+
+
+@pytest.mark.parametrize("stage,action", [
+    ("decision", "恢复此任务"), ("decision", "用已有材料继续"),
+    ("compression", "恢复此任务"), ("compression", "用已有材料继续"),
+    ("first", "恢复此任务"), ("first", "用已有材料继续"),
+])
+def test_managed_research_read_pause_and_resume(tmp_path, monkeypatch, stage, action):
+    from deep_research.research_tasks import ResearchTasks, read_tasks
+    from deep_research.submission_journal import SubmissionJournal, SubmissionConflict
+    from deep_research.source_evidence import record_source_evidence
+    journal = SubmissionJournal(tmp_path / "progress.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "study", "text": "B", "expected_turn_id": None})
+    state = {"research_iterations": 1}
+    tasks = ResearchTasks(journal, "thread", record, state)
+    call = {"id": "delegate-B", "name": "ConductResearch", "args": {"research_topic": "B"}}
+    tasks.save_decision(1, AIMessage(content="", tool_calls=[call]), [call])
+    task_id = tasks.task_id(1, call["id"])
+    def search(*args):
+        record_source_evidence(SOURCE["url"], {**SOURCE, "raw_content": "verified text"})
+        return format_search_output({SOURCE["url"]: {**SOURCE, "content": "facts"}})
+    tool = Mock(side_effect=search)
+    monkeypatch.setattr(worker, "_invoke_tool", tool)
+    lookup = AIMessage(content="", tool_calls=[{"id": "read", "name": "tavily_search", "args": {"query": "B"}}])
+    end = AIMessage(content="done")
+    note = AIMessage(content="valid research note")
+    fail = TimeoutError("PRIVATE")
+    sequence = {"first": [fail], "decision": [lookup, fail], "compression": [lookup, end, fail]}[stage]
+    model = Mock(side_effect=sequence)
+    monkeypatch.setattr(worker, "invoke_with_stream_retry", model)
+    status, saved = invoke(supervisor.investigate(state, call, tasks))
+    assert status == "awaiting_input" and saved["recovery"] == ("compression" if stage == "compression" else "decision")
+    assert "PRIVATE" not in json.dumps(saved)
+    public = read_tasks(journal, "thread", "study")[0]
+    assert "history" not in public
+    if stage != "first":
+        assert public["source_evidence"][0]["text"] == "verified text"
+        assert list(saved["search_call_ids"].values()) == ["read"]
+    with pytest.raises(SubmissionConflict):
+        tasks.save_progress(task_id, {"sources": [], "source_evidence": []})
+    reply = journal.reserve("thread", "next", {"research_id": "study", "text": action,
+                            "task_id": task_id, "expected_turn_id": "turn"})
+    resume = ResearchTasks(journal, "thread", reply, state)
+    resume.accept_answer()
+    resume.accept_answer()
+    model.side_effect = [lookup, end, note] if action == "恢复此任务" and stage != "compression" else [note]
+    status, output = invoke(supervisor.investigate(state, call, resume))
+    assert tool.call_count == (0 if stage == "first" and action == "用已有材料继续" else 1)
+    if action == "用已有材料继续":
+        assert "research_incomplete" in [e["code"] for e in output["research_errors"]]
+    if stage == "decision" or action == "恢复此任务":
+        assert status == "completed" and output["compressed_research"] == note.content
+    if stage != "first":
+        assert output["source_evidence"][0]["task_uses"][0]["producer_turn_id"] == "turn"
+    assert invoke(supervisor.investigate(state, call, resume)) == (status, output)
 
 
 def test_legacy_task_waiting_on_worker_question_can_still_resume(harness, tmp_path):

@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from threading import Lock
 from uuid import NAMESPACE_URL, uuid5
 
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage, messages_to_dict
 from langgraph.config import get_config
 
 from deep_research.event_journal import INSTANCE_ID
@@ -21,6 +21,64 @@ from deep_research.submission_journal import (
 
 
 _active = ContextVar("research_tasks", default=None)
+_progress = ContextVar("research_progress", default=None)
+RESUME_TASK = "恢复此任务"
+USE_MATERIAL = "用已有材料继续"
+
+
+@contextmanager
+def capture_progress(tasks, task_id, job_id, saved):
+    """Keep the last confirmed state separate from uncommitted subgraph output."""
+    latest = dict(saved)
+    def persist(values):
+        tasks.save_progress(task_id, values, job_id=job_id)
+        latest.update(values)
+    token = _progress.set(persist if tasks else None)
+    try:
+        yield latest
+    finally:
+        _progress.reset(token)
+
+
+def save_search_progress(sources, evidence, searches, tool_ids):
+    if persist := _progress.get():
+        persist(dict(sources=sources, source_evidence=evidence,
+                     successful_searches=searches, search_call_ids=tool_ids))
+
+
+class PausedRead(Exception):
+    """Only raised at a known read boundary, never for a pending tool."""
+
+    def __init__(self, state, stage, cause):
+        from deep_research.activity_events import safe_reason
+        super().__init__("Research model temporarily unavailable")
+        # Reconstruct only tool call pairs and public inputs. Provider metadata
+        # and reasoning blocks must never become part of the task receipt.
+        history = []
+        for msg in state["researcher_messages"]:
+            if isinstance(msg, HumanMessage):
+                history.append(HumanMessage(content=msg.content, name=msg.name))
+            elif isinstance(msg, AIMessage) and msg.tool_calls:
+                calls = [call for call in msg.tool_calls if call["name"] in {"tavily_search", "load_skill"}]
+                if calls:
+                    history.append(AIMessage(content="", tool_calls=calls))
+            elif isinstance(msg, ToolMessage) and msg.name in {"tavily_search", "load_skill"}:
+                history.append(ToolMessage(content=msg.content, name=msg.name,
+                                           tool_call_id=msg.tool_call_id, status=msg.status))
+        self.payload = {
+            "recovery": stage, "failure_reason": safe_reason(cause),
+            "history": messages_to_dict(history),
+            "loaded_required_skills": state.get("loaded_required_skills", []),
+            "constraints": constraints_for(state),
+        }
+
+
+def pause_transient_read(state, stage, exc):
+    from deep_research.model_transport import retryable_model_read
+    if _progress.get() and retryable_model_read(exc):
+        raise PausedRead(state, stage, exc) from exc
+
+
 _SOURCE_KEY = "thread_id=? AND research_id=? AND turn_id=? AND scope_hash=? AND url=?"
 
 
@@ -118,7 +176,8 @@ def report_task_replies(state):
         return [
             {"task_id": row["task_id"], "topic": row["topic"], "turn_id": row["turn_id"],
              "text": json.loads(row["payload"])["text"]}
-            for row in rows if row["turn_id"] in visible_turns and (
+            for row in rows if row["turn_id"] in visible_turns
+            and row["turn_id"] not in json.loads(row["result"] or "{}").get("recovery_turns", []) and (
                 row["status"] == "completed" or has_compression_fallback(json.loads(row["result"] or "{}"))
             )
         ]
@@ -150,6 +209,7 @@ def _public_tasks(db, scope):
                 "id": row["id"],
                 "topic": row["topic"],
                 "status": status,
+                **({"recovery": output["recovery"]} if status == "awaiting_input" and output.get("recovery") else {}),
                 "question": output.get("clarification_question")
                 if status == "awaiting_input"
                 else None,
@@ -303,6 +363,13 @@ class ResearchTasks:
                 return
             if row["status"] != "awaiting_input":
                 raise SubmissionConflict("task_not_awaiting_input")
+            output = json.loads(row["result"] or "{}")
+            if output.get("recovery"):
+                if self.answer not in (RESUME_TASK, USE_MATERIAL):
+                    raise SubmissionConflict("invalid_task_recovery")
+                output.setdefault("recovery_turns", []).append(self.turn_id)
+                db.execute("UPDATE research_tasks SET result=? WHERE id=?",
+                           (json.dumps(output, ensure_ascii=False), self.answer_id))
             db.execute(
                 """UPDATE research_tasks SET status='pending', owner=NULL, answer_turn=?, answer=?
                    WHERE id=?""",
@@ -437,6 +504,26 @@ class ResearchTasks:
                 (INSTANCE_ID, task_id),
             )
             return "running", result, row["answer"]
+
+    def save_progress(self, task_id, values, *, job_id=None):
+        with self.journal.connection() as db:
+            row = self.task(db, task_id)
+            if job_id is not None and not db.execute(
+                """SELECT 1 FROM research_worker_jobs WHERE id=? AND task_id=? AND turn_id=?
+                   AND status='running' AND owner=? AND lease_until>?""",
+                (job_id, task_id, self.turn_id, INSTANCE_ID, time.time()),
+            ).fetchone():
+                raise SubmissionConflict("research_worker_lease_lost")
+            if row["status"] != "running" or row["owner"] != INSTANCE_ID:
+                raise SubmissionConflict("research_task_claim_lost")
+            progress = {**json.loads(row["result"] or "{}"), **values}
+            for item in progress["source_evidence"]:
+                if not item.get("task_uses"):
+                    item["task_uses"] = [self.evidence_use(task_id)]
+            db.execute("UPDATE research_tasks SET result=? WHERE id=?",
+                       (json.dumps(progress, ensure_ascii=False), task_id))
+        from deep_research.activity_events import task_progress
+        task_progress("saved", len(progress["sources"]))
 
     def finish(self, task_id, status, result, *, job_id=None):
         with self.journal.connection() as db:

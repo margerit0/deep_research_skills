@@ -237,4 +237,34 @@ test('parallel researchers keep tool retries separate from nested model calls', 
   events.push(event(server, 6, { task_id: taskA, call_id: modelId, kind: 'finished' }))
   expect(nodeActivity(run, nodeA).caption).toContain('检索工具调用中')
   expect(nodeActivity(run, nodeA).caption).not.toContain('重试')
+  events.push(
+    activityEventSchema.parse(
+      event(server, 7, {
+        task_id: taskA,
+        call_id: crypto.randomUUID(),
+        operation: 'page_summary',
+        kind: 'failed',
+        outcome: 'fallback',
+        reason: 'server',
+        http_status: 503,
+      }),
+    ),
+  )
+  events.push(
+    activityEventSchema.parse(
+      event(server, 8, {
+        task_id: taskA,
+        call_id: crypto.randomUUID(),
+        operation: 'task_progress',
+        kind: 'finished',
+        outcome: 'paused',
+        source_count: 11,
+      }),
+    ),
+  )
+  const output = nodeActivity(run, nodeA).timeline.flat().join(' ')
+  expect(output).toContain('HTTP 503')
+  expect(output).toContain('回退原文 1')
+  expect(output).toContain('已保存 11 个来源')
+  expect(nodeActivity(run, nodeB).timeline.flat().join(' ')).not.toContain('HTTP 503')
 })

@@ -59,6 +59,7 @@ def test_named_skill_does_not_depend_on_topic_or_known_skill_catalog():
 
 
 def test_sources_are_filtered_before_summarization_and_raw_hits_remain_unchanged(monkeypatch):
+    monkeypatch.setattr("deep_research.page_summaries.SHORT_PAGE", 0)
     raw = [{"results": [
         {"url": URL_A, "title": "A", "raw_content": "allowed conditional facts"},
         {"url": OTHER, "title": "Wrong version", "raw_content": "FORBIDDEN_CONTENT"},
@@ -73,7 +74,7 @@ def test_sources_are_filtered_before_summarization_and_raw_hits_remain_unchanged
         output = utils.tavily_search.invoke({"query": "simple site:example.com"})
     assert [entry["decision"] for entry in audit] == ["accepted", "out_of_scope"]
     assert [source["url"] for source in extract_search_sources(output)] == [URL_A]
-    summarize.assert_called_once_with("allowed conditional facts")
+    summarize.assert_called_once_with("allowed conditional facts", propagate=True)
     get.assert_called_once()
     assert get.call_args.kwargs["allow_redirects"] is False
     assert get.call_args.kwargs.get("verify", True) is True
@@ -159,6 +160,7 @@ def test_logical_tool_retries_are_independent_without_search_replay(monkeypatch)
 
 
 def test_specified_page_read_is_real_evidence_with_separate_provenance(monkeypatch):
+    monkeypatch.setattr("deep_research.page_summaries.SHORT_PAGE", 0)
     raw = [{"results": [{"url": OTHER, "title": "Wrong version", "raw_content": "FORBIDDEN CONTENT"}]}]
     monkeypatch.setattr(utils, "tavily_search_multiple", lambda *a, **kw: raw)
     def response(url, **kwargs):
@@ -169,7 +171,7 @@ def test_specified_page_read_is_real_evidence_with_separate_provenance(monkeypat
     get = Mock(side_effect=response)
     monkeypatch.setattr(requirements.requests, "get", get)
     seen = []
-    def summarize(body):
+    def summarize(body, **kwargs):
         seen.append(body)
         return "Measured only on sample A."
     monkeypatch.setattr(utils, "summarize_webpage_content", summarize)
@@ -228,11 +230,12 @@ def test_required_disabled_disallowed_or_unknown_skill_fails_before_model_and_se
 
 
 def test_parallel_scopes_and_summary_threads_do_not_leak(monkeypatch):
+    monkeypatch.setattr("deep_research.page_summaries.SHORT_PAGE", 0)
     raw = [{"results": [{"url": url, "title": url, "raw_content": url} for url in (URL_A, URL_B)]}]
     monkeypatch.setattr(utils, "tavily_search_multiple", lambda *a, **kw: raw)
     monkeypatch.setattr(requirements.requests, "get", lambda url, **kw: nullcontext(
         SimpleNamespace(status_code=200, url=url, headers={})))
-    def summarize(text):
+    def summarize(text, **kwargs):
         assert requirements._source_scope.get().allowed == {text}
         return text
     monkeypatch.setattr(utils, "summarize_webpage_content", summarize)
@@ -284,6 +287,55 @@ def test_summary_outage_marks_truncated_large_source_as_incomplete(monkeypatch):
     assert "仅为前段" in output and "未覆盖部分不能据此推断" in output
     assert "UNCOVERED TAIL" not in output
     assert len(output) < 25000
+
+
+def test_summary_pool_deadline_cache_and_scope(monkeypatch):
+    import threading
+    from deep_research import page_summaries as pages
+    from deep_research.source_evidence import capture_source_evidence
+    monkeypatch.setattr(pages, "TIMEOUT", 0.15)
+    monkeypatch.setattr(pages, "active_model_revision", lambda role: "revision-A")
+    release = threading.Event()
+    def summarize(body):
+        if body.startswith("late"):
+            release.wait(5)
+        return "summary"
+    read = Mock(side_effect=summarize)
+    items = {
+        URL_A: {"title": "a", "raw_content": "late" * 800},
+        URL_B: {"title": "b", "raw_content": "normal" * 800},
+        OTHER: {"title": "short", "raw_content": "exact"},
+        OTHER + "/low": {"title": "low", "score": 0.1, "raw_content": "low" * 800},
+    }
+    try:
+        with capture_source_evidence() as captured:
+            result = pages.process_pages(items, read)
+        assert len(captured) == 4
+        assert "摘要调用失败" in result[URL_A]["content"] and result[URL_B]["content"] == "summary"
+        assert "exact" in result[OTHER]["content"] and read.call_count == 2
+    finally:
+        release.set()
+    with capture_source_evidence() as captured:
+        pages.process_pages(items, read)
+    assert read.call_count == 3 and len(captured) == 4
+    items[URL_A]["raw_content"] += "new"
+    pages.process_pages(items, read)
+    assert read.call_count == 4
+    monkeypatch.setattr(pages, "active_model_revision", lambda role: "revision-B")
+    pages.process_pages(items, read)
+    assert read.call_count == 6
+
+
+def test_decision_view_preserves_original_tool_records_and_urls():
+    from langchain_core.messages import ToolMessage, HumanMessage
+    body = utils.format_search_output({URL_A: {"title": "source", "content": "事实" * 20000}})
+    original = [HumanMessage(content="constraints")] + [
+        ToolMessage(content=body, name="tavily_search", tool_call_id=str(i)) for i in range(5)]
+    view = worker.decision_messages(original)
+    assert view[0] == original[0]
+    assert sum(len(m.content) for m in view[1:]) <= worker.DECISION_SEARCH_CHARS
+    assert all(URL_A in m.content and m.tool_call_id == str(i) for i, m in enumerate(view[1:]))
+    assert all(m.content == body for m in original[1:])
 
 
 def test_summary_stream_uses_final_structured_value_and_closes_iterator(monkeypatch):

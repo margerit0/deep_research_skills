@@ -78,19 +78,20 @@ def _grok_read_failed(exc):
 class _DecisionBudget:
     """One counter across native output, fallback transports and corrections."""
 
-    def __init__(self):
+    def __init__(self, maximum=MAX_ATTEMPTS):
         self.attempts = 0
+        self.maximum = maximum
         from deep_research.activity_events import CallStatus
-        self.status = CallStatus("model", MAX_ATTEMPTS)
+        self.status = CallStatus("model", maximum)
 
     def read(self, request):
-        while self.attempts < MAX_ATTEMPTS:
+        while self.attempts < self.maximum:
             self.attempts += 1
             try:
                 with self.status.reading():
                     return request()
             except Exception as exc:
-                if self.attempts == MAX_ATTEMPTS or not (
+                if self.attempts == self.maximum or not (
                     _retryable_json_read(exc) or transient_read(exc)
                 ):
                     raise
@@ -101,7 +102,7 @@ class _DecisionBudget:
 
 
 def _allow_compatibility_fallback(exc, budget):
-    if budget.attempts >= MAX_ATTEMPTS:
+    if budget.attempts >= budget.maximum:
         return False
     if isinstance(exc, APIStatusError):
         return exc.status_code == 400 and exc.code != "insufficient_quota"

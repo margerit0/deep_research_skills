@@ -749,6 +749,10 @@ async def handle(request, operation):
                     task_id = body.get("task_id")
                     if task_id and (not same_research or task_id not in pending):
                         raise SubmissionConflict("task_not_awaiting_input")
+                    if task_id and any(t["id"] == task_id and t.get("recovery") for t in tasks):
+                        from deep_research.research_tasks import RESUME_TASK, USE_MATERIAL
+                        if body["text"] not in (RESUME_TASK, USE_MATERIAL):
+                            raise SubmissionConflict("invalid_task_recovery")
                     if same_research and pending and not task_id:
                         raise SubmissionConflict("task_answer_requires_target")
                     try:

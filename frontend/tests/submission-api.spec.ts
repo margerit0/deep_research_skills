@@ -599,6 +599,37 @@ test('super agent: keep external Worker leases across backend restart and skip a
   }
 })
 
+test('super agent: resume a paused decision after restart without repeating search', async ({ page }, info) => {
+  const f = await fixture(page.request, info, false, false, true)
+  try {
+    await f.pause('decision-outage')
+    await f.release('worker-B')
+    const first = await f.newSubmission(sample.prompt)
+    expect((await f.post(first.path, first.body)).ok()).toBe(true)
+    const initial = await f.completed(first.path)
+    const target = initial.tasks![0]
+    expect(target).toMatchObject({ status: 'awaiting_input', recovery: 'decision' })
+    expect(target.source_evidence).toMatchObject([sample.sources.A])
+    expect(initial.tasks![1].question).toBe(sample.question)
+    await f.stop()
+    await f.release('decision-outage')
+    await f.start()
+    expect((await f.completed(first.path)).tasks).toEqual(initial.tasks)
+    const body = { ...first.body, task_id: target.id, expected_turn_id: first.turn, text: '恢复此任务' }
+    const path = `/atlas/threads/${first.thread}/submissions/${crypto.randomUUID()}`
+    expect((await f.post(path, { ...body, text: 'invalid' })).status()).toBe(409)
+    expect((await f.post(path, body)).ok()).toBe(true)
+    const resumed = await f.completed(path)
+    expect(resumed.tasks![0]).toMatchObject({ id: target.id, status: 'completed' })
+    expect(resumed.tasks![1]).toEqual(initial.tasks![1])
+    expect((await f.post(path, body)).ok()).toBe(true)
+    expect(await f.counts()).toMatchObject({ 'worker-A': 2, 'worker-B': 1, 'search-A': 1, compression: 1 })
+    expect(await f.runs(first.thread)).toHaveLength(2)
+  } finally {
+    await f.finish()
+  }
+})
+
 test('super agent: recover a saved audit after compression times out and review drops support', async ({
   page,
 }, info) => {
@@ -613,21 +644,38 @@ test('super agent: recover a saved audit after compression times out and review 
     await input.fill(sample.prompt)
     await send.click()
     const tasks = page.getByTestId('research-task')
-    await expect(tasks.filter({ hasText: 'A · 未完成' })).toBeVisible()
+    await expect(tasks.filter({ hasText: 'A · 覆盖缺口' })).toBeVisible({timeout:20000})
     await expect(tasks.filter({ hasText: 'B · 等你回答' })).toContainText(sample.question)
     const live = await cache(page)
     const turn = live.researches.at(-1)!.turns[0]
     const submissions = `/atlas/threads/${live.threadId}/submissions`
     const before = await f.completed(`${submissions}/${turn.id}`)
     expect(before.tasks?.[0].source_evidence).toMatchObject([sample.sources.A])
+    const useSaved = async (topic: string) => {
+      await tasks.filter({hasText: topic + ' · 覆盖缺口'}).getByRole('link', {name:'打开任务'}).click()
+      const submitted = page.waitForRequest(
+        (request) => request.method() === 'POST' && request.url().includes('/submissions/'),
+      )
+      await page.getByRole('button', {name:'用已有材料继续'}).click()
+      const target = new URL((await submitted).url()).pathname.replace(/^\/api/, '')
+      await page.getByRole('button', {name:'关闭任务收件箱'}).click()
+      await f.completed(target)
+      return target
+    }
+    expect(before.tasks?.[0].recovery).toBe('compression')
+    await useSaved('A')
+    await expect(tasks.filter({hasText:'A · 未完成'})).toBeVisible()
     const reply = page.waitForRequest(
       (request) => request.method() === 'POST' && request.url().includes('/submissions/'),
     )
     await input.fill(sample.answer)
     await send.click()
     const sent = await reply
-    const path = new URL(sent.url()).pathname.replace(/^\/api/, '')
+    const answerPath = new URL(sent.url()).pathname.replace(/^\/api/, '')
     expect(sent.postDataJSON().task_id).toBe(before.tasks![1].id)
+    const answered = await f.completed(answerPath)
+    expect(answered.tasks?.[1].recovery).toBe('compression')
+    const path = await useSaved('B')
     const original = await f.completed(path)
     expect(original.tasks?.map(({ id, status }) => [id, status])).toEqual(
       before.tasks!.map(({ id }) => [id, 'failed']),
@@ -697,7 +745,9 @@ test('super agent: recover a saved audit after compression times out and review 
     expect(state.source_evidence).toEqual(draft.source_evidence)
     expect(state.research_errors.map(({ code }: { code: string }) => code)).toEqual([
       'compression_failed',
+      'research_incomplete',
       'compression_failed',
+      'research_incomplete',
     ])
     expect(state.report_reviews).toMatchObject([
       draft.report_reviews[0],
@@ -709,7 +759,7 @@ test('super agent: recover a saved audit after compression times out and review 
           { evidence: [{ url: sample.sources.B.url }] },
           {
             evidence: [],
-            task_replies: [{ task_id: before.tasks![1].id, turn_id: delivered.turn_id }],
+            task_replies: [{ task_id: before.tasks![1].id, turn_id: answered.turn_id }],
           },
         ],
       },
@@ -724,7 +774,7 @@ test('super agent: recover a saved audit after compression times out and review 
     await page.reload()
     await expect(report.locator('[data-reviewed="user"]')).toBeVisible()
     expect(await f.counts()).toEqual(after)
-    expect(await f.runs(live.threadId)).toHaveLength(3)
+    expect(await f.runs(live.threadId)).toHaveLength(5)
   } finally {
     await f.finish()
   }

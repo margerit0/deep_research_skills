@@ -8,9 +8,6 @@
 import os
 import logging
 import re
-from contextvars import copy_context
-
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from datetime import datetime
 from typing_extensions import Annotated, List, Literal
@@ -22,7 +19,9 @@ from tavily import TavilyClient
 from tavily.errors import TimeoutError as TavilyTimeoutError
 
 from deep_research.model_config import get_chat_model, get_agent_rate_limiter
-from deep_research.model_transport import is_grok_model
+from deep_research.model_transport import (
+    complete_research_message, is_compatible_model, is_grok_model, IncompleteModelStream,
+)
 from deep_research.run_configuration import selected_model
 from deep_research.structured_output_fallback import (
     invoke_with_structured_output_fallback,
@@ -31,7 +30,7 @@ from deep_research.structured_output_fallback import (
     structured_output_strategy,
 )
 from deep_research.state_research import Summary
-from deep_research.source_evidence import record_source_evidence
+from deep_research.page_summaries import process_pages, original
 from deep_research.prompts import summarize_webpage_prompt
 from deep_research.research_requirements import (
     filter_search_results, has_source_restriction, retrieve_specified_sources, reused_specified_sources,
@@ -63,8 +62,7 @@ def get_current_dir() -> Path:
 # ===== 配置 (CONFIGURATION) =====
 
 # 摘要 (Summarization) 与研究员 (researcher) 共用 agent 侧的 RPM 预算 (同一个网关端点)；
-# 每次 tavily_search 最多会并行发起 5 个这样的摘要请求，正是这个共享限流器
-# 把这种并发扇出控制在 AGENT_RPM 之内，避免触发 WAF 封禁。
+# 摘要另有独立的进程级线程池和等待上限。
 summarization_model = get_chat_model("SUMMARIZATION", rate_limiter=get_agent_rate_limiter())
 # 配置了 TAVILY_API_URL 环境变量时走第三方网关, 未配置时 api_base_url 为 None,
 # TavilyClient 内部回落到官方 https://api.tavily.com; key 仍从 TAVILY_API_KEY 读取.
@@ -110,7 +108,7 @@ def tavily_search_multiple(
 
     return search_docs
 
-def summarize_webpage_content(webpage_content: str) -> str:
+def summarize_webpage_content(webpage_content: str, *, propagate=False) -> str:
     """使用配置好的摘要模型对网页内容进行摘要。
 
     Args:
@@ -137,6 +135,14 @@ def summarize_webpage_content(webpage_content: str) -> str:
             summary = invoke_with_structured_output_fallback(
                 selected, Summary, prompt, base_url=base_url, api_key=api_key, **native_options,
             )
+        elif is_compatible_model(selected):
+            # A streaming parser can yield a seemingly valid partial object.
+            # Require the final message and exactly one complete tool call.
+            bound = selected.bind_tools([Summary], tool_choice=Summary.__name__)
+            response = complete_research_message(selected, bound.invoke([HumanMessage(content=prompt)], stream=True))
+            if len(response.tool_calls) != 1 or response.tool_calls[0]["name"] != Summary.__name__:
+                raise IncompleteModelStream("Incomplete summary")
+            summary = Summary.model_validate(response.tool_calls[0]["args"])
         else:
             structured_model = selected.with_structured_output(Summary, method="function_calling")
             messages = [HumanMessage(content=prompt)]
@@ -169,11 +175,9 @@ def summarize_webpage_content(webpage_content: str) -> str:
         log_node_failure(logging.getLogger(__name__), "summarize_webpage_content", e)
         # A provider outage must not silently erase a short source's conditions
         # and limitations (often near its end). Keep bounded actual evidence.
-        limit = 24000
-        notice = "网页摘要调用失败，以下为实际来源原文。"
-        if len(webpage_content) > limit:
-            notice += "原文超过长度上限，以下仅为前段；未覆盖部分不能据此推断。"
-        return notice + "\n" + webpage_content[:limit]
+        if propagate:
+            raise
+        return original(webpage_content, True)
 
 def deduplicate_search_results(search_results: List[dict]) -> dict:
     """按 URL 对搜索结果去重，避免重复处理相同内容。
@@ -203,28 +207,15 @@ def process_search_results(unique_results: dict) -> dict:
     Returns:
         带摘要的处理后结果字典
     """
-    def _process_one(item: tuple) -> tuple:
-        url, result = item
-        record_source_evidence(url, result)
-        if not result.get("raw_content"):
-            content = result["content"]
-        else:
-            content = summarize_webpage_content(result["raw_content"])
-        return url, {"title": result["title"], "content": content,
-                     **({"retrieval": result["retrieval"]} if result.get("retrieval") else {})}
-
-    items = list(unique_results.items())
-    if not items:
+    if not unique_results:
         return {}
-
-    # 每个 URL 的 summarize 调用独立 (各自一个 LLM 请求), 并行跑可把单次
-    # tavily_search 从 ~3*N s 压到 ~N s. 上限 5 防止 max_results 配大时
-    # 失控. summarization_model / httpx.Client 均线程安全.
-    with ThreadPoolExecutor(max_workers=min(len(items), 5)) as ex:
-        futures = [ex.submit(copy_context().run, _process_one, item) for item in items]
-        processed = [future.result() for future in futures]
-
-    return dict(processed)
+    selected = selected_model("SUMMARIZATION", summarization_model)
+    # Compatibility paths own their own request budgets (including Qwen's two null choices).
+    native = (is_compatible_model(selected) and not is_grok_model(selected)
+              and structured_output_strategy(selected) == "native"
+              and not should_disable_thinking_for_json_fallback(selected, base_url=model_connection(selected)[0]))
+    return process_pages(unique_results, lambda body: summarize_webpage_content(body, propagate=True),
+                         attempts=2 if native else 1)
 
 def format_search_output(summarized_results: dict) -> str:
     """将搜索结果格式化为结构清晰的字符串输出。

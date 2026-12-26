@@ -55,6 +55,8 @@ export const backendConfigSchema = z.object({
   catalog: z
     .object({
       models: z.array(modelOptionSchema),
+      balanced: z.record(z.string(), z.record(z.string(), z.string())).optional(),
+      efforts: z.record(z.string(), z.string()).optional(),
       defaults: z.record(z.string(), z.string()),
       skills: z.array(
         z.object({ name: z.string(), description: z.string(), when_to_use: z.string().optional() }),
@@ -295,6 +297,7 @@ const researchTaskSchema = z.object({
     'receipt_unknown',
   ]),
   question: z.string().nullable(),
+  recovery: z.enum(['decision', 'compression']).optional(),
   note: z.string().nullable(),
   queue_status: z.enum(['queued', 'waiting_for_quota']).optional(),
   sources: z.array(sourceSchema),
@@ -318,7 +321,11 @@ export const submissionReceiptSchema = z.object({
   tasks: z.array(researchTaskSchema).optional(),
   attempts: z
     .array(
-      z.object({ attempt_id: z.string(), run_id: z.string(), kind: z.enum(['submit', 'resume', 'review']) }),
+      z.object({
+        attempt_id: z.string(),
+        run_id: z.string(),
+        kind: z.enum(['submit', 'resume', 'review']),
+      }),
     )
     .min(1),
   recovery: z.object({

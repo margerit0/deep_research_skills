@@ -129,6 +129,7 @@ def test_empty_manual_collection_blocks_all_skills(directory):
 def test_two_async_requests_and_summary_threads_keep_separate_contexts(
     directory, monkeypatch
 ):
+    monkeypatch.setattr("deep_research.page_summaries.SHORT_PAGE", 0)
     snapshots = [
         config.resolve_selection(selection(directory, index, [name]))
         for index, name in enumerate(["academic-research", "product-comparison"])
@@ -179,6 +180,27 @@ def test_two_async_requests_and_summary_threads_keep_separate_contexts(
     assert config.active_skills() is None
 
 
+def test_summary_yields_to_pending_decisions_and_expires(monkeypatch):
+    import time
+    from langchain_core.rate_limiters import InMemoryRateLimiter
+    limiter = model_config.AgentRateLimiter(requests_per_second=1)
+    acquire = Mock(return_value=True)
+    monkeypatch.setattr(InMemoryRateLimiter, "acquire", acquire)
+    token = model_config.summary_deadline.set(time.monotonic() + 10)
+    try:
+        limiter._waiting = 1
+        assert not limiter.acquire(blocking=False)
+        acquire.assert_not_called()
+        limiter._waiting = 0
+        assert limiter.acquire(blocking=False)
+        model_config.summary_deadline.set(time.monotonic() - 1)
+        with pytest.raises(TimeoutError):
+            limiter.acquire()
+    finally:
+        model_config.summary_deadline.reset(token)
+    assert limiter.acquire() and limiter._waiting == 0
+
+
 def test_model_binding_retry_and_shared_limiter(directory, monkeypatch):
     snapshot = config.resolve_selection(selection(directory))
     monkeypatch.setattr(config, "_defaults", {})
@@ -191,9 +213,8 @@ def test_model_binding_retry_and_shared_limiter(directory, monkeypatch):
         factory.return_value.bind_tools.assert_called_once_with(["tool"])
         assert factory.call_args.kwargs["rate_limiter"] is limiter
         config.selected_model("COMPRESSION", None, retry=True)
-        factory.return_value.with_retry.assert_called_once_with(
-            stop_after_attempt=3, wait_exponential_jitter=True
-        )
+        factory.return_value.with_retry.assert_not_called()
+        assert factory.call_args.kwargs["max_retries"] == 0
 
 
 def test_grok_streaming_is_enabled_for_startup_and_restored_models(directory, monkeypatch):
@@ -393,6 +414,10 @@ def test_catalog_reasoning_is_pinned_and_old_revisions_keep_their_ids(directory,
     monkeypatch.setenv("ATLAS_MODEL_CATALOG", json.dumps([{**entry, "reasoning_effort": "xhigh"}]))
     added = next(item for item in config.catalog()["models"] if item["model"] == entry["model"])
     assert added["id"] != old["id"] and set(added) == set(old)
+    balanced = config.catalog()["balanced"][added["id"]]
+    profile = config.resolve_selection({**selection(directory), "models": balanced})
+    assert {role: config.archive(key)["reasoning_effort"] for role, key in balanced.items()} == config.BALANCED_EFFORT
+    assert config.catalog()["defaults"] == directory["defaults"]
     chosen = selection(directory)
     chosen["models"]["SCOPING"] = added["id"]
     saved = config.resolve_selection(chosen)
@@ -406,6 +431,9 @@ def test_catalog_reasoning_is_pinned_and_old_revisions_keep_their_ids(directory,
     monkeypatch.setattr(model_config, "init_chat_model", lambda **kwargs: SimpleNamespace(**kwargs))
     with config.configuration_scope(saved):
         assert config.selected_model("SCOPING", None).reasoning_effort == "xhigh"
+    with config.configuration_scope(profile):
+        assert config.selected_model("SUMMARIZATION", None).reasoning_effort == "low"
+        assert config.selected_model("FINAL_REPORT", None).reasoning_effort == "high"
     with config.configuration_scope(legacy):
         assert not hasattr(config.selected_model("SCOPING", None), "reasoning_effort")
 

@@ -51,6 +51,38 @@ TOOL = {"type": "function", "function": {
 }}
 
 
+@pytest.mark.parametrize("status,code,count", [
+    (503, "unavailable", 4), (429, "rate_limit", 4), (429, "insufficient_quota", 1),
+    (401, "unauthorized", 1), (400, "invalid", 1),
+])
+def test_research_http_budget(monkeypatch, status, code, count):
+    from openai import APIStatusError
+    from deep_research.model_config import get_chat_model
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("RESEARCHER_MODEL", "test/model")
+    monkeypatch.setenv("RESEARCHER_PROVIDER", "openai")
+    monkeypatch.setenv("RESEARCHER_API_KEY", "dummy")
+    monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
+    requests = []
+    def handler(request):
+        requests.append(request)
+        if len(requests) == 4:
+            return tool_response()
+        return httpx.Response(status, json={"error": {"message": "unavailable", "code": code}})
+    model = get_chat_model("RESEARCHER")
+    assert model.max_retries == 0
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        monkeypatch.setattr(model.root_client, "_client", client)
+        bound = model.bind_tools([TOOL])
+        if count == 1:
+            with pytest.raises(APIStatusError):
+                invoke_with_stream_retry(bound, "read")
+        else:
+            assert invoke_with_stream_retry(bound, "read").tool_calls[0]["id"] == "call-1"
+    assert len(requests) == count
+    assert all(r.headers.get("x-stainless-retry-count", "0") == "0" for r in requests)
+
+
 def event(delta, finish=None):
     return "data: " + json.dumps({
         "id": "test-completion", "object": "chat.completion.chunk", "created": 1,
@@ -119,8 +151,8 @@ def test_other_callables_are_unchanged():
     assert streaming_options(object()) == {}
 
 
-@pytest.mark.parametrize("mode,expected_requests", [("recover", 2), ("exhaust", 2), ("forbidden", 1)])
-def test_interrupted_buffered_tool_response_retries_once_before_dispatch(monkeypatch, mode, expected_requests):
+@pytest.mark.parametrize("mode,expected_requests", [("recover", 2), ("exhaust", 4), ("forbidden", 1)])
+def test_interrupted_buffered_tool_response_retries_before_dispatch(monkeypatch, mode, expected_requests):
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setattr("deep_research.model_transport.asyncio.sleep", AsyncMock())
     requests = []

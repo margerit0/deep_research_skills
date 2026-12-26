@@ -22,6 +22,10 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh"]
 REASONING_PROVIDERS = {"openai", "openai-responses", "xai"}
+BALANCED_EFFORT = {
+    "SCOPING": "medium", "SUPERVISOR": "high", "RESEARCHER": "medium",
+    "SUMMARIZATION": "low", "COMPRESSION": "medium", "FINAL_REPORT": "high",
+}
 
 ROLES = (
     "SCOPING",
@@ -173,6 +177,19 @@ def catalog():
         if item.reasoning_effort is None:
             definition.pop("reasoning_effort")  # Preserve existing revision IDs.
         definitions[revision(definition)] = definition
+    # Offer distinct immutable revisions only for explicitly configured high-effort models.
+    # Selecting the preset is a user action; the configured defaults never change.
+    profiles = {}
+    for identifier, definition in list(definitions.items()):
+        if definition.get("reasoning_effort") != "xhigh":
+            continue
+        balanced = {}
+        for role, effort in BALANCED_EFFORT.items():
+            variant = {**definition, "reasoning_effort": effort}
+            target = revision(variant)
+            definitions[target] = variant
+            balanced[role] = target
+        profiles[identifier] = balanced
     for identifier, definition in definitions.items():
         definition = archive(identifier, definition)
         entries.append(
@@ -183,6 +200,9 @@ def catalog():
         )
     return {
         "models": entries,
+        **({"balanced": profiles,
+            "efforts": {key: value["reasoning_effort"] for key, value in definitions.items()
+                        if value.get("reasoning_effort")}} if profiles else {}),
         "defaults": dict(_defaults),
         "skills": deepcopy(SKILLS_METADATA),
     }
@@ -316,6 +336,11 @@ def configured_node(function):
     return sync_node
 
 
+def active_model_revision(role):
+    snapshot = _active.get()
+    return (snapshot["selection"]["models"] if snapshot else _defaults).get(role)
+
+
 def selected_model(role, fallback, *, tools=None, retry=False):
     snapshot = _active.get()
     if snapshot is None:
@@ -339,7 +364,10 @@ def selected_model(role, fallback, *, tools=None, retry=False):
                 "model_provider": definition["provider"],
                 "temperature": definition["temperature"],
             }
-            if role == "SCOPING":
+            if role == "SCOPING" or (
+                role in {"SUPERVISOR", "RESEARCHER", "COMPRESSION", "SUMMARIZATION"}
+                and definition["provider"] in REASONING_PROVIDERS
+            ):
                 kwargs["max_retries"] = 0
             if definition["base_url"]:
                 kwargs["base_url"] = definition["base_url"]
@@ -358,7 +386,7 @@ def selected_model(role, fallback, *, tools=None, retry=False):
             model = init_configured_chat_model(**kwargs)
             if tools is not None:
                 model = model.bind_tools(tools)
-            if retry and not is_grok_model(model):
+            if retry and definition["provider"] not in REASONING_PROVIDERS and not is_grok_model(model):
                 model = model.with_retry(
                     stop_after_attempt=3, wait_exponential_jitter=True
                 )

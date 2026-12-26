@@ -34,6 +34,13 @@ export function BackendControls({
         }
       : undefined)
   const selectedModel = catalog?.models.find((item) => item.id === chosen?.models.RESEARCHER)?.model
+  const balanced = Object.fromEntries(
+    Object.entries(chosen?.models ?? {}).map(([role, id]) => [
+      role,
+      catalog?.balanced?.[id]?.[role] ?? id,
+    ]),
+  )
+  const canBalance = Object.entries(balanced).some(([role, id]) => chosen?.models[role] !== id)
   const model = config?.models.find((item) => item.role === 'RESEARCHER')?.model
   return (
     <>
@@ -67,6 +74,15 @@ export function BackendControls({
             <div className="cw-menu-heading">
               {selectable ? (locked ? '本轮配置 · 已锁定' : '本次研究模型') : '当前服务配置'}
             </div>
+            {selectable && chosen && !locked && canBalance && (
+              <button
+                type="button"
+                className="cw-quiet"
+                onClick={() => onChange?.({ ...chosen, models: balanced })}
+              >
+                分角色平衡 · 调整 xhigh 思考强度
+              </button>
+            )}
             {selectable && chosen
               ? Object.entries(roleLabels).map(([role, label]) => (
                   <label key={role} className="cw-config-role">
@@ -90,6 +106,7 @@ export function BackendControls({
                       {catalog.models.map((item) => (
                         <option key={item.id} value={item.id}>
                           {item.model}
+                          {catalog.efforts?.[item.id] ? ` · ${catalog.efforts[item.id]}` : ''}
                           {item.max_tokens ? ` · ${item.max_tokens} tokens` : ''} · {item.provider}
                         </option>
                       ))}

@@ -95,8 +95,9 @@ class ProcessSearchResultsParallelTests(unittest.TestCase):
             for i in range(self.N_RESULTS)
         }
 
+    @patch("deep_research.page_summaries.SHORT_PAGE", 0)
     def test_parallel_wall_time(self):
-        def fake_summarize(raw: str) -> str:
+        def fake_summarize(raw: str, **kwargs) -> str:
             time.sleep(self.SLEEP_PER_CALL)
             return f"summary-of-{raw}"
 
