@@ -41,3 +41,9 @@ npx.cmd --yes --package=node@22.22.0 --package=@fission-ai/openspec@2.4.1 opensp
 ## 修改规范
 
 按 [AGENTS.md](../AGENTS.md) 中的流程操作。进行中的提案、设计、任务和差异规范放在 `changes/<id>/`。完成后归档到 `changes/archive/`，核对合并后的主规范。起始基线直接从已有实现、契约与回归测试整理，不为历史开发补建提案。
+
+## 归档后提交
+
+每个 OpenSpec 变更完成全部任务、验证和归档后，由开发代理执行一次本地 `git commit`，提交信息包含变更 ID 和摘要。仅提交本变更的实现、测试、文档、主规范和归档记录。保留无关改动及已有暂存内容，必要时按块暂存。检查失败或无法分离改动时说明原因。提交成功后报告短哈希，不自动推送。
+
+[项目配置](config.yaml) 将此操作绑定到 `change.archive.completed`。直接运行 `openspec archive <id>` 时，CLI 只负责归档。使用这条命令的代理仍须在归档后运行 `openspec validate --all --strict` 和 `git diff --check`，核对待提交差异并通过 `git diff --cached --check` 后完成上述提交。

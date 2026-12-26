@@ -17,3 +17,21 @@ rules:
     - 涉及跨端契约或持久化时说明旧客户端、既有检查点和归档修订的兼容方式。
   tasks:
     - 列出相关离线测试和文档更新。区分替身验证、真实调用及未验证项。
+    - 在 tasks.md 末尾的「## Workflow follow-up」用普通列表注明归档并校验通过后，按 openspec/README.md 的提交规则执行一次本地 git commit。
+
+lifecycle:
+  actions:
+    commit-archived-change:
+      title: 提交已归档的 OpenSpec 变更
+      instructions: |
+        确认本变更的任务已全部完成，相关测试与归档后的规范检查通过。
+        运行 openspec validate --all --strict 和 git diff --check。
+        核对 git status 和差异，只暂存本变更的实现、测试、文档、主规范与归档记录。
+        同一文件有无关改动时按块暂存，保留其他工作区和暂存区内容。
+        核对待提交差异并运行 git diff --cached --check，通过后执行一次本地 git commit。
+        提交信息包含变更 ID 和摘要，完成后报告提交短哈希。不要自动 push。
+        检查失败、无法隔离改动或提交失败时说明原因，没有待提交内容时跳过空提交。
+  triggers:
+    - on: change.archive.completed
+      action: commit-archived-change
+      mode: auto
