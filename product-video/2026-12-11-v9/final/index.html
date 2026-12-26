@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Deep Research Agent · 星图工作台 产品宣传片 (v9)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      min-height: 100vh;
+      background: linear-gradient(180deg, #f8faff 0%, #eef3fb 100%);
+      color: #141822;
+      font-family: "Noto Sans SC", "Segoe UI", -apple-system, sans-serif;
+      padding: 40px 28px 64px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    .wrap { width: 100%; max-width: 1180px; }
+    header { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 22px; }
+    h1 { font-size: 28px; font-weight: 700; letter-spacing: -0.02em; }
+    .sub { font-size: 14px; color: #545e72; margin-top: 6px; }
+    .spec { font-size: 12.5px; color: #0068d6; font-weight: 600; background: rgba(0,104,214,0.09); padding: 6px 13px; border-radius: 999px; }
+    .player-shell {
+      background: #ffffff;
+      border: 1px solid rgba(15, 32, 68, 0.1);
+      border-radius: 22px;
+      padding: 14px;
+      box-shadow: 0 28px 80px rgba(15, 32, 68, 0.12);
+    }
+    video { width: 100%; display: block; border-radius: 14px; background: #f6f8fc; }
+    .chapters {
+      margin-top: 18px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    .ch-btn {
+      border: 1px solid rgba(15, 32, 68, 0.1);
+      background: #ffffff;
+      color: #202838;
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .ch-btn:hover { border-color: #0068d6; color: #0068d6; background: #f2f8ff; }
+    .note { margin-top: 18px; font-size: 12.5px; color: #667085; line-height: 1.6; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Deep Research Agent · 星图工作台 产品宣传片（v9）</h1>
+        <p class="sub">Three.js 3D 光学星图 × 液态磨砂玻璃 UI · 含原创合成配乐与精准交互音效</p>
+      </div>
+      <span class="spec">1920×1080 · 60fps · 60s</span>
+    </header>
+    <div class="player-shell">
+      <video id="demo-video" controls preload="metadata" poster="../keyframes/01-awakening.png">
+        <source src="./product-demo.mp4" type="video/mp4" />
+      </video>
+      <div class="chapters">
+        <button class="ch-btn" data-t="0">01 · 星图觉醒</button><button class="ch-btn" data-t="7">02 · 流程画布</button><button class="ch-btn" data-t="15">03 · 角色与 Skills</button><button class="ch-btn" data-t="22">04 · 3D 并行取证</button><button class="ch-btn" data-t="31">05 · 补答与续跑</button><button class="ch-btn" data-t="39">06 · 原文级审核</button><button class="ch-btn" data-t="47">07 · Skill 进化</button><button class="ch-btn" data-t="55">08 · 品牌定版</button>
+      </div>
+    </div>
+    <p class="note">
+      * 合成产品演示 · 流程节奏已压缩以便 60 秒内完整呈现；Skill 持续优化部分为机制闭环示意，详见仓库 README 与 docs/skill-evolution.md。
+    </p>
+  </div>
+  <script>
+    const video = document.getElementById('demo-video');
+    document.querySelectorAll('.ch-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        video.currentTime = Number(btn.dataset.t);
+        video.play();
+      });
+    });
+  </script>
+</body>
+</html>

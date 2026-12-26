@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=1920, height=1080, initial-scale=1.0" />
+  <title>Deep Research Agent · 星图工作台 v9 Studio</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div id="stage">
+    <canvas id="gl-stage" width="1920" height="1080"></canvas>
+    <div class="cinema-vignette"></div>
+    <div id="ui-stage"></div>
+  </div>
+
+  <script type="module">
+    import { createAtlas3D } from './scene3d.js';
+    import { mountAtlasUI } from './scenes_ui.js';
+
+    const glCanvas = document.getElementById('gl-stage');
+    const uiStage = document.getElementById('ui-stage');
+
+    const atlas3d = createAtlas3D(glCanvas);
+    const atlasUI = mountAtlasUI(uiStage);
+
+    window.renderAt = function renderAt(t) {
+      atlas3d.update(t);
+      atlasUI.update(t);
+    };
+
+    const params = new URLSearchParams(window.location.search);
+    const initT = parseFloat(params.get('t') ?? '4.6');
+    window.renderAt(Number.isFinite(initT) ? initT : 4.6);
+
+    if (params.get('play') === '1') {
+      const startPerf = performance.now();
+      function tick(now) {
+        const elapsed = ((now - startPerf) / 1000) % 60;
+        window.renderAt(elapsed);
+        requestAnimationFrame(tick);
+      }
+      requestAnimationFrame(tick);
+    }
+
+    await document.fonts.ready;
+    window.__ATLAS_READY__ = true;
+  </script>
+</body>
+</html>
