@@ -2,6 +2,20 @@ import type { BackendConfig, RunSelection } from '../data/liveSchema'
 import { roleLabels } from '../data/live'
 import { Icon } from './Icon'
 
+const effortOrder: Record<string, number> = {
+  none: 0,
+  minimal: 1,
+  low: 2,
+  medium: 3,
+  high: 4,
+  xhigh: 5,
+}
+
+function modelFamily(model: string) {
+  const name = model.split('/').at(-1)?.toLowerCase() ?? ''
+  return name.startsWith('grok') ? 0 : name.startsWith('deepseek') ? 1 : 2
+}
+
 export function BackendControls({
   config,
   open,
@@ -22,6 +36,17 @@ export function BackendControls({
   onChange?: (selection: RunSelection) => void
 }) {
   const catalog = config?.catalog
+  const modelOptions =
+    catalog?.models
+      .filter((item) => item.max_tokens !== 32000)
+      .sort(
+        (a, b) =>
+          modelFamily(a.model) - modelFamily(b.model) ||
+          a.model.localeCompare(b.model, undefined, { sensitivity: 'base' }) ||
+          (effortOrder[catalog.efforts?.[a.id] ?? ''] ?? 6) -
+            (effortOrder[catalog.efforts?.[b.id] ?? ''] ?? 6) ||
+          a.provider.localeCompare(b.provider),
+      ) ?? []
   const selectable =
     !!catalog && config?.configuration_version === 1 && config?.submission_recovery_version === 1
   const chosen =
@@ -98,12 +123,20 @@ export function BackendControls({
                         })
                       }
                     >
-                      {!catalog.models.some((item) => item.id === chosen.models[role]) && (
-                        <option value={chosen.models[role]}>
-                          历史配置 · {config?.models.find((item) => item.role === role)?.model}
+                      {!modelOptions.some((item) => item.id === chosen.models[role]) && (
+                        <option
+                          value={chosen.models[role]}
+                          hidden={catalog.models.some((item) => item.id === chosen.models[role])}
+                        >
+                          {catalog.models.some((item) => item.id === chosen.models[role])
+                            ? '当前配置'
+                            : '历史配置'}
+                          {' · '}
+                          {catalog.models.find((item) => item.id === chosen.models[role])?.model ??
+                            config?.models.find((item) => item.role === role)?.model}
                         </option>
                       )}
-                      {catalog.models.map((item) => (
+                      {modelOptions.map((item) => (
                         <option key={item.id} value={item.id}>
                           {item.model}
                           {catalog.efforts?.[item.id] ? ` · ${catalog.efforts[item.id]}` : ''}

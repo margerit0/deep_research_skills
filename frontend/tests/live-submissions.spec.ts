@@ -326,7 +326,7 @@ async function configurable(page: Page) {
       id: `model-${id}`,
       model: `fixture-${id}`,
       provider: 'openai',
-      max_tokens: 32000,
+      max_tokens: null,
     })),
     skills: ['academic-research', 'product-comparison'].map((name) => ({
       name,

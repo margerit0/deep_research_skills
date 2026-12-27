@@ -98,6 +98,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 `GET /atlas/config` 新增可选 `configuration_version: 1` 和 `catalog`。目录中的 `models` 是六个后端默认角色与后端配置的额外模型定义去重后的 `{id, model, provider, max_tokens}`；`defaults` 将六个角色映射到 ID，添加额外模型不改变该映射；`skills` 只含名称与描述。ID 对应不可变修订，浏览器不能指定模型名、网关地址或凭据。只有同时支持 `submission_recovery_version: 1` 的后端才在前端开放按次选择。
 
+工作台六个角色的模型下拉菜单排除 `max_tokens=32000` 的可选项，先列 Grok，再列 DeepSeek，其他模型随后。同一模型按 `low → medium → high → xhigh` 展示；`none/minimal` 如有配置则排在 low 前。筛选只影响界面，当前默认或历史配置属于隐藏修订时保留原值并显示当前配置，不在下拉列表提供该项；手选仍提交原目录 ID，后端默认映射和已固定配置保持原样。
+
 额外模型通过后端 `ATLAS_MODEL_CATALOG` 配置，凭据缺失的条目不公开。`provider: openai-responses` 表示固定使用 Responses API，协议与网关属于归档定义，按次选择与恢复保持同一设置。结构化兼容读取也继续使用 Responses；凭据和环境变量名不进入公开目录或研究快照。其他提供商保持原协议。
 
 后端可为兼容模型配置 `reasoning_effort`（`none/minimal/low/medium/high/xhigh`）。Grok 新修订默认使用 `xhigh`，角色配置优先于全局配置，额外模型独立使用目录项的值。显式强度和手选分角色平衡预设优先于默认值。生效强度纳入不可变修订，默认与显式的 `xhigh` 在其余配置相同时共用 ID。客户端沿用现有目录字段，按 ID 选择。首次调用、纠正和恢复沿用原修订强度，未配置强度的旧任务和其他模型保持原行为。
