@@ -12,7 +12,10 @@ from langgraph.config import get_config, get_stream_writer
 
 from deep_research.event_journal import EventIdentity, EventJournal, journal_path
 
-OPERATIONS = {"model_request", "search", "read_page", "load_skill", "think_tool", "tool_call", "report_generation"}
+OPERATIONS = {
+    "model_request", "search", "read_page", "load_skill", "think_tool",
+    "tool_call", "report_generation", "report_review",
+}
 _recorder = ContextVar("atlas_activity_recorder", default=None)
 _tool = ContextVar("atlas_activity_tool", default="tool_call")
 
@@ -39,7 +42,7 @@ class ActivityRecorder:
         except Exception:
             self.journal, self.gap = None, True
 
-    def emit(self, call, kind, *, delay=0, reason=None, http_status=None, outcome=None, source_count=None):
+    def emit(self, call, kind, *, delay=0, reason=None, http_status=None, outcome=None, source_count=None, phase=None):
         with self.lock:
             self.sequence += 1
             event = dict(version=1, id=str(uuid4()), **self.identity.public(),
@@ -59,8 +62,11 @@ class ActivityRecorder:
                 event["outcome"] = outcome
             if type(source_count) is int and source_count >= 0:
                 event["source_count"] = source_count
+            if call.operation == "report_generation" and phase in {"reasoning", "writing"}:
+                event["phase"] = phase
             if reason in {"timeout", "connection", "validation", "unavailable", "cancelled",
-                          "auth", "quota", "rate_limit", "server", "incomplete", "invalid_request", "capacity"}:
+                          "auth", "quota", "rate_limit", "server", "incomplete", "invalid_request", "capacity",
+                          "reasoning_loop"}:
                 event["reason"] = reason
             if self.journal:
                 try:
@@ -171,6 +177,8 @@ def safe_reason(exc):
         return "server" if code >= 500 else "invalid_request"
     if name == "incompletemodelstream":
         return "incomplete"
+    if name in {"repeatedmodelreasoning", "compressionrepeatedreasoning"}:
+        return "reasoning_loop"
     if name in {"validationerror", "outputparserexception", "jsondecodeerror"}:
         return "validation"
     if "timeout" in name:

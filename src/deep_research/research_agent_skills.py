@@ -26,9 +26,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from deep_research.model_config import get_chat_model, get_agent_rate_limiter
-from deep_research.compression import batch_id, batches
+from deep_research.compression import batch_id, batches, split_batch
 from deep_research.model_transport import (
-    COMPRESSION_TOTAL, IncompleteModelStream, ainvoke_compression, invoke_with_stream_retry, is_compatible_model,
+    COMPRESSION_TOTAL, CompressionRepeatedReasoning, IncompleteModelStream,
+    ainvoke_compression, invoke_with_stream_retry, is_compatible_model,
 )
 from deep_research.run_configuration import selected_model
 from deep_research.research_events import emit_research_event
@@ -360,35 +361,57 @@ async def acompress_research(state: ResearcherState) -> dict:
             "evidence_missing": not invalid_only,
         }
 
-    system_message = compress_research_system_prompt.format(date=get_today_str()) + requirements_context(state)
+    compression_date = state.get("compression_date") or get_today_str()
+    system_message = compress_research_system_prompt.format(date=compression_date) + requirements_context(state)
     unique_results = dict.fromkeys(
         message_text(message.content) for message in researcher_messages
         if isinstance(message, ToolMessage) and message.name in RESEARCH_TOOL_WHITELIST and message.status != "error"
         and _NO_RESULTS_SENTINEL not in message_text(message.content)
     )
     saved = dict(state.get("compression_batches", {}))
+    splits = set(state.get("compression_splits", []))
     notes = []
     emit_research_event("compression_started")
     try:
         selected = selected_model("COMPRESSION", compress_model, retry=True)
         compatible = is_compatible_model(selected)
+
+        async def read_batch(messages):
+            key = batch_id(messages)
+            if key not in saved:
+                if compatible:
+                    response = await ainvoke_compression(selected, messages)
+                else:
+                    response = await asyncio.to_thread(invoke_with_stream_retry, selected, messages, compression=True)
+                note = message_text(response.content)
+                if not is_research_note(note):
+                    raise IncompleteModelStream("Invalid compression note")
+                saved[key] = note
+            return saved[key]
+
         async with asyncio.timeout(COMPRESSION_TOTAL if compatible else None):
             for messages in batches(system_message, state.get("research_topic", ""), unique_results):
                 key = batch_id(messages)
-                if key not in saved:
-                    if compatible:
-                        response = await ainvoke_compression(selected, messages)
-                    else:
-                        response = await asyncio.to_thread(invoke_with_stream_retry, selected, messages, compression=True)
-                    note = message_text(response.content)
-                    if not is_research_note(note):
-                        raise IncompleteModelStream("Invalid compression note")
-                    saved[key] = note
-                notes.append(saved[key])
+                if key in splits:
+                    smaller = split_batch(messages)
+                else:
+                    try:
+                        notes.append(await read_batch(messages))
+                        continue
+                    except CompressionRepeatedReasoning:
+                        smaller = split_batch(messages)
+                        if not smaller:
+                            raise
+                        splits.add(key)
+                for part in smaller:
+                    notes.append(await read_batch(part))
     except Exception as exc:
         log_node_failure(logger, "compress_research", exc)
         if not state.get("accept_partial"):
-            pause_transient_read({**state, "compression_batches": saved}, "compression", exc)
+            pause_transient_read({
+                **state, "compression_batches": saved, "compression_splits": sorted(splits),
+                "compression_date": compression_date,
+            }, "compression", exc)
         compressed = ""
     else:
         compressed = "\n\n".join(notes)

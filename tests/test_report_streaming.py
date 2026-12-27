@@ -12,6 +12,7 @@ from tenacity import wait_none
 
 from deep_research import report_streaming as reports
 from deep_research.event_journal import EventIdentity, EventJournal
+from deep_research.model_transport import RepeatedModelReasoning
 
 
 @pytest.fixture
@@ -188,6 +189,74 @@ def test_retry_budget_and_empty_output(capture, mode):
     assert calls == (1 if mode == "auth" else 3)
     assert not any(event["kind"] == "finished" for event in capture.events)
     assert capture.journal.read(capture.identity)["sealed"]
+
+
+@pytest.mark.parametrize("mode", ["no_text", "after_text", "total", "loop"])
+def test_writer_closes_stalled_or_repeating_streams(capture, monkeypatch, mode):
+    monkeypatch.setattr(reports, "REPORT_FIRST_TEXT", 0.06 if mode == "no_text" else 1)
+    monkeypatch.setattr(reports, "REPORT_ATTEMPT", 0.06 if mode == "after_text" else 1)
+    monkeypatch.setattr(reports, "REPORT_TOTAL", 0.06 if mode == "total" else 4)
+    closed = []
+
+    async def stream(_):
+        try:
+            if mode == "after_text":
+                yield AIMessageChunk(content="Partial report")
+            elif mode == "loop":
+                yield AIMessageChunk(content=[{
+                    "type": "reasoning", "summary": [{"text": ("a" * 3733 + "b") * 6}],
+                }])
+            while True:
+                await asyncio.sleep(0.01)
+                yield AIMessageChunk(content=[{"type": "reasoning", "summary": [{"text": "still thinking"}]}])
+        finally:
+            closed.append(True)
+
+    with pytest.raises(reports.ReportGenerationError) as failed:
+        asyncio.run(reports.stream_final_report(SimpleNamespace(astream=stream), [], capture.state))
+    expected = RepeatedModelReasoning if mode == "loop" else TimeoutError
+    assert isinstance(failed.value.__cause__, expected)
+    assert len(closed) == (1 if mode == "total" else reports.MAX_WRITING_ATTEMPTS)
+    assert capture.journal.read(capture.identity)["sealed"]
+
+
+def test_review_time_does_not_spend_writer_budget(capture, monkeypatch):
+    monkeypatch.setattr(reports, "REPORT_TOTAL", 0.3)
+
+    async def stream(messages):
+        yield AIMessageChunk(content="Revised report" if messages else "Initial report")
+
+    async def review(report, _):
+        if report == "Initial report":
+            await asyncio.sleep(0.35)
+            return ["Revise"]
+        return None
+
+    text, _ = asyncio.run(reports.stream_final_report(
+        SimpleNamespace(astream=stream), [], capture.state, review=review,
+    ))
+    assert text == "Revised report"
+
+
+def test_writer_progress_publishes_only_safe_phases(capture):
+    phases = []
+
+    async def stream(_):
+        yield AIMessageChunk(content=[{"type": "reasoning", "summary": [{"text": "PRIVATE"}]}])
+        yield AIMessageChunk(content="Public report")
+
+    async def write():
+        recorder = reports.ReportRecorder.create(capture.state)
+        recorder.start()
+        try:
+            status = SimpleNamespace(emit=lambda kind, *, phase: phases.append((kind, phase)))
+            return await reports.write_report_draft(SimpleNamespace(astream=stream), [], recorder, status=status)
+        finally:
+            recorder.close()
+
+    assert asyncio.run(write()) == "Public report"
+    assert phases == [("running", "reasoning"), ("running", "writing")]
+    assert "PRIVATE" not in json.dumps(capture.events)
 
 
 @pytest.mark.parametrize("responses", [False, True])

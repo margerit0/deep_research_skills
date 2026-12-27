@@ -155,3 +155,34 @@ def test_total_budget_cancels_pending_batch_without_publishing_partial_note(monk
     result = worker.compress_research(state)
     assert calls == ["start", "close"] and result["raw_notes"] == ["original"]
     assert result["research_errors"][0]["code"] == "compression_failed"
+
+
+def test_repeated_compression_splits_once_and_resumes_only_failed_part(monkeypatch):
+    from deep_research import research_agent_skills as worker
+    from deep_research.model_transport import CompressionRepeatedReasoning
+    from deep_research.research_tasks import PausedRead, capture_progress
+
+    urls = ["https://example.org/a", "https://example.org/b"]
+    state = {"search_count": 1, "researcher_messages": [
+        ToolMessage(content="\n".join(
+            f"--- SOURCE {index}: Page ---\nURL: {url}\n\nSUMMARY:\n" + "Evidence " * 200
+            for index, url in enumerate(urls, 1)
+        ), name="tavily_search", tool_call_id="search"),
+    ]}
+    model = AsyncMock(side_effect=[
+        CompressionRepeatedReasoning(), AIMessage(content="first"), TimeoutError(), AIMessage(content="second"),
+    ])
+    monkeypatch.setattr(worker, "is_compatible_model", lambda _: True)
+    monkeypatch.setattr(worker, "ainvoke_compression", model)
+    monkeypatch.setattr(worker, "get_today_str", lambda: "2026-12-27")
+    with capture_progress(Mock(), "id", None, {}), pytest.raises(PausedRead) as paused:
+        worker.compress_research(state)
+    saved = paused.value.payload
+    assert len(saved["compression_splits"]) == 1
+    assert list(saved["compression_batches"].values()) == ["first"]
+    monkeypatch.setattr(worker, "get_today_str", lambda: "2026-12-28")
+    result = worker.compress_research({**state, **saved})
+    assert result["compressed_research"] == "first\n\nsecond"
+    assert [source["url"] for source in result["sources"]] == urls
+    assert model.await_count == 4
+    assert model.await_args_list[2].args[1] == model.await_args_list[3].args[1]

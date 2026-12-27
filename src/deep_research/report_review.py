@@ -428,7 +428,7 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
         try:
             response = await ainvoke_with_stream_retry(reviewer, [
                 SystemMessage(content=system_prompt), HumanMessage(content=content),
-            ], before_attempt=count_attempt, max_attempts=allowance)
+            ], before_attempt=count_attempt, max_attempts=allowance, operation="report_review")
         except LengthFinishReasonError as exc:
             visible = "".join(message_text(choice.message.content) for choice in exc.completion.choices)
             raise ReportReviewFormatError(visible, "length", ["incomplete_response"]) from None

@@ -71,6 +71,7 @@ class PausedRead(Exception):
             "loaded_required_skills": state.get("loaded_required_skills", []),
             "search_count": state.get("search_count", len(state.get("successful_searches", {}))),
             "compression_batches": state.get("compression_batches", {}),
+            **({key: state[key] for key in ("compression_splits", "compression_date") if key in state}),
             "constraints": constraints_for(state),
         }
 

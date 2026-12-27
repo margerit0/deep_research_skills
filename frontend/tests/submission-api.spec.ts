@@ -622,6 +622,9 @@ test('super agent: resume a paused decision after restart without repeating sear
     const resumed = await f.completed(path)
     expect(resumed.tasks![0]).toMatchObject({ id: target.id, status: 'completed' })
     expect(resumed.tasks![1]).toEqual(initial.tasks![1])
+    expect(initial.task_work?.[target.id]?.current?.search_count).toBe(1)
+    expect(resumed.task_work?.[target.id]?.previous).toEqual(initial.task_work?.[target.id]?.current)
+    expect(resumed.task_work?.[target.id]?.current?.search_count).toBe(0)
     expect((await f.post(path, body)).ok()).toBe(true)
     expect(await f.counts()).toMatchObject({ 'worker-A': 2, 'worker-B': 1, 'search-A': 1, compression: 1 })
     expect(await f.runs(first.thread)).toHaveLength(2)
@@ -1554,9 +1557,16 @@ test('report native: retry failed generation without researching again', async (
     expect(await f.counts()).toEqual(before)
 
     await f.release('fail-writer-stream')
+    const accepted = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'POST' &&
+        response.url().includes('/recoveries/') &&
+        response.ok(),
+    )
     await retry.click()
-    await expect(page.getByTestId('live-report')).toContainText('API 测试替身')
+    await accepted
     const result = await f.completed(path)
+    await expect(page.getByTestId('live-report')).toContainText('API 测试替身')
     expect(result.run_id).not.toBe(original.run_id)
     expect(result.event_run_id).toBe(original.event_run_id)
     expect(result.configuration).toEqual(original.configuration)

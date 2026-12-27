@@ -65,6 +65,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 `GET /atlas/config` 新增 `report_events_version: 1` 和可选 `report_event_replay_version: 1`。独立类型 `atlas.report_event` 与研究员 v1 共用原生 `custom` SSE 观察连接，不改变研究员事件格式。旧服务 / 缓存仍支持检查点模式；历史受理配置不增加字段，恢复旧配置的写作 run 时使用当前后端能力。
 
+写作活动的 `phase=reasoning` 表示已收到推理，还在等待正文，`phase=writing` 表示开始输出正文。`report_review` 表示候选稿审核。`reasoning_loop` 是确认精确循环并关闭流的诊断，不包含推理文本。四分钟无有效正文、单次达到八分钟或写作累计达到十二分钟时停止相应读取，审核时间单独计算。
+
 事件公共字段为 `version: 1`、事件 `id`、`thread_id`、`research_id`、`turn_id`、`run_id`、`attempt_id`、`writing_attempt_id`、单调 `sequence`、UTC `at`、UTF-8 字节 `offset`。原生 metadata 中没有受理 attempt 的旧 run 使用 run ID 作为该身份。四种类型：
 
 - `started`：真正开始一次写作，offset 为 0，独立写作 UUID；同 run 中重写也更换 UUID。
@@ -264,6 +266,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 客户端首次用 `Last-Event-ID: -1` 读取当前 run 可用的缓冲，此后将已应用事件与 SSE 游标一起保存。刷新后使用同一作用域的已保存游标；缓冲游标被服务端拒绝时回退到 `-1`，业务日志回放独立继续。浏览器缓存扩展 `LiveResearch.events` 和可选 `eventRecovery`；旧会话缺少事件时默认为空，损坏的恢复位置单独丢弃，不丢弃对话。未知事件版本或无效自定义载荷不会阻止报告回读。
 
 研究员事件更新节点和检查器，不修改业务成功状态。阶段、简报和报告继续以 run + checkpoint 回读为准；事件连接失败不会取消运行或 POST 重发。运行已结束却缺少任务终态时，节点显示“完成状态未确认”。
+
+回执可附 `task_work`。键为任务 ID，`current` 对应 `event_run_id`，`previous` 是同一研究中该受理范围内的其余 run。两者各含 `elapsed_ms` 与 `search_count`。概览将历史统计与当前日志合并，检索工具的开始和结束事件计作一次，回放不重复计数。压缩连续两次确认循环后只拆分失败批次，恢复沿用已确认的批次和拆分计划。
 
 ## 持久事件回放 · v1
 

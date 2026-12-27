@@ -27,7 +27,8 @@ from tenacity import (
 from deep_research.event_journal import EventIdentity, EventJournal, journal_path
 from deep_research.activity_events import CallStatus
 from deep_research.model_transport import (
-    GROK_MODEL_ATTEMPTS, IncompleteModelStream, is_grok_model, is_responses_model, retryable_model_read,
+    GROK_MODEL_ATTEMPTS, IncompleteModelStream, ReasoningLoopGuard,
+    is_grok_model, is_responses_model, retryable_model_read,
 )
 from deep_research.workflow_contract import is_research_note
 
@@ -36,6 +37,9 @@ CHUNK_SIZE = 2048
 FLUSH_SECONDS = 0.15
 MAX_REPORT_CHARS = 1_000_000
 MAX_WRITING_ATTEMPTS = 3
+REPORT_FIRST_TEXT = 240
+REPORT_ATTEMPT = 480
+REPORT_TOTAL = 720
 
 
 class ReportGenerationError(ValueError):
@@ -248,21 +252,45 @@ def retryable_writer_error(exc):
     )
 
 
-async def write_report_draft(model, messages, recorder):
+async def write_report_draft(model, messages, recorder, *, status=None):
     """Write one draft into the current report attempt."""
+    start = asyncio.get_running_loop().time()
+    end = start + REPORT_ATTEMPT
+    phase = None
+
+    def announce(next_phase):
+        nonlocal phase
+        if status and phase != next_phase:
+            status.emit("running", phase=next_phase)
+        phase = next_phase
+
+    async with asyncio.timeout_at(min(end, start + REPORT_FIRST_TEXT)) as timer:
+        def first_text():
+            timer.reschedule(end)
+            announce("writing")
+
+        return await read_report_draft(model, messages, recorder, first_text, announce)
+
+
+async def read_report_draft(model, messages, recorder, first_text, announce):
     public = PublicText()
+    guard = ReasoningLoopGuard()
     parts = []
     pending = ""
     length = 0
+    has_text = False
     last_flush = time.monotonic()
     finish_key, success = ("status", "completed") if is_responses_model(model) else ("finish_reason", "stop")
     finish_reason = None
 
     def accept(text):
-        nonlocal pending, length, last_flush
+        nonlocal pending, length, last_flush, has_text
         length += len(text)
         if length > MAX_REPORT_CHARS:
             raise ValueError("Report exceeds bounded output size")
+        if not has_text and text.strip():
+            has_text = True
+            first_text()
         parts.append(text)
         pending += text
         if pending and (
@@ -290,6 +318,13 @@ async def write_report_draft(model, messages, recorder):
                     except StopAsyncIteration:
                         break
                     finish_reason = getattr(chunk, "response_metadata", {}).get(finish_key) or finish_reason
+                    content = getattr(chunk, "content", None)
+                    if not has_text and isinstance(content, list) and any(
+                        isinstance(block, dict) and block.get("type") == "reasoning" and block.get("summary")
+                        for block in content
+                    ):
+                        announce("reasoning")
+                    guard.observe_content(content)
                     accept(public.feed(report_text(chunk)))
                     task = asyncio.create_task(anext(iterator))
             finally:
@@ -326,35 +361,40 @@ async def stream_final_report(model, messages, state, *, review=None):
     """
     recorder = ReportRecorder.create(state)
     generated = 0
+    remaining = REPORT_TOTAL
+    clock = asyncio.get_running_loop().time
     grok = is_grok_model(model)
     writing_attempts = GROK_MODEL_ATTEMPTS if grok else MAX_WRITING_ATTEMPTS
     try:
         for revision in range(2):
-            if generated >= writing_attempts:
+            if remaining <= 0 or generated >= writing_attempts:
                 raise ReportGenerationError("Writing budget exhausted before revision")
             status = CallStatus("model", writing_attempts - generated, "report_generation")
+            started = clock()
             try:
-                async for attempt in AsyncRetrying(
-                    stop=stop_after_attempt(writing_attempts - generated),
-                    wait=wait_exponential_jitter(),
-                    retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
-                    reraise=True,
-                    before_sleep=status.before_sleep,
-                ):
-                    with attempt:
-                        generated += 1
-                        recorder.start()
-                        try:
-                            with status.reading():
-                                report = await write_report_draft(model, messages, recorder)
-                        except BaseException:
-                            recorder.emit("failed")
-                            raise
-                        recorder.emit("finished", sha256=hashlib.sha256(report.encode()).hexdigest())
-                    if not attempt.retry_state.outcome.failed:
-                        break
+                async with asyncio.timeout(remaining):
+                    async for attempt in AsyncRetrying(
+                        stop=stop_after_attempt(writing_attempts - generated),
+                        wait=wait_exponential_jitter(),
+                        retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
+                        reraise=True,
+                        before_sleep=status.before_sleep,
+                    ):
+                        with attempt:
+                            generated += 1
+                            recorder.start()
+                            try:
+                                with status.reading():
+                                    report = await write_report_draft(model, messages, recorder, status=status)
+                            except BaseException:
+                                recorder.emit("failed")
+                                raise
+                            recorder.emit("finished", sha256=hashlib.sha256(report.encode()).hexdigest())
+                        if not attempt.retry_state.outcome.failed:
+                            break
             except Exception as exc:
                 raise ReportGenerationError("Report writing attempt failed") from exc
+            remaining -= clock() - started
             try:
                 revised_messages = await review(report, recorder.writing_attempt_id) if review else None
                 if revised_messages is not None and revision:

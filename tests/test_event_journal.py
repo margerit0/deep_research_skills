@@ -49,6 +49,45 @@ def record(identity, count=3):
         return events
 
 
+def test_task_work_keeps_resumed_runs_and_deduplicates_search_events(journal, identity):
+    task = str(uuid4())
+    other_task = str(uuid4())
+    recovery = EventIdentity(identity.thread_id, str(uuid4()), identity.research_id, "turn-b")
+    other_research = EventIdentity(identity.thread_id, str(uuid4()), "other", "turn-c")
+
+    def append(run, rows):
+        journal.begin(run)
+        for sequence, (task_id, kind, elapsed, tool) in enumerate(rows, 1):
+            event = {
+                **run.public(), "id": str(uuid4()), "sequence": sequence,
+                "task_id": task_id, "kind": kind, "elapsed_ms": elapsed, "tool": tool,
+            }
+            journal.append(run, event)
+            with pytest.raises(ValueError, match="Event journal sequence conflict"):
+                journal.append(run, event)
+
+    append(identity, [
+        (task, "delegated", 0, None),
+        (task, "tool_started", 900, "tavily_search"),
+        (task, "tool_finished", 2000, "tavily_search"),
+        (other_task, "completed", 3100, None),
+        (task, "failed", 545_422, None),
+    ])
+    append(recovery, [(task, "delegated", 0, None), (task, "completed", 236_126, None)])
+    append(other_research, [(task, "completed", 900_000, None)])
+    work = journal.task_work(
+        identity.thread_id, identity.research_id,
+        [identity.run_id, recovery.run_id, other_research.run_id], recovery.run_id,
+    )
+    assert work == {
+        task: {
+            "previous": {"elapsed_ms": 545_422, "search_count": 1},
+            "current": {"elapsed_ms": 236_126, "search_count": 0},
+        },
+        other_task: {"previous": {"elapsed_ms": 3100, "search_count": 0}},
+    }
+
+
 def test_scoping_stream_is_isolated_redacted_and_durable(journal, identity, monkeypatch):
     from deep_research import scoping_events as scope
     seen = []

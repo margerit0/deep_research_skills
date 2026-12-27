@@ -2,6 +2,7 @@
 
 import re
 from hashlib import sha256
+from itertools import accumulate
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -66,6 +67,32 @@ def batches(system, topic, receipts):
             used += size
     if current:
         yield [*prefix, *current, *suffix]
+
+
+def split_batch(messages):
+    """Split a repeatedly failing batch into two smaller inputs with source headers."""
+    prefix_size = 3 if messages[2].content == _BATCH else 2
+    prefix = messages[:prefix_size]
+    if prefix_size == 2:
+        prefix = [*prefix, HumanMessage(content=_BATCH)]
+    bodies = [message.content for message in messages[prefix_size:-1]]
+    limit = max(64, sum(map(cost, bodies)) // 2)
+    try:
+        parts = [part for body in bodies for part in split_receipt(body, limit)]
+    except ValueError:
+        return []
+    if len(parts) < 2:
+        return []
+    sizes = [cost(part) for part in parts]
+    midpoint = sum(sizes) / 2
+    boundary = min(
+        enumerate(accumulate(sizes[:-1]), start=1),
+        key=lambda item: abs(item[1] - midpoint),
+    )[0]
+    return [
+        [*prefix, *(HumanMessage(content=part) for part in group), messages[-1]]
+        for group in (parts[:boundary], parts[boundary:])
+    ]
 
 
 def batch_id(messages):

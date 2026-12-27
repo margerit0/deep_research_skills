@@ -328,6 +328,17 @@ class SubmissionJournal:
             ).fetchone()
         return self.get(thread_id, row[0]) if row else None
 
+    def research_runs_through(self, thread_id, research_id, turn_id):
+        with self.connection() as db:
+            return [
+                row["run_id"] for row in db.execute(
+                    """SELECT a.run_id FROM attempts a JOIN submissions s USING (thread_id, turn_id)
+                       WHERE s.thread_id=? AND s.research_id=? AND a.rejected=0
+                         AND s.rowid <= (SELECT rowid FROM submissions WHERE thread_id=? AND turn_id=?)""",
+                    (thread_id, research_id, thread_id, turn_id),
+                )
+            ]
+
     def report_review_step(self, thread_id, turn_id, step_hash, decision=None):
         with self.connection() as db:
             if decision is not None:

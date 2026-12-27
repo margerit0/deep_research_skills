@@ -236,6 +236,48 @@ class EventJournal:
                 (int(gap), sequence, sequence, time.time(), *identity.key),
             )
 
+    def task_work(self, thread_id, research_id, run_ids, current_run_id):
+        """Summarize only accepted research runs and their recorded task work."""
+        with self.connection() as db:
+            rows = db.execute(
+                """
+                WITH events AS (
+                    SELECT e.run_id, e.sequence,
+                           json_extract(e.payload, '$.task_id') AS task_id,
+                           json_extract(e.payload, '$.elapsed_ms') AS elapsed_ms,
+                           json_extract(e.payload, '$.kind') AS kind,
+                           json_extract(e.payload, '$.tool') AS tool
+                    FROM research_events e JOIN event_runs r USING (thread_id, run_id)
+                    WHERE r.thread_id=? AND r.research_id=? AND r.expired=0
+                      AND r.run_id IN (SELECT value FROM json_each(?))
+                ), intervals AS (
+                    SELECT *, LAG(elapsed_ms, 1, 0) OVER (
+                        PARTITION BY run_id, task_id ORDER BY sequence
+                    ) AS previous_ms
+                    FROM events WHERE task_id IS NOT NULL AND elapsed_ms >= 0
+                ), runs AS (
+                    SELECT run_id, task_id,
+                           SUM(CASE WHEN kind='delegated' THEN elapsed_ms
+                                    ELSE MAX(0, elapsed_ms-previous_ms) END) AS elapsed_ms,
+                           MAX(SUM(CASE WHEN tool='tavily_search' AND kind='tool_started' THEN 1 ELSE 0 END),
+                               SUM(CASE WHEN tool='tavily_search' AND kind IN ('tool_finished','tool_failed')
+                                        THEN 1 ELSE 0 END)) AS search_count
+                    FROM intervals GROUP BY run_id, task_id
+                )
+                SELECT task_id, run_id=? AS current, SUM(elapsed_ms) AS elapsed_ms,
+                       SUM(search_count) AS search_count
+                FROM runs GROUP BY task_id, current
+                """,
+                (thread_id, research_id, json.dumps(run_ids), current_run_id),
+            ).fetchall()
+        work = {}
+        for row in rows:
+            phase = "current" if row["current"] else "previous"
+            work.setdefault(row["task_id"], {})[phase] = {
+                "elapsed_ms": row["elapsed_ms"], "search_count": row["search_count"],
+            }
+        return work
+
     def read(
         self,
         identity: EventIdentity,

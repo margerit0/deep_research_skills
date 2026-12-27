@@ -24,6 +24,7 @@ export const activityEventSchema = z
       'think_tool',
       'tool_call',
       'report_generation',
+      'report_review',
       'page_summary',
       'task_progress',
     ]),
@@ -34,6 +35,7 @@ export const activityEventSchema = z
     delay_ms: z.number().int().nonnegative().optional(),
     http_status: z.number().int().min(400).max(599).optional(),
     source_count: z.number().int().nonnegative().optional(),
+    phase: z.enum(['reasoning', 'writing']).optional(),
     outcome: z.enum(['original', 'cached', 'fallback', 'summarized', 'saved', 'paused']).optional(),
     reason: z
       .enum([
@@ -48,6 +50,7 @@ export const activityEventSchema = z
         'server',
         'invalid_request',
         'incomplete',
+        'reasoning_loop',
         'capacity',
       ])
       .optional(),
@@ -74,6 +77,7 @@ export const operations: Record<ActivityEvent['operation'], string> = {
   think_tool: '进度检查工具',
   tool_call: '工具',
   report_generation: '报告模型',
+  report_review: '报告审核',
   page_summary: '网页摘要',
   task_progress: '任务进度',
 }
@@ -89,6 +93,7 @@ export const reasons = {
   rate_limit: '请求限流',
   invalid_request: '请求被拒绝',
   incomplete: '输出不完整',
+  reasoning_loop: '检测到重复推理 · 已关闭响应流',
   capacity: '摘要队列已满',
 }
 
@@ -99,6 +104,8 @@ export function activityCaption(event: ActivityEvent) {
   if (event.outcome === 'cached') return '复用网页摘要'
   if (event.outcome === 'fallback') return '摘要未完成 · 已回退原文'
   const operation = operations[event.operation]
+  if (event.kind === 'running' && event.phase)
+    return `${event.phase === 'reasoning' ? '正在接收模型流，等待正文' : '正在输出报告正文'} · 第 ${event.attempt} 次请求`
   const retry = event.attempt > 1 ? ` · 第 ${event.attempt - 1} 轮重试` : ''
   if (event.kind === 'retry_wait')
     return `${operation}等待第 ${event.attempt - 1} 轮重试${event.delay_ms === undefined ? '' : ` · ${(event.delay_ms / 1000).toFixed(0)} 秒后再次请求`}`
@@ -163,7 +170,7 @@ export function nodeActivity(
     for (const e of events) {
       timeline.push([
         new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
-        e.kind === 'running'
+        e.kind === 'running' && !e.phase
           ? `${operations[e.operation]}开始调用 · 第 ${e.attempt} 次请求`
           : activityCaption(e),
         [

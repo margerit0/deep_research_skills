@@ -33,6 +33,14 @@ class IncompleteModelStream(ValueError):
     """The provider closed its stream without completing a model response."""
 
 
+class RepeatedModelReasoning(IncompleteModelStream):
+    """A reasoning summary is repeating before the model emits text."""
+
+
+class CompressionRepeatedReasoning(RepeatedModelReasoning):
+    """The same compression batch has reached its reasoning loop retry limit."""
+
+
 def is_grok_name(name):
     return isinstance(name, str) and name.rsplit("/", 1)[-1].lower().startswith("grok-")
 
@@ -41,7 +49,7 @@ def is_deepseek_flash_name(name):
     return isinstance(name, str) and name.rsplit("/", 1)[-1].lower() == "deepseek-v4.1-flash-1017"
 
 
-class CompressionLoopGuard(BaseCallbackHandler):
+class ReasoningLoopGuard(BaseCallbackHandler):
     """Observe only pre-text summary deltas, with a separate window per attempt."""
 
     raise_error = True
@@ -80,7 +88,7 @@ class CompressionLoopGuard(BaseCallbackHandler):
         for block in blocks:
             if not isinstance(block, dict):
                 continue
-            if block.get("type") == "text" and (block.get("text") or "").strip():
+            if block.get("type") in {"text", "text_delta", "output_text"} and (block.get("text") or "").strip():
                 self._started()
                 return
             if self.detect_loops and block.get("type") == "reasoning":
@@ -111,7 +119,11 @@ class CompressionLoopGuard(BaseCallbackHandler):
                 limit = width // 4
                 period = window.find(window[:limit], 1, 2 * limit)
                 if period > 0 and window[period:] == window[:-period]:
-                    raise IncompleteModelStream("Repeated reasoning without compression text")
+                    raise RepeatedModelReasoning("Repeated reasoning before text")
+
+
+# Existing compression replay tools use the original name.
+CompressionLoopGuard = ReasoningLoopGuard
 
 
 def is_grok_model(model):
@@ -216,7 +228,7 @@ def invoke_with_stream_retry(model, messages, *, compression=False):
                 with status.reading():
                     request = options
                     if guard:
-                        config = merge_configs(ensure_config(), {"callbacks": [CompressionLoopGuard()]})
+                        config = merge_configs(ensure_config(), {"callbacks": [ReasoningLoopGuard()]})
                         request = {**options, "config": config}
                     response = complete_research_message(model, model.invoke(messages, **request))
                     if compression and not message_text(response.content):
@@ -232,13 +244,21 @@ async def ainvoke_compression(model, messages):
     status = CallStatus("model", RESEARCH_READ_ATTEMPTS)
     detect = is_responses_model(model) and is_deepseek_flash_name(model.model_name)
     loop = asyncio.get_running_loop()
+    loops = 0
+
+    def retryable(exc):
+        nonlocal loops
+        if isinstance(exc, RepeatedModelReasoning):
+            loops += 1
+            return loops < 2
+        return retryable_model_read(exc)
 
     async def read():
         with status.reading():
             start = loop.time()
             end = start + COMPRESSION_ATTEMPT
             async with asyncio.timeout_at(min(end, start + COMPRESSION_FIRST_TEXT)) as timer:
-                guard = CompressionLoopGuard(detect_loops=detect, on_text=lambda: timer.reschedule(end))
+                guard = ReasoningLoopGuard(detect_loops=detect, on_text=lambda: timer.reschedule(end))
                 parts, metadata = [], {}
                 async with aclosing(model.astream(messages)) as stream:
                     async for chunk in stream:
@@ -254,17 +274,22 @@ async def ainvoke_compression(model, messages):
                     raise IncompleteModelStream("Missing compression text")
                 return response
 
-    return await AsyncRetrying(
-        **research_retry_options(status.maximum), before_sleep=status.before_sleep,
-    )(read)
+    try:
+        return await AsyncRetrying(
+            **research_retry_options(status.maximum, retryable=retryable), before_sleep=status.before_sleep,
+        )(read)
+    except RepeatedModelReasoning as exc:
+        if loops >= 2:
+            raise CompressionRepeatedReasoning("Compression batch repeated twice before text") from exc
+        raise
 
 
-async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max_attempts=None):
+async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max_attempts=None, operation=None):
     """Retry a buffered response before any tools or audit actions are dispatched."""
     if max_attempts is not None:
         if type(max_attempts) is not int or max_attempts < 1:
             raise ValueError("Model request allowance must be a positive integer")
-        status = CallStatus("model", max_attempts)
+        status = CallStatus("model", max_attempts, operation)
         async def read_bounded():
             if before_attempt is not None:
                 before_attempt()

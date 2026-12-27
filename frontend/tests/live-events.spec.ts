@@ -1,8 +1,10 @@
 import { test, expect } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { fakeLangGraph } from './langgraph-fixture'
+import { fakeConfig, fakeLangGraph } from './langgraph-fixture'
 import { readResearchEvents } from '../src/api/researchStream'
+import { liveResearchSchema } from '../src/data/liveSchema'
 import type { ResearchEvent } from '../src/data/liveSchema'
+import { getResearcherNodes } from '../src/data/researchEvents'
 import type { ServerRun } from '../src/api/langgraph'
 
 const taskA = 'c09fdb03-e353-48cf-924d-4ef36aa09b61'
@@ -79,6 +81,42 @@ async function setup(page: Page) {
   fake.change({ research_phase: 'research', research_brief: '实际研究任务' }, 'running')
   return { ...fake, publish, requests, close }
 }
+
+test('researcher overview sums prior work and uses current replay without counting it twice', () => {
+  const run: ServerRun = {
+    thread_id: 'thread', run_id: 'run', status: 'success',
+    metadata: { atlas_research_id: 'research', atlas_turn_id: 'turn' },
+  }
+  const research = liveResearchSchema.parse({
+    id: 'research', prompt: 'Question', createdAt: 'now', config: fakeConfig,
+    turns: [{ id: 'turn', text: 'Question', submittedAt: 'now', transport: 'accepted' }],
+    status: 'partial', phase: 'writing', brief: '', report: '', messages: [], notes: [], sources: [],
+    errors: [], observations: [],
+    events: [event(run, 1, 'completed', { elapsed_ms: 236_126 })],
+    execution: {
+      version: 1, thread_id: 'thread', research_id: 'research', turn_id: 'turn',
+      attempt_id: 'attempt', run_id: 'run', event_run_id: 'run', status: 'completed',
+      reason: 'checkpoint_completed', retry_allowed: false,
+      recovery: { allowed: false, reason: 'already_completed' }, run,
+      attempts: [{ attempt_id: 'attempt', run_id: 'run', kind: 'submit' }],
+      tasks: [taskA, taskB].map((id) => ({
+        id, topic: id, status: 'completed', question: null, note: null,
+        sources: [], source_evidence: [],
+      })),
+      task_work: {
+        [taskA]: {
+          previous: { elapsed_ms: 545_422, search_count: 5 },
+          current: { elapsed_ms: 232_000, search_count: 0 },
+        },
+        [taskB]: { previous: { elapsed_ms: 297_482, search_count: 9 } },
+      },
+    },
+  })
+  expect(getResearcherNodes(research).map(({ duration, count }) => [duration, count])).toEqual([
+    ['781.5 s', '5'],
+    ['297.5 s', '9'],
+  ])
+})
 
 test('actual streamed tasks drive parallel and later-round nodes while demo stays separate', async ({
   page,

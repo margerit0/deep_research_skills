@@ -63,6 +63,22 @@ export function eventTimeline(events: ResearchEvent[]): NodeEvent[] {
   ])
 }
 
+function currentTaskWork(events: ResearchEvent[]) {
+  let elapsed = 0
+  let previous = 0
+  let searchesStarted = 0
+  let searchesEnded = 0
+  for (const event of events) {
+    elapsed += event.kind === 'delegated' ? event.elapsed_ms : Math.max(0, event.elapsed_ms - previous)
+    previous = event.elapsed_ms
+    if (event.tool === 'tavily_search') {
+      if (event.kind === 'tool_started') searchesStarted++
+      if (event.kind === 'tool_finished' || event.kind === 'tool_failed') searchesEnded++
+    }
+  }
+  return { elapsed_ms: elapsed, search_count: Math.max(searchesStarted, searchesEnded) }
+}
+
 export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
   if (!run) return []
   const tasks = new Map<string, ResearchEvent[]>()
@@ -77,6 +93,12 @@ export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
     const receipt = receipts.get(id)
     const events = tasks.get(id) ?? []
     const last = events.at(-1)
+    const work = run.execution?.task_work?.[id]
+    const currentWork = currentTaskWork(events)
+    const elapsed = (work?.previous?.elapsed_ms ?? 0) +
+      Math.max(work?.current?.elapsed_ms ?? 0, currentWork.elapsed_ms)
+    const searchCount = (work?.previous?.search_count ?? 0) +
+      Math.max(work?.current?.search_count ?? 0, currentWork.search_count)
     const topic = receipt?.topic ?? events.find((event) => event.topic)?.topic ?? '等待回读任务说明'
     const failed = last?.kind === 'failed' || last?.kind.endsWith('_failed')
     const completed = last?.kind === 'completed'
@@ -124,15 +146,9 @@ export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
         last && !receipt
           ? `第 ${last.round} 轮实际委派的研究任务。进度与时间来自后端执行事件。`
           : '任务状态和结果来自服务端回执。',
-      duration: last ? `${(last.elapsed_ms / 1000).toFixed(1)} s` : '—',
+      duration: last || work ? `${(elapsed / 1000).toFixed(1)} s` : '—',
       countLabel: '检索次数',
-      count: last
-        ? String(
-            events.filter(
-              (event) => event.kind === 'tool_finished' && event.tool === 'tavily_search',
-            ).length,
-          )
-        : '—',
+      count: last || work ? String(searchCount) : '—',
       tool: last?.tool
         ? `${tools[last.tool]} · ${labels[last.kind]}`
         : last

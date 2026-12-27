@@ -322,6 +322,10 @@ export const serverRunSchema = z.object({
   status: z.enum(['pending', 'running', 'success', 'error', 'timeout', 'interrupted']),
   metadata: z.record(z.string(), z.unknown()).default({}),
 })
+const taskWorkSchema = z.object({
+  elapsed_ms: z.number().int().nonnegative(),
+  search_count: z.number().int().nonnegative(),
+})
 const researchTaskSchema = z.object({
   id: z.uuid(),
   topic: z.string(),
@@ -356,6 +360,10 @@ export const submissionReceiptSchema = z.object({
   reason: z.string(),
   retry_allowed: z.boolean(),
   tasks: z.array(researchTaskSchema).optional(),
+  task_work: z.record(
+    z.string(),
+    z.object({ previous: taskWorkSchema.optional(), current: taskWorkSchema.optional() }),
+  ).optional(),
   attempts: z
     .array(
       z.object({

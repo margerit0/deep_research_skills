@@ -16,7 +16,7 @@ from deep_research.atlas_runtime import (
     native_modules,
     workflow_graph_registered,
 )
-from deep_research.event_journal import INSTANCE_ID, EventIdentity
+from deep_research.event_journal import INSTANCE_ID, EventIdentity, get_event_journal
 from deep_research.research_tasks import can_recover, read_tasks
 from deep_research.report_review import can_complete_release_excerpts
 from deep_research.report_streaming import load_report_candidate
@@ -463,10 +463,16 @@ async def receipt(conn, record):
             return {**payload, "status": "blocked", "reason": exc.reason}
     if attempt["rejected"]:
         return {**payload, "status": "rejected", "reason": "thread_conflict"}
-    tasks = read_tasks(
-        get_submission_journal(), thread_id, record["research_id"], turn_id=record["turn_id"]
-    )
+    journal = get_submission_journal()
+    tasks = read_tasks(journal, thread_id, record["research_id"], turn_id=record["turn_id"])
     if tasks:
+        try:
+            if events := get_event_journal():
+                run_ids = journal.research_runs_through(thread_id, record["research_id"], record["turn_id"])
+                work = events.task_work(thread_id, record["research_id"], run_ids, payload["event_run_id"])
+                payload["task_work"] = {task["id"]: work[task["id"]] for task in tasks if task["id"] in work}
+        except (OSError, sqlite3.Error, ValueError):
+            logger.warning("Research task work history unavailable")
         payload["tasks"] = tasks
     if run is None:
         if attempt["owner_id"] is None:

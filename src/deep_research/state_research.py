@@ -40,6 +40,8 @@ class ResearcherState(TypedDict):
     successful_searches: dict[str, str]
     search_count: int
     compression_batches: dict[str, str]
+    compression_splits: list[str]
+    compression_date: str
     search_call_ids: dict[str, str]
     resume_compression: bool
     accept_partial: bool

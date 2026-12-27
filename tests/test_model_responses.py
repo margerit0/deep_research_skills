@@ -235,7 +235,7 @@ def test_long_period_guard_with_irregular_prefix(period):
         guard._observe(("a" * (period - 1) + "b") * 6)
 
 
-@pytest.mark.parametrize("mode", ["loop", "empty", "no_text", "after_text", "cancel"])
+@pytest.mark.parametrize("mode", ["loop", "loop_twice", "empty", "no_text", "after_text", "cancel"])
 def test_async_compression_closes_streams_and_retries_only_recoverable_reads(monkeypatch, mode):
     from deep_research import model_transport as transport
 
@@ -262,6 +262,8 @@ def test_async_compression_closes_streams_and_retries_only_recoverable_reads(mon
 
     def handle(request):
         requests.append(json.loads(request.content))
+        if mode == "loop_twice":
+            return compression_stream(("a" * 3733 + "b") * 6, "discard")
         if len(requests) > 1:
             return compression_stream("valid")
         if mode == "empty":
@@ -280,6 +282,10 @@ def test_async_compression_closes_streams_and_retries_only_recoverable_reads(mon
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(run())
         assert len(requests) == 1
+    elif mode == "loop_twice":
+        with pytest.raises(transport.CompressionRepeatedReasoning):
+            asyncio.run(run())
+        assert len(requests) == 2 and requests[0] == requests[1]
     else:
         assert extract_message_text(asyncio.run(run())) == "valid note"
         assert len(requests) == 2 and requests[0] == requests[1]
