@@ -1,10 +1,10 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react'
+import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
 import type { LiveResearch } from '../data/liveSchema'
 import { activityCaption } from '../data/activityEvents'
 import type { WorkspaceController } from '../state/useWorkspace'
 import {
   currentLiveNode,
-  getLiveNodes,
+  runningCaption,
   livePhaseText,
   liveStatusText,
   reportDetails,
@@ -21,6 +21,17 @@ import { LazyReportCard } from './LazyReportCard'
 import { LiveReportDraft } from './LiveReportDraft'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
+
+// A new live thread object is created for every delta. Older reports only
+// consume the thread's scope and their own immutable research and replay state.
+const StableReport = memo(
+  LiveReportDraft,
+  (prev, next) =>
+    prev.research === next.research &&
+    prev.replayState === next.replayState &&
+    prev.thread.threadId === next.thread.threadId &&
+    prev.thread.serverUrl === next.thread.serverUrl,
+)
 
 function ResearchProgress({ run }: { run: LiveResearch }) {
   const [now, setNow] = useState(Date.now)
@@ -272,10 +283,10 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                         : run.turns.at(-1)?.transport === 'sending'
                           ? '正在提交研究问题…'
                           : run.status === 'running'
-                            ? (getLiveNodes(run).find(
-                                (node) =>
-                                  node.status === 'running' && node.caption.includes('请求'),
-                              )?.caption ?? livePhaseText[run.phase])
+                            ? runningCaption(
+                                run,
+                                run === controller.liveRun ? controller.nodes : undefined,
+                              )
                             : livePhaseText[run.phase]}
                   </p>
                   {run.status === 'running' && run.phase === 'research' && (
@@ -458,7 +469,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                       ))}
                   </div>
                 )}
-                <LiveReportDraft
+                <StableReport
                   thread={thread.live!}
                   research={run}
                   replayState={

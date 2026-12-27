@@ -117,6 +117,7 @@ export function activityCaption(event: ActivityEvent) {
 export function nodeActivity(
   run: LiveResearch | undefined,
   node: Pick<NodeDetail, 'id' | 'backendId' | 'researcher'>,
+  includeTimeline = true,
 ) {
   const turn = run?.turns.at(-1)
   const currentRun = run?.execution?.run_id ?? turn?.runId
@@ -167,6 +168,7 @@ export function nodeActivity(
       const last = [...active].sort((a, b) => b.sequence - a.sequence)[0]
       caption = activityCaption(last) + (active.size > 1 ? ` · ${active.size} 项调用并行` : '')
     }
+    if (!includeTimeline) continue
     for (const e of events) {
       timeline.push([
         new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),

@@ -85,7 +85,11 @@ export function writeWorkspace(
   storage: Pick<Storage, 'setItem'> = localStorage,
 ): void {
   const json = JSON.stringify(workspace)
-  const encoded = json.length > COMPRESSION_THRESHOLD ? compressWorkspace(json) : json
+  writeJson(json, storage, json.length > COMPRESSION_THRESHOLD)
+}
+
+function writeJson(json: string, storage: Pick<Storage, 'setItem'>, compress: boolean) {
+  const encoded = compress ? compressWorkspace(json) : json
   try {
     // Replacing the same key is atomic; a failed write retains the previous data.
     storage.setItem(WORKSPACE_STORAGE_KEY, encoded)
@@ -147,10 +151,17 @@ export function createWorkspacePersistence(storage: WorkspaceStorage = localStor
         return { thread, body }
       })
       if (rawLength <= COMPRESSION_THRESHOLD) {
-        writeWorkspace(workspace, storage)
+        // The envelope can cross the threshold before the bodies do.
+        // Keep the small-record path plain unless the browser refuses it.
+        writeJson(JSON.stringify(workspace), storage, false)
       } else {
         const threads: StoredThread[] = entries.map(({ thread, body }) => {
-          body.encoded ??= encodeText(body.json)
+          // The live body changes on every frame. Keep its JSON until the
+          // run stops or storage pressure actually requires compression.
+          body.encoded ??=
+            thread.live?.researches.at(-1)?.status === 'running'
+              ? { encoding: 'json', data: body.json }
+              : encodeText(body.json)
           let draft = drafts.get(thread.id)
           if (!draft || draft.text !== thread.draft) {
             draft = { text: thread.draft, encoded: encodeText(thread.draft) }
@@ -166,17 +177,32 @@ export function createWorkspacePersistence(storage: WorkspaceStorage = localStor
             body: body.encoded,
           }
         })
-        const encoded = JSON.stringify({
-          storageFormat: THREAD_STORAGE_FORMAT,
-          workspace: { ...workspace, threads },
-        })
-        try {
-          storage.setItem(WORKSPACE_STORAGE_KEY, encoded)
-        } catch (error) {
-          if (storageFailure(error) !== 'quota') throw error
-          // Per-thread compression can be larger than whole-history compression.
-          // Preserve the existing capacity guarantee before reporting a full store.
-          writeWorkspace(workspace, storage)
+        const tryWrite = () => {
+          const encoded = JSON.stringify({
+            storageFormat: THREAD_STORAGE_FORMAT,
+            workspace: { ...workspace, threads },
+          })
+          try {
+            storage.setItem(WORKSPACE_STORAGE_KEY, encoded)
+            return true
+          } catch (error) {
+            if (storageFailure(error) !== 'quota') throw error
+            return false
+          }
+        }
+        if (!tryWrite()) {
+          let reduced = false
+          for (const [index, stored] of threads.entries()) {
+            if (stored.body.encoding !== 'json') continue
+            const { thread, body } = entries[index]
+            if (thread.live?.researches.at(-1)?.status !== 'running') continue
+            const packed = encodeText(body.json)
+            if (packed.encoding === 'json') continue
+            body.encoded = stored.body = packed
+            reduced = true
+          }
+          // Whole-history compression can fit even when compressed chunks cannot.
+          if (!reduced || !tryWrite()) writeWorkspace(workspace, storage)
         }
       }
       const remaining = new Set(workspace.threads.map((thread) => thread.id))

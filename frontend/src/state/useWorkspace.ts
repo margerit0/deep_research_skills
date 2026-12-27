@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createRun, currentNode, getNodes, initialWorkspace } from '../data/mock'
 import { useDemo } from './useDemo'
 import { workspaceSchema } from '../data/schema'
@@ -95,6 +95,29 @@ function restore(persistence: WorkspacePersistence): Workspace {
     /* Unavailable or stale storage must never prevent the app from opening. */
   }
   return newWorkspace()
+}
+
+// Poll responses are JSON data. Skip shared branches (especially report streams)
+// without serializing the whole study twice just to detect an unchanged checkpoint.
+function sameSnapshot(a: unknown, b: unknown): boolean {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b))
+    return (
+      Array.isArray(a) &&
+      Array.isArray(b) &&
+      a.length === b.length &&
+      a.every((value, index) => sameSnapshot(value, b[index]))
+    )
+  const keys = Object.keys(a)
+  return (
+    keys.length === Object.keys(b).length &&
+    keys.every(
+      (key) =>
+        Object.hasOwn(b, key) &&
+        sameSnapshot((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
+    )
+  )
 }
 
 function reducer(state: Workspace, action: Action): Workspace {
@@ -231,6 +254,34 @@ function reducer(state: Workspace, action: Action): Workspace {
         },
       })
     }
+    case 'live-frame': {
+      const { threadId, serverUrl, researchId, turnId, runId, cursor, payload } = action
+      const owner = { threadId, serverUrl, researchId, turnId, runId }
+      // Reduce the whole frame before publishing or writing anything. Each
+      // family still validates its own run (a recovery can keep the old research run).
+      let next = state
+      if (payload?.type === 'atlas.activity_event')
+        next = reducer(next, { ...owner, type: 'live-activity-events', events: [payload.event] })
+      if (payload?.type === 'atlas.scoping_event')
+        next = reducer(next, { ...owner, type: 'live-scope-events', events: [payload.event] })
+      if (payload?.type === 'atlas.workflow_event')
+        next = reducer(next, { ...owner, type: 'live-workflow-events', events: [payload.event] })
+      if (payload?.type === 'atlas.report_event' || (cursor && action.reports))
+        next = reducer(next, {
+          ...owner,
+          type: 'live-report-events',
+          events: payload?.type === 'atlas.report_event' ? [payload.event] : [],
+          cursor,
+        })
+      if (payload?.type === 'atlas.research_event' || cursor)
+        next = reducer(next, {
+          ...owner,
+          type: 'live-events',
+          events: payload?.type === 'atlas.research_event' ? [payload.event] : [],
+          cursor,
+        })
+      return next
+    }
     case 'live-activity-events': {
       const target = state.threads.find((t) => t.id === action.threadId)
       const run = target?.live?.researches.at(-1)
@@ -277,7 +328,7 @@ function reducer(state: Workspace, action: Action): Workspace {
       if (log.conflict) log.gap = true
       log.events.sort((a, b) => a.sequence - b.sequence)
       if (log.sealed && log.events.some((e, i) => e.sequence !== i + 1)) log.gap = true
-      if (JSON.stringify(previous) === JSON.stringify(log)) return state
+      if (sameSnapshot(previous, log)) return state
       const activityLogs = [...(run.activityLogs ?? []).filter((l) => l !== previous), log]
       return update({
         ...target,
@@ -328,7 +379,7 @@ function reducer(state: Workspace, action: Action): Workspace {
       }
       log.events.sort((a, b) => a.sequence - b.sequence)
       if (log.sealed && log.events.some((e, i) => e.sequence !== i + 1)) log.gap = true
-      if (JSON.stringify(previous) === JSON.stringify(log)) return state
+      if (sameSnapshot(previous, log)) return state
       const scopeLogs = [...(turn.scopeLogs ?? []).filter((l) => l !== previous), log]
       const turns = run.turns.map((t) => (t === turn ? { ...t, scopeLogs } : t))
       return update({
@@ -357,7 +408,7 @@ function reducer(state: Workspace, action: Action): Workspace {
         action.events,
         action.replay,
       )
-      if (JSON.stringify(workflowStreams) === JSON.stringify(existing.workflowStreams)) return state
+      if (sameSnapshot(workflowStreams, existing.workflowStreams)) return state
       return update({
         ...target,
         live: {
@@ -387,7 +438,7 @@ function reducer(state: Workspace, action: Action): Workspace {
         action.cursor,
         action.replay,
       )
-      if (JSON.stringify(reportStreams) === JSON.stringify(existing.reportStreams)) return state
+      if (reportStreams === existing.reportStreams) return state
       return update({
         ...target,
         live: {
@@ -410,7 +461,9 @@ function reducer(state: Workspace, action: Action): Workspace {
         (turn.eventRunId ?? turn.runId) !== action.runId
       )
         return state
-      const events = mergeResearchEvents(existing, action.events)
+      const events = action.events.length
+        ? mergeResearchEvents(existing, action.events)
+        : existing.events
       let recovery = savedRecovery(target.live, existing)
       if (action.cursor !== undefined || action.replay) {
         recovery = { ...(recovery ?? recoveryScope(target.live, existing)) }
@@ -455,6 +508,7 @@ function reducer(state: Workspace, action: Action): Workspace {
       const existing = target.live.researches.find((r) => r.id === action.research.id)
       if (!action.submission && existing?.turns.at(-1)?.id !== action.research.turns.at(-1)?.id)
         return state
+      if (action.refresh && sameSnapshot(existing, action.research)) return state
       return update(
         {
           ...target,
@@ -518,12 +572,18 @@ export function useWorkspace() {
     }
   }
   const savedDispatch = (action: Action, durable = false): boolean => {
-    const next = reducer(savedRef.current, action)
+    let next = reducer(savedRef.current, action)
     if (next === savedRef.current) return true
-    if (!persist(next) && durable) return false
+    const saved = persist(next)
+    if (!saved && durable) return false
+    if (!saved && action.type === 'live-frame' && action.cursor) {
+      // Keep text visible, but a later unrelated write must not persist a
+      // cursor that the failed frame never committed.
+      next = reducer(savedRef.current, { ...action, cursor: undefined })
+    }
     savedRef.current = next
     setSavedState(next)
-    return true
+    return action.type !== 'live-frame' || saved
   }
   const live = useLiveResearch(savedState, savedDispatch)
   const demo = useDemo(savedState)
@@ -554,8 +614,9 @@ export function useWorkspace() {
     else demo.interact(reducer(state, action))
   }
   useEffect(() => {
-    if (persistedRef.current !== savedState) persist(savedState)
-  }, [savedState])
+    // Initial migration only. Dispatch has already attempted each later write.
+    if (persistedRef.current !== savedRef.current) persist(savedRef.current)
+  }, [])
   useEffect(() => {
     document.documentElement.style.colorScheme =
       state.theme === 'system' ? 'light dark' : state.theme
@@ -582,13 +643,36 @@ export function useWorkspace() {
       })
     }
   }
-  const nodes = demo.active
-    ? demo.nodes
-    : isLive
-      ? thread.live?.workflow
-        ? getWorkflowNodes(liveRun, thread.live.workflow)
-        : getLiveNodes(liveRun)
-      : getNodes(run)
+  // Streaming draft text and transport cursors are not graph inputs.
+  const workflow = thread.live?.workflow
+  const liveNodes = useMemo(() => {
+    if (!isLive || !state.graphOpen) return []
+    return workflow ? getWorkflowNodes(liveRun, workflow) : getLiveNodes(liveRun)
+  }, [
+    isLive,
+    state.graphOpen,
+    workflow,
+    liveRun?.id,
+    liveRun?.phase,
+    liveRun?.status,
+    liveRun?.workflow,
+    liveRun?.workflowStreams,
+    liveRun?.activityLogs,
+    liveRun?.execution,
+    liveRun?.messages,
+    liveRun?.turns,
+    liveRun?.brief,
+    liveRun?.notes,
+    liveRun?.organizedNotes,
+    liveRun?.sources,
+    liveRun?.report,
+    liveRun?.errors,
+    liveRun?.events,
+    liveRun?.observations,
+    liveRun?.eventRecovery?.gap,
+    liveRun?.eventRecovery?.unconfirmedBefore,
+  ])
+  const nodes = demo.active ? demo.nodes : isLive ? liveNodes : getNodes(run)
   return {
     state,
     dispatch,

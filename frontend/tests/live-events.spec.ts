@@ -333,10 +333,9 @@ test('scoping custom events use an independent versioned stream', async () => {
         'event: custom\ndata: ' + JSON.stringify({ type: 'atlas.scoping_event', event }) + '\n\n',
     )
     .join('')
-  await readResearchEvents(new Response(data).body!, {
-    onCursor: () => {},
-    onEvent: () => seen.push('research'),
-    onScopingEvent: (e) => seen.push(e.id),
+  await readResearchEvents(new Response(data).body!, ({ payload }) => {
+    if (payload?.type === 'atlas.research_event') seen.push('research')
+    if (payload?.type === 'atlas.scoping_event') seen.push(payload.event.id)
   })
   expect(seen).toEqual([record.id])
 })
@@ -365,7 +364,13 @@ test('SSE parsing survives UTF-8 fragments, CRLF, multiline data and unrelated p
         controller.close()
       },
     }),
-    { onEvent: (value) => received.push(value), onCursor: (value) => cursors.push(value) },
+    ({ payload, cursor }) => {
+      if (payload?.type === 'atlas.research_event') {
+        expect(cursor).toBe('100-0')
+        received.push(payload.event)
+      }
+      if (cursor) cursors.push(cursor)
+    },
   )
   expect(received).toEqual([progress])
   expect(cursors).toEqual(['100-0'])

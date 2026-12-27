@@ -70,21 +70,34 @@ export function mergeReportEvents(
   const saved = savedReportStream(thread, research)
   const replaced = !!saved && !!replay?.reset && saved.journalId !== replay.journalId
   const stream = { ...(replaced ? scope : (saved ?? scope)) }
-  const events = new Map(stream.events.map((event) => [event.sequence, event]))
-  const ids = new Map(stream.events.map((event) => [event.id, event]))
-  const conflicts = new Set(stream.conflicts)
-  for (const event of incoming) {
-    if (!ownsReportEvent(scope, event)) continue
-    const previous = events.get(event.sequence) ?? ids.get(event.id)
-    if (previous && JSON.stringify(previous) !== JSON.stringify(event)) {
-      conflicts.add(Math.min(previous.sequence, event.sequence))
-    } else if (!previous && events.size < 10000) {
-      events.set(event.sequence, event)
-      ids.set(event.id, event)
+  const first = incoming[0]
+  const append =
+    incoming.length === 1 &&
+    ownsReportEvent(scope, first) &&
+    first.sequence === stream.events.length + 1 &&
+    stream.events.length < 10000 &&
+    stream.events.every((event, i) => event.sequence === i + 1 && event.id !== first.id)
+  if (append) {
+    stream.events = [...stream.events, first]
+  } else if (incoming.length) {
+    const events = new Map(stream.events.map((event) => [event.sequence, event]))
+    const ids = new Map(stream.events.map((event) => [event.id, event]))
+    const conflicts = new Set(stream.conflicts)
+    for (const event of incoming) {
+      if (!ownsReportEvent(scope, event)) continue
+      const previous = events.get(event.sequence) ?? ids.get(event.id)
+      if (previous && JSON.stringify(previous) !== JSON.stringify(event)) {
+        conflicts.add(Math.min(previous.sequence, event.sequence))
+      } else if (!previous && events.size < 10000) {
+        events.set(event.sequence, event)
+        ids.set(event.id, event)
+      }
     }
+    const ordered = [...events.values()].sort((a, b) => a.sequence - b.sequence)
+    if (ordered.length !== stream.events.length || ordered.some((e, i) => e !== stream.events[i]))
+      stream.events = ordered
+    if (conflicts.size !== stream.conflicts.length) stream.conflicts = [...conflicts]
   }
-  stream.events = [...events.values()].sort((a, b) => a.sequence - b.sequence)
-  stream.conflicts = [...conflicts]
   if (cursor !== undefined) stream.cursor = cursor
   if (replay) {
     stream.sequence = replay.reset ? replay.sequence : Math.max(stream.sequence, replay.sequence)
@@ -97,6 +110,18 @@ export function mergeReportEvents(
   if (!saved) return [...history, stream]
   if (replaced)
     return [...history.map((item) => (item === saved ? { ...item, archived: true } : item)), stream]
+  if (
+    stream.events === saved.events &&
+    stream.conflicts === saved.conflicts &&
+    stream.sequence === saved.sequence &&
+    stream.journalId === saved.journalId &&
+    stream.sealed === saved.sealed &&
+    stream.gap === saved.gap &&
+    stream.unconfirmedBefore === saved.unconfirmedBefore &&
+    stream.cursor === saved.cursor
+  )
+    return history
+  if (append && !replay) extendCachedDraft(saved, stream, first)
   return history.map((item) => (item === saved ? stream : item))
 }
 
@@ -110,7 +135,39 @@ export type WritingDraft = {
   sequence: number
 }
 
+// Only immutable streams are cached. A reset, conflict, gap or replacement
+// always goes through the full continuity and ownership checks again.
+const draftCache = new WeakMap<ReportStream, WritingDraft[]>()
+const encoder = new TextEncoder()
+
+function extendCachedDraft(saved: ReportStream, stream: ReportStream, event: ReportEvent) {
+  const drafts = draftCache.get(saved)
+  const last = drafts?.at(-1)
+  if (
+    !drafts ||
+    !last ||
+    last.state !== 'writing' ||
+    event.kind !== 'delta' ||
+    event.writing_attempt_id !== last.id ||
+    event.offset !== last.offset ||
+    event.sequence !== last.sequence + 1 ||
+    stream.conflicts.length
+  )
+    return
+  draftCache.set(stream, [
+    ...drafts.slice(0, -1),
+    {
+      ...last,
+      text: last.text + event.text!,
+      offset: last.offset + encoder.encode(event.text!).length,
+      sequence: event.sequence,
+    },
+  ])
+}
+
 export function writingDrafts(stream: ReportStream): WritingDraft[] {
+  const cached = draftCache.get(stream)
+  if (cached) return cached
   const drafts: WritingDraft[] = []
   let expected = 1
   let current: WritingDraft | undefined
@@ -146,7 +203,7 @@ export function writingDrafts(stream: ReportStream): WritingDraft[] {
       current.sequence = event.sequence
       if (event.kind === 'delta') {
         current.text += event.text!
-        current.offset += new TextEncoder().encode(event.text!).length
+        current.offset += encoder.encode(event.text!).length
       } else current.state = event.kind === 'failed' ? 'failed' : 'finished'
     }
   }
@@ -155,6 +212,7 @@ export function writingDrafts(stream: ReportStream): WritingDraft[] {
     (stream.gap || stream.archived || current.sequence <= stream.unconfirmedBefore || stream.sealed)
   )
     current.state = 'unconfirmed'
+  draftCache.set(stream, drafts)
   return drafts
 }
 

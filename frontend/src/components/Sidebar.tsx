@@ -1,22 +1,61 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { Icon } from './Icon'
 import { RenameConversationDialog } from './RenameConversationDialog'
 
-export function Sidebar({
-  controller,
-  mobileOpen,
-  onClose,
-  onWorkflows,
-  onEvolution,
-}: {
+type SidebarProps = {
   controller: WorkspaceController
   mobileOpen: boolean
   onClose: () => void
   onWorkflows?: () => void
   onEvolution?: () => void
-}) {
-  const { state, dispatch } = controller
+}
+
+export function Sidebar(props: SidebarProps) {
+  // The menu needs current actions, but only titles and selection affect its rows.
+  const latest = useRef(props)
+  useLayoutEffect(() => {
+    latest.current = props
+  })
+  const dispatch = useCallback<WorkspaceController['dispatch']>(
+    (action) => latest.current.controller.dispatch(action),
+    [],
+  )
+  const onClose = useCallback(() => latest.current.onClose(), [])
+  const onWorkflows = useCallback(() => latest.current.onWorkflows?.(), [])
+  const onEvolution = useCallback(() => latest.current.onEvolution?.(), [])
+  const { state, demo } = props.controller
+  return (
+    <MemoSidebarView
+      threads={state.threads}
+      activeThreadId={state.activeThreadId}
+      demo={demo.active}
+      dispatch={dispatch}
+      mobileOpen={props.mobileOpen}
+      onClose={onClose}
+      onWorkflows={props.onWorkflows && onWorkflows}
+      onEvolution={props.onEvolution && onEvolution}
+    />
+  )
+}
+
+type ViewProps = Omit<SidebarProps, 'controller'> & {
+  threads: { id: string; title: string }[]
+  activeThreadId: string
+  demo: boolean
+  dispatch: WorkspaceController['dispatch']
+}
+
+function SidebarView({
+  threads,
+  activeThreadId,
+  demo,
+  dispatch,
+  mobileOpen,
+  onClose,
+  onWorkflows,
+  onEvolution,
+}: ViewProps) {
   const dialog = useRef<HTMLDialogElement>(null)
   const menuElement = useRef<HTMLDivElement>(null)
   const [renaming, setRenaming] = useState<{
@@ -47,7 +86,7 @@ export function Sidebar({
   useEffect(() => {
     setMenu(null)
     setRenaming(null)
-  }, [state.activeThreadId, mobileOpen])
+  }, [activeThreadId, mobileOpen])
   useEffect(() => {
     if (!menu) return
     const outside = (event: PointerEvent) => {
@@ -126,17 +165,17 @@ export function Sidebar({
       )}
       <div className="cw-sidebar-label">最近对话</div>
       <div className="cw-thread-list">
-        {state.threads.map((thread) => (
+        {threads.map((thread) => (
           <button
             type="button"
             key={thread.id}
             className="cw-thread"
-            aria-current={thread.id === state.activeThreadId ? 'page' : undefined}
+            aria-current={thread.id === activeThreadId ? 'page' : undefined}
             title={thread.title}
-            aria-haspopup={controller.demo.active && thread.id === 'tour' ? undefined : 'menu'}
+            aria-haspopup={demo && thread.id === 'tour' ? undefined : 'menu'}
             aria-expanded={menu?.id === thread.id && menu.mobile === mobile}
             onContextMenu={(event) => {
-              if (controller.demo.active && thread.id === 'tour') return
+              if (demo && thread.id === 'tour') return
               event.preventDefault()
               const trigger = event.currentTarget
               const rect = trigger.getBoundingClientRect()
@@ -149,7 +188,7 @@ export function Sidebar({
               })
             }}
             onKeyDown={(event) => {
-              if (controller.demo.active && thread.id === 'tour') return
+              if (demo && thread.id === 'tour') return
               if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
                 event.preventDefault()
                 const trigger = event.currentTarget
@@ -211,7 +250,7 @@ export function Sidebar({
           role="menuitem"
           className="cw-thread-menu-item"
           onClick={() => {
-            const target = state.threads.find((thread) => thread.id === menu.id)
+            const target = threads.find((thread) => thread.id === menu.id)
             if (target) setRenaming({ id: target.id, title: target.title, trigger: menu.trigger })
             closeMenu()
           }}
@@ -274,3 +313,19 @@ export function Sidebar({
     </>
   )
 }
+
+const MemoSidebarView = memo(
+  SidebarView,
+  (a, b) =>
+    a.activeThreadId === b.activeThreadId &&
+    a.dispatch === b.dispatch &&
+    a.onClose === b.onClose &&
+    a.demo === b.demo &&
+    a.mobileOpen === b.mobileOpen &&
+    a.onWorkflows === b.onWorkflows &&
+    a.onEvolution === b.onEvolution &&
+    a.threads.length === b.threads.length &&
+    a.threads.every(
+      (thread, i) => thread.id === b.threads[i].id && thread.title === b.threads[i].title,
+    ),
+)

@@ -5,7 +5,7 @@ import type { BackendConfig, LiveResearch, ResearchEvent, ReportEvent } from '..
 import type { Thread, Workspace } from '../data/schema'
 import { applySnapshot } from '../data/live'
 import { applyReceipt } from '../data/executionRecovery'
-import { streamResearchEvents } from '../api/researchStream'
+import { streamResearchEvents, type ResearchFrame } from '../api/researchStream'
 import { readEventPage } from '../api/eventReplay'
 import { retryDelay, savedRecovery } from '../data/eventRecovery'
 import { getResearcherNodes, mergeResearchEvents } from '../data/researchEvents'
@@ -32,6 +32,15 @@ const scopePage = eventPageSchema.extend({ events: scopingEventSchema.array().ma
 const activityPage = eventPageSchema.extend({ events: activityEventSchema.array().max(100) })
 
 export type LiveUpdate =
+  | (ResearchFrame & {
+      type: 'live-frame'
+      threadId: string
+      serverUrl: string
+      researchId: string
+      turnId: string
+      runId: string
+      reports: boolean
+    })
   | {
       type: 'live-activity-events'
       threadId: string
@@ -78,6 +87,7 @@ export type LiveUpdate =
       threadId: string
       research: LiveResearch
       submission?: boolean
+      refresh?: boolean
       clearDraft?: string
     }
   | {
@@ -713,119 +723,38 @@ export function useLiveResearch(
       const controller = new AbortController()
       stream.controller = controller
       updateEventConnection(thread.id, 'connecting')
+      const serverUrl = thread.live!.serverUrl
+      const acceptFrame = ({ payload, cursor }: ResearchFrame) => {
+        if (!mounted.current || controller.signal.aborted) return
+        const config = capabilities.current.get(serverUrl)
+        if (
+          (payload?.type === 'atlas.activity_event' &&
+            (research.config.activity_events_version ?? config?.activity_events_version) !== 1) ||
+          (payload?.type === 'atlas.scoping_event' &&
+            (!turn.scope ||
+              (research.config.scoping_events_version ?? config?.scoping_events_version) !== 1))
+        )
+          payload = undefined
+        if (payload?.type === 'atlas.report_event' || payload?.type === 'atlas.research_event')
+          stream.failures = 0
+        const saved = commitRef.current({
+          type: 'live-frame',
+          threadId: thread.id,
+          serverUrl,
+          researchId: research.id,
+          turnId: turn.id,
+          runId: turn.runId!,
+          reports: supportsReports(thread, research),
+          payload,
+          cursor,
+        })
+        if (saved && cursor) stream.cursor = cursor
+      }
       void streamResearchEvents(thread.live!, turn.runId!, {
         signal: controller.signal,
         after: stream.cursor,
         onOpen: () => updateEventConnection(thread.id, 'live'),
-        onCursor: (id) => {
-          if (!mounted.current || controller.signal.aborted) return
-          if (
-            supportsReports(thread, research) &&
-            !commitRef.current(
-              {
-                type: 'live-report-events',
-                threadId: thread.id,
-                serverUrl: thread.live!.serverUrl,
-                researchId: research.id,
-                turnId: turn.id,
-                runId: turn.runId!,
-                events: [],
-                cursor: id,
-              },
-              true,
-            )
-          )
-            return
-          if (
-            commitRef.current(
-              {
-                type: 'live-events',
-                threadId: thread.id,
-                researchId: research.id,
-                turnId: turn.id,
-                runId: turn.runId!,
-                events: [],
-                cursor: id,
-              },
-              true,
-            )
-          )
-            stream.cursor = id
-        },
-        onEvent: (event) => {
-          if (!mounted.current || controller.signal.aborted) return
-          stream.failures = 0
-          commitRef.current({
-            type: 'live-events',
-            threadId: thread.id,
-            researchId: research.id,
-            turnId: turn.id,
-            runId: turn.runId!,
-            events: [event],
-          })
-        },
-        onActivityEvent: (event) => {
-          if (
-            !mounted.current ||
-            controller.signal.aborted ||
-            (research.config.activity_events_version ??
-              capabilities.current.get(thread.live!.serverUrl)?.activity_events_version) !== 1
-          )
-            return
-          commitRef.current({
-            type: 'live-activity-events',
-            threadId: thread.id,
-            serverUrl: thread.live!.serverUrl,
-            researchId: research.id,
-            turnId: turn.id,
-            runId: turn.runId!,
-            events: [event],
-          })
-        },
-        onScopingEvent: (event) => {
-          if (
-            !mounted.current ||
-            controller.signal.aborted ||
-            !turn.scope ||
-            (research.config.scoping_events_version ??
-              capabilities.current.get(thread.live!.serverUrl)?.scoping_events_version) !== 1
-          )
-            return
-          commitRef.current({
-            type: 'live-scope-events',
-            threadId: thread.id,
-            serverUrl: thread.live!.serverUrl,
-            researchId: research.id,
-            turnId: turn.id,
-            runId: turn.runId!,
-            events: [event],
-          })
-        },
-        onReportEvent: (event) => {
-          if (!mounted.current || controller.signal.aborted) return
-          stream.failures = 0
-          commitRef.current({
-            type: 'live-report-events',
-            threadId: thread.id,
-            serverUrl: thread.live!.serverUrl,
-            researchId: research.id,
-            turnId: turn.id,
-            runId: turn.runId!,
-            events: [event],
-          })
-        },
-        onWorkflowEvent: (event) => {
-          if (!mounted.current || controller.signal.aborted) return
-          commitRef.current({
-            type: 'live-workflow-events',
-            threadId: thread.id,
-            serverUrl: thread.live!.serverUrl,
-            researchId: research.id,
-            turnId: turn.id,
-            runId: turn.runId!,
-            events: [event],
-          })
-        },
+        onFrame: acceptFrame,
       })
         .then(() => {
           if (!controller.signal.aborted) updateEventConnection(thread.id, 'ended')
@@ -834,19 +763,7 @@ export function useLiveResearch(
           if (error instanceof api.ApiError && [400, 404, 410, 422].includes(error.status)) {
             // A stale native buffer cursor is independent of journal sequence.
             stream.cursor = '-1'
-            if (!controller.signal.aborted)
-              commitRef.current(
-                {
-                  type: 'live-events',
-                  threadId: thread.id,
-                  researchId: research.id,
-                  turnId: turn.id,
-                  runId: turn.runId!,
-                  events: [],
-                  cursor: '-1',
-                },
-                true,
-              )
+            acceptFrame({ cursor: '-1' })
           }
           if (!controller.signal.aborted) updateEventConnection(thread.id, 'retrying')
         })
@@ -877,7 +794,15 @@ export function useLiveResearch(
   }
 
   function updateSync(id: string, value: Sync) {
-    if (mounted.current) setSync((previous) => ({ ...previous, [id]: value }))
+    if (mounted.current)
+      setSync((previous) => {
+        const saved = previous[id]
+        return saved?.state === value.state &&
+          saved.message === value.message &&
+          saved.retrySubmission === value.retrySubmission
+          ? previous
+          : { ...previous, [id]: value }
+      })
   }
 
   async function readNewerProposal(thread: Thread, research: LiveResearch) {
@@ -977,7 +902,7 @@ export function useLiveResearch(
         if (!latest || latest.id !== research.id || latest.turns.at(-1)?.id !== turnId) return
         submissions.validateReceipt(thread.live, latest, receipt)
         const next = applyReceipt(latest, receipt, snapshot?.values)
-        commitRef.current({ type: 'live', threadId, research: next })
+        commitRef.current({ type: 'live', threadId, research: next, refresh: true })
         updateSync(threadId, { state: 'ready' })
         syncRetries.current.delete(threadId)
         await Promise.all([
@@ -1006,7 +931,7 @@ export function useLiveResearch(
       const latest = current.current.threads.find((t) => t.id === threadId)?.live?.researches.at(-1)
       if (!latest || latest.id !== research.id || latest.turns.at(-1)?.id !== turnId) return
       const next = applySnapshot(latest, serverRun, snapshot.values)
-      commitRef.current({ type: 'live', threadId, research: next })
+      commitRef.current({ type: 'live', threadId, research: next, refresh: true })
       updateSync(threadId, { state: 'ready' })
       syncRetries.current.delete(threadId)
       await Promise.all([

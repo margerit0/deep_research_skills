@@ -725,12 +725,10 @@ test('read-only custom stream recognizes parent events separately from researche
         controller.close()
       },
     }),
-    {
-      onCursor: () => {},
-      onEvent: () => {
-        throw new Error('Wrong event family')
-      },
-      onWorkflowEvent: (event) => observed.push(event),
+    ({ payload, cursor }) => {
+      expect(cursor).toBe('1-0')
+      if (payload?.type !== 'atlas.workflow_event') throw new Error('Wrong event family')
+      observed.push(payload.event)
     },
   )
   expect(observed).toEqual(events.slice(0, 1))

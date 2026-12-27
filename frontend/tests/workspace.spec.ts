@@ -136,9 +136,27 @@ test('all nodes and tabs, pending outputs, focus, progression, graph collapse an
   await page.getByRole('tab', { name: '输入 / 输出' }).click()
   await page.getByRole('button', { name: '流程图', exact: true }).click()
   await expect(page.getByRole('complementary', { name: '运行图谱' })).toHaveCount(0)
-  expect(
-    await page.locator('.cw-messages').evaluate((el) => el.getBoundingClientRect().width),
-  ).toBeLessThanOrEqual(720)
+  // The graph is unmounted before the grid finishes its collapse transition.
+  const workarea = page.locator('.cw-workarea')
+  await expect
+    .poll(() =>
+      workarea.evaluate(
+        (el) =>
+          el.getBoundingClientRect().right -
+          el.querySelector('.cw-messages')!.getBoundingClientRect().right,
+      ),
+    )
+    .toBeCloseTo(0, 0)
+  const layout = await page.locator('.cw-messages').evaluate((messages) => {
+    const body = messages.querySelector('.cw-message-pair')!.getBoundingClientRect()
+    return {
+      bodyWidth: body.width,
+      overflow: messages.scrollWidth - messages.clientWidth,
+    }
+  })
+  expect(layout.bodyWidth).toBeGreaterThan(720)
+  expect(layout.bodyWidth).toBeLessThanOrEqual(960)
+  expect(layout.overflow).toBe(0)
   await page.reload()
   await expect(page.getByRole('button', { name: '流程图', exact: true })).toHaveAttribute(
     'aria-expanded',

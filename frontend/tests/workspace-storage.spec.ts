@@ -315,6 +315,44 @@ test('immutable history reuses research encoding for navigation, drafts and dele
   }
 })
 
+test('active bodies stay plain until completion and retry both compression formats on quota', () => {
+  let stored = ''
+  let quota = 0
+  const attempts: string[] = []
+  const storage = {
+    getItem: () => stored,
+    setItem: (_key: string, value: string) => {
+      const data = JSON.parse(value)
+      attempts.push(data.workspace?.threads[1].body.encoding ?? data.storageFormat)
+      if (quota-- > 0) throw new DOMException('Full', 'QuotaExceededError')
+      stored = value
+    },
+  }
+  const persistence = createWorkspacePersistence(storage)
+  const workspace = history()
+  const thread = workspace.threads[1]
+  const run = thread.live!.researches[0]
+  const write = (status: 'running' | 'succeeded', blocked = 0) => {
+    attempts.length = 0
+    quota = blocked
+    const notes = ['完整笔记🙂'.repeat(30000)]
+    workspace.threads[1] = {
+      ...thread,
+      live: { ...thread.live!, researches: [{ ...run, status, notes }] },
+    }
+    persistence.write(workspace)
+    expect(readWorkspace(storage)).toEqual(workspace)
+    return attempts
+  }
+  expect(write('running')).toEqual(['json'])
+  expect(write('succeeded')).toEqual(['lz-utf16'])
+  expect(write('running', 1)).toEqual(['json', 'lz-utf16'])
+  expect(write('running', 2)).toEqual(['json', 'lz-utf16', 'lz-utf16-v1'])
+  const previous = stored
+  expect(() => write('running', 3)).toThrow()
+  expect(stored).toBe(previous)
+})
+
 test('reloading validated chunks reuses encoding and preserves execution identities', () => {
   let value: string | null = null
   const adapter = {

@@ -96,9 +96,8 @@ test('native LangGraph API: clarification, answer, report, sources and reload', 
           controller.close()
         },
       }),
-      {
-        onEvent: (event) => replayed.push(event),
-        onCursor: () => undefined,
+      ({ payload }) => {
+        if (payload?.type === 'atlas.research_event') replayed.push(payload.event)
       },
     )
     expect(replayed).toEqual(checkpoint.research_events)

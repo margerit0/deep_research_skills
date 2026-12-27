@@ -1,21 +1,25 @@
-import { researchEventSchema, reportEventSchema } from '../data/liveSchema'
-import { scopingEventSchema, type ScopingEvent } from '../data/scoping'
-import type { LiveThread, ResearchEvent, ReportEvent } from '../data/liveSchema'
-import { ApiError } from './errors'
+import { z } from 'zod'
+import { researchEventSchema, reportEventSchema, type LiveThread } from '../data/liveSchema'
+import { scopingEventSchema } from '../data/scoping'
 import { workflowNodeEventSchema } from '../data/workflowSchema'
-import type { WorkflowNodeEvent } from '../data/workflowSchema'
-import { activityEventSchema, type ActivityEvent } from '../data/activityEvents'
+import { activityEventSchema } from '../data/activityEvents'
+import { ApiError } from './errors'
+
+const customEvent = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('atlas.research_event'), event: researchEventSchema }),
+  z.object({ type: z.literal('atlas.report_event'), event: reportEventSchema }),
+  z.object({ type: z.literal('atlas.activity_event'), event: activityEventSchema }),
+  z.object({ type: z.literal('atlas.scoping_event'), event: scopingEventSchema }),
+  z.object({ type: z.literal('atlas.workflow_event'), event: workflowNodeEventSchema }),
+])
+
+export type ResearchFrame = { payload?: z.infer<typeof customEvent>; cursor?: string }
 
 interface StreamOptions {
   signal: AbortSignal
   after: string
   onOpen: () => void
-  onCursor: (id: string) => void
-  onEvent: (event: ResearchEvent) => void
-  onReportEvent?: (event: ReportEvent) => void
-  onScopingEvent?: (event: ScopingEvent) => void
-  onWorkflowEvent?: (event: WorkflowNodeEvent) => void
-  onActivityEvent?: (event: ActivityEvent) => void
+  onFrame: (frame: ResearchFrame) => void
 }
 
 // Joining is read-only. Disconnecting this observer never cancels the research.
@@ -41,15 +45,12 @@ export async function streamResearchEvents(
   }
   if (!response.ok || !response.body) throw new ApiError(response.status)
   options.onOpen()
-  await readResearchEvents(response.body, options)
+  await readResearchEvents(response.body, options.onFrame)
 }
 
 export async function readResearchEvents(
   body: ReadableStream<Uint8Array>,
-  options: Pick<
-    StreamOptions,
-    'onCursor' | 'onEvent' | 'onReportEvent' | 'onWorkflowEvent' | 'onScopingEvent' | 'onActivityEvent'
-  >,
+  onFrame: StreamOptions['onFrame'],
 ) {
   const reader = body.getReader()
   const decoder = new TextDecoder()
@@ -71,65 +72,16 @@ export async function readResearchEvents(
         if (line === '') {
           if (eventName === 'error') throw new Error('Research event stream ended with an error')
           if (eventName === 'end') return
+          const cursor = eventId && !eventId.includes('\0') ? eventId : undefined
+          let payload: ResearchFrame['payload']
           if (eventName === 'custom' && data.length) {
-            let payload: unknown
             try {
-              payload = JSON.parse(data.join('\n'))
+              payload = customEvent.safeParse(JSON.parse(data.join('\n'))).data
             } catch {
-              /* Ignore malformed custom events. */
-            }
-            if (
-              payload &&
-              typeof payload === 'object' &&
-              'type' in payload &&
-              payload.type === 'atlas.activity_event' &&
-              'event' in payload
-            ) {
-              const parsed = activityEventSchema.safeParse(payload.event)
-              if (parsed.success) options.onActivityEvent?.(parsed.data)
-            }
-            if (
-              payload &&
-              typeof payload === 'object' &&
-              'type' in payload &&
-              payload.type === 'atlas.research_event' &&
-              'event' in payload
-            ) {
-              const parsed = researchEventSchema.safeParse(payload.event)
-              if (parsed.success) options.onEvent(parsed.data)
-            }
-            if (
-              payload &&
-              typeof payload === 'object' &&
-              'type' in payload &&
-              payload.type === 'atlas.scoping_event' &&
-              'event' in payload
-            ) {
-              const parsed = scopingEventSchema.safeParse(payload.event)
-              if (parsed.success) options.onScopingEvent?.(parsed.data)
-            }
-            if (
-              payload &&
-              typeof payload === 'object' &&
-              'type' in payload &&
-              payload.type === 'atlas.report_event' &&
-              'event' in payload
-            ) {
-              const parsed = reportEventSchema.safeParse(payload.event)
-              if (parsed.success) options.onReportEvent?.(parsed.data)
-            }
-            if (
-              payload &&
-              typeof payload === 'object' &&
-              'type' in payload &&
-              payload.type === 'atlas.workflow_event' &&
-              'event' in payload
-            ) {
-              const parsed = workflowNodeEventSchema.safeParse(payload.event)
-              if (parsed.success) options.onWorkflowEvent?.(parsed.data)
+              // Malformed custom data can still have a valid transport cursor.
             }
           }
-          if (eventId && !eventId.includes('\0')) options.onCursor(eventId)
+          if (payload || cursor) onFrame({ payload, cursor })
           eventName = ''
           eventId = ''
           data = []

@@ -1,6 +1,6 @@
 import type { GraphValues, LiveResearch } from './liveSchema'
 import { scopeTimeline } from './scoping'
-import { withNodeActivity } from './activityEvents'
+import { nodeActivity, withNodeActivity } from './activityEvents'
 import { reportReviewSchema, sameSelection } from './liveSchema'
 import type { NodeDetail, NodeStatus } from './schema'
 import type { ServerRun } from '../api/langgraph'
@@ -261,6 +261,33 @@ export function applySnapshot(
   )
     next.observations = [...run.observations, observation]
   return next
+}
+
+export function runningCaption(run: LiveResearch, visibleNodes?: NodeDetail[]) {
+  const fallback = livePhaseText[run.phase]
+  if (!run.activityLogs?.length) return fallback
+  if (
+    !visibleNodes?.length &&
+    run.phase === 'writing' &&
+    !run.workflow &&
+    !run.execution?.tasks?.some((task) => task.status === 'running')
+  ) {
+    const { caption } = nodeActivity(
+      run,
+      {
+        id: 'report',
+        backendId: 'final_report_generation',
+        researcher: false,
+      },
+      false,
+    )
+    return caption?.includes('请求') ? caption : fallback
+  }
+  const nodes = visibleNodes?.length ? visibleNodes : getLiveNodes(run)
+  return (
+    nodes.find((node) => node.status === 'running' && node.caption.includes('请求'))?.caption ??
+    fallback
+  )
 }
 
 export function getLiveNodes(run?: LiveResearch): NodeDetail[] {
