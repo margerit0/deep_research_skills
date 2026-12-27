@@ -236,6 +236,7 @@ for (const state of ['succeeded', 'partial', 'wrong-hash', 'wrong-attempt'] as c
           passed: true,
           warnings: ['引用位置可调整。'],
           suggestions: ['可补充历史版本。'],
+          repaired_claim_ids: [1],
           source_support: [
             {
               claim_id: 1,
@@ -256,6 +257,7 @@ for (const state of ['succeeded', 'partial', 'wrong-hash', 'wrong-attempt'] as c
       return
     }
     await expect(feedback).toContainText('引用位置可调整')
+    await expect(feedback).toContainText('已局部修订第 1 条断言')
     await feedback.getByText(/优化建议/).click()
     await expect(feedback.getByText('可补充历史版本。')).toBeVisible()
     await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', state)
@@ -271,6 +273,25 @@ test('blocking findings stay visible alongside secondary feedback', async ({ pag
   await expect(notice(page)).toContainText('一般问题')
   await expect(notice(page)).toContainText('优化建议')
   await expect(page.getByTestId('live-report')).toHaveCount(0)
+})
+
+test('a local repair can still fail review without publishing the candidate', async ({ page }) => {
+  await setup(page, { ...rejected, repaired_claim_ids: [20], reused_claim_ids: [1, 3] })
+  await expect(notice(page)).toContainText('已局部修订第 20 条断言')
+  await expect(notice(page)).toContainText('已复用 2 条断言的核验依据')
+  await expect(notice(page)).toContainText('尚未发布')
+  await expect(page.getByTestId('live-report')).toHaveCount(0)
+})
+
+test('an invalid edit keeps the original candidate without claiming a repair', async ({ page }) => {
+  await setup(page, {
+    ...rejected,
+    repaired_claim_ids: [2],
+    revision_failure: { writing_attempt_id: 'bad' },
+  })
+  await expect(notice(page)).toContainText('本次修改未能合入')
+  await expect(notice(page)).not.toContainText('已局部修订')
+  await expect(notice(page)).toContainText(rejected.issues[0])
 })
 
 test('long review issues wrap within a narrow viewport', async ({ page }) => {

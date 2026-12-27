@@ -92,7 +92,13 @@ export const sourceSchema = z.object({
 export const errorSchema = z.object({ code: z.string(), message: z.string(), node: z.string() })
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
 const reviewNotes = z.array(z.string().min(1).max(1000)).max(12).optional().catch(undefined)
-const reviewFeedback = { warnings: reviewNotes, suggestions: reviewNotes }
+const claimIds = z.array(z.number().int().min(1).max(80)).max(80).optional().catch(undefined)
+const reviewFeedback = {
+  warnings: reviewNotes,
+  suggestions: reviewNotes,
+  repaired_claim_ids: claimIds,
+  reused_claim_ids: claimIds,
+}
 export const reportReviewSchema = z.object({
   ...reviewFeedback,
   status: z.literal('completed'),
@@ -121,6 +127,7 @@ const reportReviewResultSchema = z.union([
     ...reviewFeedback,
     status: z.literal('completed'),
     passed: z.literal(false),
+    revision_failure: z.object({ writing_attempt_id: z.string().min(1) }).optional().catch(undefined),
     writing_attempt_id: z.string().min(1),
     report_sha256: digestSchema,
     issues: z.array(z.string()).min(1).max(12),

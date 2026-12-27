@@ -184,6 +184,10 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 缺证复核使用当前已采用的 URL 和原始正文哈希。审核可记录 `evidence_gaps`（断言编号与送审材料编号）和 `archive_check`。后者包含 `ranges`（原始字符位置、URL 和正文哈希）及 `status`，取值为 `rechecked`、`no_additional_context` 或 `budget_exhausted`。同一稿件仅在新增有效上下文且额度允许时再次完整核验一次，仍受五步和十二次请求的总限制。
 
+局部修订沿用 `revise_report` 及原有生成和审核额度。新审核可在 `issue_claim_ids` 按 `issues` 的顺序提供断言编号，0 表示全局问题。旧稿明确以 Claim 或「断言」及编号开头的严重意见也可定位。全部严重意见可安全定位时，只替换对应语句并保留来源表、引用编号及其他正文，非阻断意见不会触发额外改写。正文流只发送校验合并后的完整 Markdown，不发送修改指令。无法合入时保留原稿，显式修订的 `revision_failure` 仅用于提示。
+
+完成记录可附带 `repaired_claim_ids`（本次修改的断言）、`reused_claim_ids`（复用证据的断言）及原稿哈希 `revision_of_report_sha256`。失败记录中的 `verified_claim_support` 只允许复用已独立核验且归属、文本、原文和摘录均匹配的未改项，不能作为发布成功标志。用户补答、变更项和缺证项始终重新核验。即使已局部修订，也须根据本轮最终状态及正文归属确认是否交付。
+
 旧契约直接创建 run 的示例（所有 ID 为示意值；新契约见下方 1B 章节）：
 
 ```json

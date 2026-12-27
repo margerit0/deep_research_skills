@@ -13,9 +13,20 @@ export function hasUnpublishedReview(research: LiveResearch) {
   )
 }
 
-function Feedback({ warnings, suggestions }: Pick<ReportReview, 'warnings' | 'suggestions'>) {
+function Feedback({
+  warnings,
+  suggestions,
+  repaired_claim_ids: repaired,
+  reused_claim_ids: reused,
+}: Pick<ReportReview, 'warnings' | 'suggestions' | 'repaired_claim_ids' | 'reused_claim_ids'>) {
   return (
     <>
+      {!!repaired?.length && (
+        <p>
+          已局部修订第 {repaired.join('、')} 条断言，其他正文与来源表保持不变。
+          {!!reused?.length && <>已复用 {reused.length} 条断言的核验依据。</>}
+        </p>
+      )}
       {!!warnings?.length && (
         <>
           <h4>一般问题</h4>
@@ -60,7 +71,9 @@ function PublishedFeedback({ report, review }: { report: string; review: ReportR
       data-testid="report-review-feedback"
       aria-label="报告审核提示"
     >
-      <h3>报告已发布，以下提示供参考</h3>
+      <h3>
+        {review.repaired_claim_ids?.length ? '报告已局部修订并发布' : '报告已发布，以下提示供参考'}
+      </h3>
       <Feedback {...review} />
     </section>
   )
@@ -74,7 +87,9 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
     research.phase === 'complete' &&
     (research.status === 'succeeded' || research.status === 'partial') &&
     published.writing_attempt_id === research.reportIdentity?.writingAttemptId &&
-    (published.warnings?.length || published.suggestions?.length)
+    (published.warnings?.length ||
+      published.suggestions?.length ||
+      published.repaired_claim_ids?.length)
   ) {
     return (
       <PublishedFeedback
@@ -115,7 +130,11 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
               <li key={index}>{issue}</li>
             ))}
           </ul>
-          <Feedback {...review} />
+          {review.revision_failure ? (
+            <p>本次修改未能合入，已保留上一版草稿和审核意见。</p>
+          ) : (
+            <Feedback {...review} />
+          )}
         </>
       )}
       {unavailable && research.execution?.recovery.allowed && (

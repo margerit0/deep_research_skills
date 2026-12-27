@@ -130,6 +130,9 @@ class GroundedReviewDecision(ReviewDecision):
     condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
     task_coverage: list[TaskCoverage] = Field(default_factory=list, max_length=32)
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list, max_length=12)
+    issue_claim_ids: list[Annotated[int, Field(ge=0, le=80)]] = Field(
+        default_factory=list, max_length=12, description="与 issues 逐项对应，可局部修改时填断言编号，全局问题填 0。",
+    )
 
 
 class SupplementCorrection(BaseModel):
@@ -381,8 +384,8 @@ def can_complete_release_excerpts(report, state, rejected):
 
 def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_replies=()):
     """Validate coverage and literal provenance, not semantic entailment."""
-    expected = [item["claim_id"] for item in claims]
-    if not expected or sorted(item.claim_id for item in decision.support) != expected:
+    expected = {item["claim_id"]: item["text"] for item in claims}
+    if not expected or sorted(item.claim_id for item in decision.support) != sorted(expected):
         raise ReportReviewFormatError(raw, finish_reason, ["incomplete_claim_support"])
     records = []
     for item in sorted(decision.support, key=lambda item: item.claim_id):
@@ -393,7 +396,7 @@ def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_rep
             raise ReportReviewFormatError(raw, finish_reason, ["invalid_task_reply_reference"])
         replies = [task_replies[index - 1] for index in reply_ids]
         records.append({"claim_id": item.claim_id,
-                        "claim_sha256": hashlib.sha256(claims[item.claim_id - 1]["text"].encode()).hexdigest(),
+                        "claim_sha256": hashlib.sha256(expected[item.claim_id].encode()).hexdigest(),
                         "evidence": anchors,
                         **({"task_replies": [
                             {"task_id": reply["task_id"], "turn_id": reply["turn_id"],
@@ -799,6 +802,9 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
     public_grounded = bool(state.get("source_evidence"))
     grounded = public_grounded or bool(task_replies)
     claims = report_claims(report) if grounded else []
+    repair = state.get("_claim_repair")
+    reused = repair.reusable(report, claims, evidence) if repair else {}
+    pending = [claim for claim in claims if claim["claim_id"] not in reused]
     schema = GroundedReviewDecision if grounded else ReviewDecision
     supplemental_ids = [
         index for index, item in enumerate(evidence["sources"], 1)
@@ -840,6 +846,9 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
     )
     if grounded:
         prompt += (
+            "每项严重问题须在 issue_claim_ids 同一位置给出待修订 claim_id。需新增断言、改动来源表、"
+            "删除整句或跨断言调整的全局问题填 0。不得用来源编号代替断言编号。"
+            "同一实质问题仅保留最高级别，不在 warnings 或 suggestions 中重复。"
             "\n必须逐项核对 Claims to check 中全部编号断言，再检查结论是否遗漏来源中的重要前提。"
             "通过时 support 必须逐一列出每个 claim_id。对公开断言填写 evidence：source_id、start_line、end_line；"
             "source_id 对应 Source 编号，行号包含起止行，只能选择实际提供的行。程序据此提取原文。"
@@ -916,6 +925,13 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             + json.dumps(by_source)
             + "\n任务关联不能确认时只需省略该关联。缺失的用户要求必须能在用户原话或已受理补答中指出。"
         )
+    if repair:
+        prompt += (
+            f"\n本次只修订断言 {sorted(repair.spans)}。请优先核对改动是否解决原问题，并检查整稿是否自洽、"
+            "是否满足用户要求、引用和适用条件。已由程序复核且未变的断言编号为"
+            f" {sorted(reused)}。support 仅填写 Claims to check 列出的编号，保留原编号。"
+            "如改动与未变内容冲突仍须拒绝。condition_coverage 和 task_coverage 按全部原编号核对。"
+        )
     if context.excerpts_reviewed:
         prompt += (
             "\n前稿已执行独立摘录核查。本稿逐条先摘录再核验。"
@@ -943,7 +959,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
     review_input = (
         indexed_evidence_context(evidence)
         + "\n<Candidate report>\n" + report + "\n</Candidate report>"
-        + ("\n<Claims to check>\n" + json.dumps(claims, ensure_ascii=False)
+        + ("\n<Claims to check>\n" + json.dumps(pending, ensure_ascii=False)
            + "\n</Claims to check>\n<Source decision conditions>\n"
            + json.dumps(condition_locations, ensure_ascii=False)
            + "\n</Source decision conditions>" if grounded else "")
@@ -968,6 +984,10 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         if decision.passed or gap.source_id > len(evidence["sources"]) or gap.claim_id > len(claims):
             raise ReportReviewFormatError(raw, finish_reason, ["invalid_evidence_gap"])
     result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction", "task_coverage"})
+    if repair:
+        result["repaired_claim_ids"] = list(repair.spans)
+        result["reused_claim_ids"] = sorted(reused)
+        result["revision_of_report_sha256"] = hashlib.sha256(repair.candidate.encode()).hexdigest()
     if correction := getattr(decision, "supplemental_correction", None):
         if (decision.passed or correction.claim_id > len(claims)
                 or correction.source.source_id not in supplemental_ids or not correction.correction.strip()):
@@ -995,9 +1015,10 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         result["source_conditions"] = condition_records
         result["source_prerequisites_absent_reason"] = context.prerequisites_absent_reason
     if grounded and decision.passed:
-        support = anchored_support(
-            decision, claims, evidence, raw, finish_reason, task_replies=task_replies,
+        fresh = anchored_support(
+            decision, pending, evidence, raw, finish_reason, task_replies=task_replies,
         )
+        support = sorted([*fresh, *reused.values()], key=lambda item: item["claim_id"])
         unsupported = [
             str(item["claim_id"]) for item in support if not item["evidence"] and not item.get("task_replies")
         ]
@@ -1026,14 +1047,14 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         if length_issue is None:
             if context.excerpts_reviewed:
                 result["issues"].extend(bind_revised_excerpts(
-                    decision, support, evidence, context.rejected_excerpts,
-                    verified_excerpts=context.verified_excerpts,
+                    decision, fresh, evidence, context.rejected_excerpts,
+                    verified_excerpts={} if repair else context.verified_excerpts,
                 ))
                 result["issues"].extend(release_decision_excerpt_issues(claims, support, evidence).values())
             else:
-                release_issues = release_decision_excerpt_issues(claims, support, evidence, complete=True)
+                release_issues = release_decision_excerpt_issues(pending, fresh, evidence, complete=True)
                 context.save_step()
-                rejected = await review_source_excerpts(model, claims, support, evidence, context, result)
+                rejected = await review_source_excerpts(model, pending, fresh, evidence, context, result)
                 for claim_id, issue in release_issues.items():
                     rejected.setdefault(claim_id, issue)
                 context.verified_excerpts = {
@@ -1042,6 +1063,11 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
                 }
                 result["issues"].extend(rejected.values())
                 if rejected:
+                    if not mixed:
+                        result["issue_claim_ids"] = list(rejected)
+                        result["verified_claim_support"] = [
+                            item for item in support if item["claim_id"] not in rejected and item["evidence"]
+                        ]
                     result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]
                     context.rejected_excerpts = {
                         item["claim_sha256"]: item["evidence"] for item in result["rejected_source_support"]
@@ -1066,6 +1092,12 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         result["passed"] = False
         result["issues"].insert(0, "报告包含未采用的网址。请改用实际取得且支持相应断言的来源，或删除无据内容。")
     if not result["passed"]:
+        if result["issues"] != decision.issues and not result.get("rejected_source_support"):
+            # Programmatic failures such as an unconsumed URL or missing
+            # proof can require deletion or bibliography changes.
+            result["issue_claim_ids"] = [0] * len(result["issues"])
+        if len(result["issues"]) > 12:
+            result["issue_claim_ids"] = [0] * 12
         result.pop("task_coverage", None)
         result.pop("source_support", None)
         result["issues"] = result["issues"][:12]

@@ -1075,6 +1075,83 @@ def test_explicit_revision_reuses_saved_draft_and_audits_new_text(harness, monke
     harness.researcher.assert_not_awaited()
 
 
+def test_automatic_claim_edit_rechecks_unverified_text_and_ignores_minor_rewrites(harness):
+    from deep_research.report_review import review_report
+    from tests.test_report_repair import DRAFT, FIX, UPDATED, accepted, answer, edits, material
+    from tests.test_report_review_support import excerpt_checks, selection_payload
+
+    h = harness
+    h.researcher.return_value.update(material())
+    full.review_report.side_effect = review_report
+    h.writer.side_effect = [
+        AIMessage(content=DRAFT), answer(selection_payload()),
+        answer({"passed": False, "issues": ["权限例外缺失"], "issue_claim_ids": [2],
+                "warnings": ["改写标题"]}),
+        AIMessage(content=edits((2, FIX))),
+        answer({**accepted([1, 2]), "warnings": ["可改进措辞"]}), excerpt_checks(1, 2),
+    ]
+    result = invoke(h.graph.ainvoke(request("Check permissions", "repair", "turn"), h.config))
+    assert result["research_status"] == "succeeded" and result["final_report"] == UPDATED
+    first, last = result["report_reviews"]
+    assert last["revision_of_report_sha256"] == first["report_sha256"]
+    assert last["repaired_claim_ids"] == [2] and last["reused_claim_ids"] == []
+    assert last["warnings"] == ["可改进措辞"] and len(last["source_support"]) == 2
+    assert h.writer.await_count == 6
+    assert "第一项有依据" not in h.writer.await_args_list[3].args[0][-1].content
+    h.researcher.assert_awaited_once()
+
+
+@pytest.mark.parametrize("mode", ["success", "invalid", "loop", "tampered"])
+def test_explicit_local_repair_replay_and_failure_keep_original(harness, monkeypatch, mode):
+    from tests.test_report_repair import DRAFT, FIX, UPDATED, edits, material, refusal
+
+    previous = refusal()
+    state = {**material(), "active_research_id": "r", "active_turn_id": "t", "research_status": "partial",
+             "research_phase": "writing", "supervisor_status": "completed", "notes": ["Saved notes"],
+             "report_reviews": [previous],
+             "research_errors": [{"code": "report_failed", "node": "final_report_generation"}]}
+    saved = {}
+
+    def step(key, value=None):
+        if value is None:
+            return saved.get(key)
+        assert key not in saved
+        saved[key] = value
+        return True
+
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: step)
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: DRAFT)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    harness.writer.return_value = AIMessage(content=edits((1 if mode == "invalid" else 2, FIX)))
+    if mode == "loop":
+        harness.writer.side_effect = [full.RepeatedModelReasoning("loop"), harness.writer.return_value]
+    args = state, "thread", {"run_id": "original", "attempt_id": "start"}, {"run_id": "recovery"}
+    result = invoke(full.retry_report_review(*args))
+    if mode == "invalid":
+        assert result["research_status"] == "partial" and not result.get("final_report")
+        assert result["report_reviews"][-1]["report_sha256"] == previous["report_sha256"]
+        assert result["report_reviews"][-1]["revision_failure"]["error_type"] == "InvalidClaimRepair"
+        assert "revision_failure" not in previous
+        full.review_report.assert_not_awaited()
+    else:
+        assert result["final_report"] == UPDATED
+        assert full.review_report.await_args.args[2] == UPDATED
+        assert full.review_report.await_args.args[1]["_claim_repair"].candidate == DRAFT
+        finished = next(value for key, value in saved.items() if key.endswith(":finished"))
+        assert finished["repaired_claim_ids"] == [2]
+        if mode == "tampered":
+            finished["report"] = UPDATED.replace("第一项", "额外修改")
+            finished["sha256"] = hashlib.sha256(finished["report"].encode()).hexdigest()
+        replayed = invoke(full.retry_report_review(*args))
+        if mode == "tampered":
+            assert replayed["research_status"] == "partial" and not replayed.get("final_report")
+            full.review_report.assert_awaited_once()
+        else:
+            assert replayed["final_report"] == UPDATED
+    assert harness.writer.await_count == (2 if mode == "loop" else 1)
+    harness.researcher.assert_not_awaited()
+
+
 def test_partial_parallel_failure_preserves_successful_sibling(harness):
     h = harness
     h.planner.side_effect = [

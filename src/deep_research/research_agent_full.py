@@ -19,6 +19,7 @@ from deep_research.multi_agent_supervisor import supervisor_agent
 from deep_research.prompts import final_report_generation_prompt, evidence_fidelity_instructions
 from deep_research.research_events import capture_research_events
 from deep_research.report_coverage import reconcile_coverage
+from deep_research.report_repair import plan_claim_revision
 from deep_research.research_tasks import accepted_task_id, capture_tasks, report_task_replies
 from deep_research.research_agent_scope import (
     clarify_with_user as scope_clarify,
@@ -443,7 +444,7 @@ async def final_report_generation(state: AgentState):
             if decision["passed"]:
                 if not report_citations_within_sources(candidate, state.get("sources", [])):
                     raise ValueError("Report cites a source that was not consumed")
-                if (decision.get("warnings") and len(reviews) < 3
+                if (decision.get("warnings") and not report_state.get("_claim_repair") and len(reviews) < 3
                         and not any(item.get("passed") for item in reviews[:-1])
                         and review_context.requests < MAX_REVIEW_REQUESTS
                         and review_context.reads < MAX_REVIEW_MODEL_READS):
@@ -456,6 +457,12 @@ async def final_report_generation(state: AgentState):
                         or review_context.requests >= MAX_REVIEW_REQUESTS
                         or review_context.reads >= MAX_REVIEW_MODEL_READS):
                     raise ValueError("Report revision stopped without progress or remaining budget")
+            repair = plan_claim_revision(report_state, candidate, reviews[-1])
+            if repair:
+                repair.bind(report_state)
+                return repair
+            report_state.pop("_claim_repair", None)
+            if len(reviews) > 1:
                 return targeted_revision(report_state, candidate, decision)
             return revision_messages(writing_messages, candidate, decision, state)
 
@@ -530,7 +537,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
     )
     if manual:
         # Same accepted checkpoint, user scope, model revision and source archive.
-        # Only the draft changes. The claim and excerpt checks always run anew.
+        # Unverified or edited claims must still be audited.
         context.previous_conditions = previous
     steps = report_review_step_store(state, candidate)
     report_state = {
@@ -577,18 +584,25 @@ async def retry_report_review(state, thread_id, parent, attempt):
             failure_target = "revision"
             original_attempt = recorder.writing_attempt_id
             prefix = f"supplement_revision:{attempt['run_id']}"
+            repair = plan_claim_revision(report_state, candidate, decision) if manual else None
             recorder.start()
             if saved := steps(prefix + ":finished"):
                 revised = saved["report"]
                 if hashlib.sha256(revised.encode()).hexdigest() != saved["sha256"]:
                     raise SubmissionConflict("report_revision_changed")
+                if saved.get("repaired_claim_ids"):
+                    if not repair or saved["repaired_claim_ids"] != list(repair.spans):
+                        raise SubmissionConflict("report_revision_changed")
+                    repair.validate(revised)
+                else:
+                    repair = None
                 recorder.delta(revised)
             else:
                 # Claim the write before calling the gateway. If a process dies
                 # mid-write, a resumed run can never issue a second generation.
                 if not steps(prefix + ":started", {"writing_attempt_id": recorder.writing_attempt_id}):
                     raise SubmissionConflict("report_revision_receipt_unknown")
-                messages = targeted_revision(report_state, candidate, decision)
+                messages = repair or targeted_revision(report_state, candidate, decision)
                 status = CallStatus("model", 2 if manual else 1, "report_generation")
                 try:
                     with status.reading():
@@ -598,15 +612,19 @@ async def retry_report_review(state, thread_id, parent, attempt):
                         raise
                     recorder.emit("failed")
                     recorder.start()
+                    retry_message = HumanMessage(content="直接按要求返回局部修改的 JSON，不解释过程。" if repair
+                                                 else "直接给出精简的完整修订稿，按用户所问逐项回答，不复述审核过程。")
+                    retry_messages = repair.retry(retry_message) if repair else [*messages, retry_message]
                     with status.reading():
-                        revised = await write_report_draft(writer, [
-                            *messages, HumanMessage(content="直接给出精简的完整修订稿，按用户所问逐项回答，不复述审核过程。")
-                        ], recorder, status=status)
+                        revised = await write_report_draft(writer, retry_messages, recorder, status=status)
                 steps(prefix + ":finished", {
                     "report": revised,
                     "sha256": hashlib.sha256(revised.encode()).hexdigest(),
                     "writing_attempt_id": recorder.writing_attempt_id,
+                    **({"repaired_claim_ids": list(repair.spans)} if repair else {}),
                 })
+            if repair:
+                repair.bind(report_state)
             candidate = revised
             recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
             failure_target = "revision_review"

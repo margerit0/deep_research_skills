@@ -31,6 +31,7 @@ from deep_research.model_transport import (
     is_grok_model, is_responses_model, retryable_model_read,
 )
 from deep_research.workflow_contract import is_research_note
+from deep_research.report_repair import ClaimRevision, InvalidClaimRepair
 
 logger = logging.getLogger(__name__)
 CHUNK_SIZE = 2048
@@ -248,7 +249,7 @@ class ReportRecorder:
 
 def retryable_writer_error(exc):
     # Cancellation and process shutdown must never start a new generation.
-    if not isinstance(exc, Exception):
+    if not isinstance(exc, Exception) or isinstance(exc, InvalidClaimRepair):
         return False
     # Authentication and invalid requests do not improve when repeated.
     status = getattr(exc, "status_code", None)
@@ -280,6 +281,9 @@ async def write_report_draft(model, messages, recorder, *, status=None):
 
 
 async def read_report_draft(model, messages, recorder, first_text, announce):
+    repair = messages if isinstance(messages, ClaimRevision) else None
+    if repair:
+        messages = repair.messages
     public = PublicText()
     guard = ReasoningLoopGuard()
     parts = []
@@ -299,6 +303,10 @@ async def read_report_draft(model, messages, recorder, first_text, announce):
             has_text = True
             first_text()
         parts.append(text)
+        if repair:
+            # Buffer private edit instructions. The journal may only contain
+            # public Markdown that can be replayed as a complete candidate.
+            return
         pending += text
         if pending and (
             len(pending) >= CHUNK_SIZE or time.monotonic() - last_flush >= FLUSH_SECONDS
@@ -350,6 +358,11 @@ async def read_report_draft(model, messages, recorder, first_text, announce):
                 raise ValueError("Report stream did not complete successfully")
         accept(public.feed("", final=True))
         report = "".join(parts).strip()
+        if repair:
+            report = repair.apply(report)
+            if len(report) > MAX_REPORT_CHARS or not is_research_note(report):
+                raise InvalidClaimRepair("Invalid repaired report")
+            recorder.delta(report)
         if not is_research_note(report):
             if is_grok_model(model) and not report:
                 raise IncompleteModelStream("Report stream returned no text")
@@ -403,6 +416,9 @@ async def stream_final_report(model, messages, state, *, review=None):
                         if not attempt.retry_state.outcome.failed:
                             break
             except Exception as exc:
+                if isinstance(messages, ClaimRevision):
+                    # Keep the prior finished candidate eligible for revision.
+                    raise
                 raise ReportGenerationError("Report writing attempt failed") from exc
             remaining -= clock() - started
             current = report, {
