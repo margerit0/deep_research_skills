@@ -452,6 +452,38 @@ def test_retry_terminal_report_generation(journal, code, reviews, task_status, a
         assert submission_api.report_write_boundary(record, attempt, snapshot, tasks) is None
 
 
+@pytest.mark.parametrize("damage", [
+    None, "unknown", "waiting", "run", "turn", "candidate", "issues", "proof", "config", "published",
+])
+def test_rejected_candidate_can_be_revised_only_with_verified_material(journal, monkeypatch, damage):
+    record, snapshot = snapshot_fixture(journal)
+    attempt = record["attempts"][0]
+    snapshot.next = ()
+    url = "https://example.com/content"
+    with capture_source_evidence() as records:
+        record_source_evidence(url, {"raw_content": "An optional feature."})
+    snapshot.values.update(
+        research_status="partial", supervisor_status="partial",
+        sources=[{"url": url}], source_evidence=[] if damage == "proof" else records,
+        report_reviews=[{"status": "completed", "passed": False,
+                         "issues": [] if damage == "issues" else ["Optional, not required."]}],
+    )
+    if damage == "run":
+        snapshot.metadata["run_id"] = "different"
+    if damage == "turn":
+        snapshot.values["active_turn_id"] = "different"
+    if damage == "config":
+        record["configuration"] = {"different": True}
+    if damage == "published":
+        snapshot.values["final_report"] = "Published"
+    tasks = [{"status": "completed"}, {
+        "status": {"unknown": "receipt_unknown", "waiting": "awaiting_input"}.get(damage, "failed")
+    }]
+    monkeypatch.setattr(submission_api, "load_report_candidate", lambda *_: None if damage == "candidate" else "Saved")
+    boundary = report_review_boundary(record, attempt, snapshot, tasks)
+    assert (boundary["reason"] if boundary else None) == ("revise_report" if damage is None else None)
+
+
 @pytest.mark.parametrize("damage", ["turn", "run", "state", "next", "missing"])
 def test_stale_or_incomplete_checkpoint_is_not_recoverable(journal, damage):
     record, snapshot = snapshot_fixture(journal)

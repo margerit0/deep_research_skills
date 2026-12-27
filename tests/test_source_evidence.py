@@ -274,6 +274,50 @@ def test_review_completes_table_and_keeps_overlapping_writer_text(monkeypatch):
     assert all(len(item["text"]) == 2000 for item in full["sources"])
 
 
+def test_review_bridges_disjoint_writer_passage_only_from_unprotected_budget(monkeypatch):
+    monkeypatch.setattr("deep_research.source_evidence.WRITER_LIMIT", 8000)
+    url = "https://trial.test/usage"
+    body = "polling " + "." * 5400 + " local_price_table"
+    records = capture(url, body)
+    for i in range(3):
+        records.extend(capture(f"https://trial.test/b{i}", "b" * 6000))
+    state = {"sources": [{"url": item["url"]} for item in records], "source_evidence": records,
+             "notes": [f"local_price_table [1]\n[1] {url}"]}
+    before = report_evidence(state)
+    assert before["sources"][0]["text"].endswith("local_price_table")
+    report = f"polling [1]\n### 来源\n[1] {url}"
+    selected = report_evidence(state, report)["sources"]
+    assert selected[0]["text"] == body
+    assert selected[0]["start"] == 0 and selected[0]["end"] == len(body)
+    assert sum(len(item["text"]) for item in selected) == 8000
+    assert report_evidence(state) == before
+    for item in records[1:]:
+        item["retrieval"] = "specified_url"
+    constrained = report_evidence(state, report)["sources"]
+    assert next(item for item in constrained if item["url"] == url)["text"] == body[:2000]
+    assert sum(len(item["text"]) for item in constrained) == 8000
+
+
+def test_a_revised_citation_uses_the_actual_writing_range_not_the_independent_selection(monkeypatch):
+    monkeypatch.setattr("deep_research.source_evidence.WRITER_LIMIT", 8000)
+    url = "https://trial.test/usage"
+    body = "polling " + "." * 5400 + " local_price_table"
+    records = capture(url, body)
+    for i in range(3):
+        records.extend(capture(f"https://trial.test/b{i}", "b" * 6000))
+    sources = [{"url": item["url"]} for item in records]
+    state = {"sources": sources, "source_evidence": records}
+    independent = report_evidence(state)
+    ranges = []
+    writer_evidence_context(records, sources, state=state,
+                            report=f"local_price_table [1]\n[1] {url}", capture_ranges=ranges)
+    state["_writer_ranges"] = ranges
+    selected = report_evidence(state, f"polling [1]\n[1] {url}")["sources"]
+    assert selected[0]["text"] == body
+    assert sum(len(item["text"]) for item in selected) == 8000
+    assert report_evidence(state) == independent
+
+
 def test_review_prioritizes_smallest_missing_page_tail(monkeypatch):
     monkeypatch.setattr("deep_research.source_evidence.WRITER_LIMIT", 6000)
     urls = [f"https://trial.test/{i}" for i in range(3)]

@@ -1,4 +1,4 @@
-"""One source-grounded review per draft; at most one semantic revision."""
+"""Source-grounded review with bounded, evidence-backed revisions."""
 import hashlib
 import json
 import re
@@ -14,6 +14,7 @@ from deep_research.model_transport import (
 )
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
+from deep_research.report_coverage import TaskCoverage, coverage_candidates, verified_coverage
 from deep_research.research_requirements import extract_urls, report_requirements_context, approximate_report_length, report_length_guidance
 from deep_research.source_evidence import report_evidence
 from deep_research.structured_output_fallback import build_json_fallback_prompt
@@ -40,7 +41,8 @@ _TENTATIVE_SUPPORT = re.compile(r"提议|拟议|建议|预计|计划|\b(?:propos
 _PROPOSAL_TITLE = re.compile(r"^#+[ \t]+([A-Z]+[ \t]+\d+)\b", re.M)
 _PROPOSAL_STATUS = re.compile(r"^Status:\s*:?\s*(\w+)[ \t]*\r?$", re.M)
 _PROPOSAL_VERSION = re.compile(r"^[A-Za-z]+-Version:\s*:?\s*\d[^\r\n]*", re.M)
-MAX_REVIEW_MODEL_READS = 4
+# One independent selection, up to three drafts and one excerpt check.
+MAX_REVIEW_MODEL_READS = 5
 MAX_REVIEW_STEP_ATTEMPTS = 3
 MAX_REVIEW_REQUESTS = 12
 
@@ -98,6 +100,7 @@ class GroundedReviewDecision(ReviewDecision):
     # must cover every supplied claim; that is checked against this candidate.
     support: list[ClaimSupport] = Field(default_factory=list, max_length=80)
     condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
+    task_coverage: list[TaskCoverage] = Field(default_factory=list, max_length=32)
 
 
 class SupplementCorrection(BaseModel):
@@ -145,6 +148,7 @@ class ReportReviewContext:
         self.format_retries = 0
         self.source_signature = None
         self.conditions = None
+        self.previous_conditions = None
         self.prerequisite_count = 0
         self.prerequisites_absent_reason = ""
         self.excerpts_reviewed = False
@@ -558,6 +562,40 @@ def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, ver
     return issues
 
 
+def restore_source_conditions(previous, evidence):
+    """Rebuild unchanged independent conditions only from exact, still-visible source lines."""
+    if not previous or not previous.get("source_conditions"):
+        return None
+    sources = {(item["url"], item["body_sha256"]): (i, item)
+               for i, item in enumerate(evidence["sources"], 1)}
+    prerequisites, conditions = [], []
+    try:
+        for i, item in enumerate(previous["source_conditions"], 1):
+            anchor = item["source"]
+            index, source = sources[anchor["url"], anchor["body_sha256"]]
+            offsets = [source["start"]]
+            for line in source["text"].splitlines(keepends=True):
+                offsets.append(offsets[-1] + len(line))
+            passage = SourcePassage(source_id=index, start_line=1 + offsets.index(anchor["start"]),
+                                    end_line=offsets.index(anchor["end"]))
+            if item["condition_id"] != i or source_anchor(passage, evidence, "", "stop") != anchor:
+                return None
+            if item["kind"] == "substantive_prerequisite" and not conditions:
+                target = prerequisites
+            elif item["kind"] == "decision_condition":
+                target = conditions
+            else:
+                return None
+            target.append(SourceCondition(condition=item["condition"], source=passage))
+        reason = previous.get("source_prerequisites_absent_reason", "")
+        if bool(prerequisites) == bool(reason.strip()):
+            return None
+        return ConditionSelection(prerequisites=prerequisites, conditions=conditions,
+                                  prerequisites_absent_reason=reason)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return None
+
+
 async def select_source_conditions(model, state, evidence, context):
     """Choose decision prerequisites from the sources without seeing a draft."""
     signature = hashlib.sha256((json.dumps(evidence, sort_keys=True, ensure_ascii=False)
@@ -565,6 +603,12 @@ async def select_source_conditions(model, state, evidence, context):
     if context.source_signature not in {None, signature}:
         raise ValueError("Report review context does not belong to these sources and requirements")
     context.source_signature = signature
+    if context.conditions is None and context.previous_conditions:
+        saved = restore_source_conditions(context.previous_conditions, evidence)
+        if saved:
+            context.conditions = [*saved.prerequisites, *saved.conditions]
+            context.prerequisite_count = len(saved.prerequisites)
+            context.prerequisites_absent_reason = saved.prerequisites_absent_reason
     if context.conditions is None:
         selection, raw, finish = await read_review_json(model, ConditionSelection, (
             "只依据原始研究要求与实际来源，独立选择会改变比较结论或试用建议的必要条件。"
@@ -700,6 +744,20 @@ async def review_report(model, state, report, *, supplement=None):
             "逐条独立比对用户补答和原始要求，若用户事实未明确写出或公开核实漏掉补答指定的实质限定，必须拒绝。"
         )
     if public_grounded:
+        visible = {(item["url"], item["body_sha256"]): item for item in evidence["sources"]}
+        cited = set(extract_urls(report))
+        omitted = []
+        for item in state.get("_writer_ranges") or independent["sources"]:
+            if item["url"] not in cited:
+                continue
+            excerpt = visible.get((item["url"], item["body_sha256"]))
+            if not excerpt or excerpt["start"] > item["start"] or excerpt["end"] < item["end"]:
+                omitted.append({key: item[key] for key in ("url", "body_sha256", "start", "end")})
+        if omitted:
+            prompt += (
+                "\n下列写作摘录未能完整纳入本次审核。若对应断言缺少可见依据，仍须拒绝并标明"
+                "‘审核摘录不足’，不得仅据缺失推定整页原文不支持。\n" + json.dumps(omitted, ensure_ascii=False)
+            )
         prompt += (
             "\n另逐一核对 Source decision conditions，这些是未看候选稿时从原文独立选出的条件。"
             "每项相邻的 source_excerpt 是程序从实际原文提取的内容；概括若漏了触发条件或例外，以原文为准。"
@@ -713,6 +771,26 @@ async def review_report(model, state, report, *, supplement=None):
             "可留下空 claim_ids 并用 not_applicable_reason 简短说明；缺失的重要前提不能用不适用来代替。"
             "如果是用户未问、报告也未作断言的相邻主题，或条件只适用于另一个任务的版本，必须判为不适用。"
             "有适用而未覆盖的条件必须拒绝，并指出缺少什么及依据的来源位置。"
+        )
+    candidates = coverage_candidates(state) if public_grounded else []
+    if candidates:
+        eligible_ids = {pair["follow_up_task_id"] for pair in candidates}
+        consumers = {(item["url"], item["body_sha256"]): sorted({
+            use["consumer_task_id"] for use in item.get("task_uses", [])
+            if use["consumer_task_id"] in eligible_ids and use["consumer_turn_id"] == state["active_turn_id"]
+        }) for item in state["source_evidence"] if item["body_kind"] == "raw_content"}
+        by_source = {i: ids for i, item in enumerate(evidence["sources"], 1)
+                     if (ids := consumers.get((item["url"], item["body_sha256"])))}
+        prompt += (
+            "\n先依据 Original user requirements 和原文判断报告。下列任务标题是调度记录，"
+            "只用于计算 task_coverage，禁止用来增加审核要求、推断用户点名了任何细节或判定报告不通过。"
+            "审核通过时，逐个对照原任务中用户要求的实质范围。仅当后续任务确实补齐该范围时，"
+            "在 task_coverage 中填写对应 task_id、follow_up_task_id 和受补查原文支持的 claim_ids。"
+            "仅主题相似、仅有缺口说明、部分补齐或不能确认的项均不填写。不要降低报告核验标准。\n"
+            + json.dumps(candidates, ensure_ascii=False)
+            + "\n每个关联只列该补查直接支持的代表性断言。Source 编号对应的补查任务 ID 如下。\n"
+            + json.dumps(by_source)
+            + "\n任务关联不能确认时只需省略该关联。缺失的用户要求必须能在用户原话或已受理补答中指出。"
         )
     if context.excerpts_reviewed:
         prompt += (
@@ -762,7 +840,7 @@ async def review_report(model, state, report, *, supplement=None):
         )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
-    result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction"})
+    result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction", "task_coverage"})
     if correction := getattr(decision, "supplemental_correction", None):
         if (decision.passed or correction.claim_id > len(claims)
                 or correction.source.source_id not in supplemental_ids or not correction.correction.strip()):
@@ -783,6 +861,10 @@ async def review_report(model, state, report, *, supplement=None):
         if not lower <= count <= upper:
             length_issue = f"程序实测正文 {count} 个汉字，用户约 {target} 字的范围为 {lower}–{upper}；请重新规划全文至约 {target} 字，删去重复段落、未要求的 API 名单和示例，保留关键条件。"
     if public_grounded:
+        if state.get("_writer_ranges"):
+            result["writer_ranges"] = state["_writer_ranges"]
+        if omitted:
+            result["incomplete_writer_excerpts"] = omitted
         result["source_conditions"] = condition_records
         result["source_prerequisites_absent_reason"] = context.prerequisites_absent_reason
     if grounded and decision.passed:
@@ -839,6 +921,8 @@ async def review_report(model, state, report, *, supplement=None):
                     }
             if not result["issues"]:
                 result["source_support"] = support
+                if candidates and decision.task_coverage:
+                    result["task_coverage"] = verified_coverage(state, candidates, decision.task_coverage, support)
         result["passed"] = not result["issues"]
     if public_grounded:
         result["review_model_reads"] = context.reads
@@ -861,15 +945,20 @@ def revision_messages(messages, report, decision, state):
     correction = decision.get("supplemental_correction")
     if decision.get("source_conditions"):
         evidence = report_evidence(state)
-        feedback["source_conditions"] = [{**item, "source_excerpt": source_excerpt(item["source"], evidence)}
-                                         for item in decision["source_conditions"]]
+        if state.get("_writer_ranges") and not restore_source_conditions(decision, evidence):
+            # Never feed stale quotes back to a writer. The review will
+            # independently reselect the full set of conditions.
+            feedback.pop("source_conditions")
+        else:
+            feedback["source_conditions"] = [{**item, "source_excerpt": source_excerpt(item["source"], evidence)}
+                                             for item in decision["source_conditions"]]
     if correction:
         evidence = report_evidence(state, report)
         feedback["supplemental_correction"] = {
             **correction, "source_excerpt": source_excerpt(correction["source"], evidence),
         }
     editing_scope = (
-        "只修改核验指出的实质问题，保留其他已有且正确的句子与结构。"
+        "保留原稿有据的关键结论和用户指定的结构。删去非必要细节，特别是与选型无关的版本史。"
         "逐处复查受影响的数字、表格和结论，保留单位、统计周期、比较基线与适用对象。"
         "口径不同或不明时分列说明，不因价格或名称相近就等同。"
         "引用建议时保留触发条件和原本要做的选择，不扩大建议目的。"
@@ -888,6 +977,13 @@ def revision_messages(messages, report, decision, state):
         )
     target = approximate_report_length(state)
     count = decision.get("body_han_count")
+    if not correction and state.get("_writer_ranges") and target is None:
+        editing_scope += (
+            "用户未要求保留原结构或篇幅时，不沿用冗长原稿的重复清单。"
+            "比较类回答每个用户明确维度只写一至两句，通常用约 800–1200 汉字。"
+            "保留用户所问维度、操作前提和安全边界，删去未被要求的外围功能。"
+            "避免对截断片段作完整枚举，选择一份能直接支持断言的原文，逐句就近编号。"
+        )
     if target is not None and isinstance(count, int):
         feedback["target_body_han_count"] = target
         feedback["preferred_net_change_han"] = target - count
@@ -900,7 +996,11 @@ def revision_messages(messages, report, decision, state):
         else:
             editing_scope += "原稿字数未达要求，需在保留关键条件的前提下重新安排篇幅。"
     return [*messages, HumanMessage(content=(
-        "对以下候选稿仅作一次来源核对后的修订。保留已支持的关键结论，修正核验指出的问题，"
+        "只处理下面列出的剩余审核问题。审核意见如称用户要求某项细节，请先核对用户原话，"
+        "超出原话的扩展调查清单不能当成用户要求。可以删除非必要细节解决其附带的限定问题。"
+        "按引用链接逐句比对原文，同时更正表格、正文和结论中同一处错误。"
+        "允许根据已核实定位补齐用户要求的条件性选型。若原稿冗长，优先删去不影响回答的细节。"
+        + evidence_fidelity_instructions
         + editing_scope + "每项事实只说一次，若需腾出篇幅，先删除重复表述。"
         "body_han_count 是程序实测的原稿汉字数，不包括英文、数字或代码。"
         "source_conditions 是未看候选稿时从原文选出的决策前提；修订后仍应覆盖适用条件，"

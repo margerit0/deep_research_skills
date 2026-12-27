@@ -611,6 +611,46 @@ def test_manager_orders_pending_work_and_only_reassigns_confirmed_evidence_failu
     assert (len(invocations), manager.await_count, harness.planner.await_count) == counts
 
 
+def test_follow_up_links_prior_failure_then_requires_approved_report_claims(harness, tmp_path, monkeypatch):
+    from deep_research.research_tasks import ResearchTasks
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "study", "text": "Check A"})
+    state = {"research_brief": "Check A", "supervisor_messages": [HumanMessage(content="Check A")]}
+    tasks = ResearchTasks(journal, "thread", record, state)
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: tasks)
+    monkeypatch.setenv("ATLAS_RESEARCH_MANAGER", "0")
+    first, later = tasks.task_id(1, "a"), tasks.task_id(2, "b")
+    harness.planner.side_effect = [
+        AIMessage(content="", tool_calls=[{"id": "a", "name": "ConductResearch", "args": {"research_topic": "A"}}]),
+        AIMessage(content="", tool_calls=[{"id": "b", "name": "ConductResearch",
+                                           "args": {"research_topic": "Check A again", "follow_up_for": first}}]),
+        AIMessage(content="", tool_calls=[{"id": "stop", "name": "ResearchComplete", "args": {}}]),
+    ]
+    with capture_source_evidence() as evidence:
+        record_source_evidence(SOURCE["url"], {"raw_content": "Confirmed A"})
+    harness.researcher.side_effect = [
+        RuntimeError("unavailable"),
+        {"compressed_research": "Confirmed A", "sources": [SOURCE], "source_evidence": evidence},
+    ]
+    with capture_research_events("study", "turn") as events:
+        result = invoke(supervisor.supervisor_agent.ainvoke(state))
+    error, = result["research_errors"]
+    assert error["task_id"] == first and error["follow_up_task_ids"] == [later]
+    assert first in harness.planner.await_args_list[1].args[0][-1].content
+    assert result["supervisor_status"] == "partial"
+    result.update(active_research_id="study", active_turn_id="turn", research_events=events)
+    from deep_research.report_coverage import coverage_candidates
+    assert [i["follow_up_task_id"] for i in coverage_candidates(result)] == [later]
+    coverage = [{"task_id": first, "follow_up_task_id": later, "claim_ids": [1]}]
+    for proof, expected in [([], "partial"), (coverage, "succeeded")]:
+        final = full.complete_report(result, "Confirmed A", {}, [{"passed": True, "task_coverage": proof}], [error])
+        assert final["research_status"] == expected
+        assert bool(final["research_errors"]) == (expected == "partial")
+
+
 def test_manager_keeps_approved_reassignment_when_later_feedback_is_missing():
     from deep_research.research_manager import ManagerDecision, plan_batch
 
@@ -794,6 +834,33 @@ def test_review_outcome_is_checkpointed_and_duplicate_turn_never_rewrites(harnes
     assert full.review_report.await_count == h.writer.await_count == 2
 
 
+@pytest.mark.parametrize("progress", [True, False])
+def test_second_targeted_revision_only_after_progress(harness, progress):
+    from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+
+    h = harness
+    with capture_source_evidence() as records:
+        record_source_evidence(SOURCE["url"], {"raw_content": "A and B are optional."})
+    h.researcher.return_value["source_evidence"] = records
+    h.writer.side_effect = [AIMessage(content=body) for body in ("Draft", "Revised", "Verified")]
+    full.review_report.side_effect = [
+        {"passed": False, "issues": ["Missing A", "Missing B"]},
+        {"passed": False, "issues": ["Missing B"] if progress else ["Missing B", "Missing A"]},
+        {"passed": True, "issues": []},
+    ]
+    result = invoke(h.graph.ainvoke(request("Compare A and B", "revision", "turn"), h.config))
+    assert result["research_status"] == ("succeeded" if progress else "partial")
+    assert result["final_report"] == ("Verified" if progress else "")
+    assert h.writer.await_count == full.review_report.await_count == (3 if progress else 2)
+    assert len({r["writing_attempt_id"] for r in result["report_reviews"]}) == h.writer.await_count
+    if progress:
+        messages = h.writer.await_args.args[0]
+        assert "Missing B" in messages[-1].content and "Missing A" not in messages[-1].content
+        assert "A and B are optional." in messages[1].content
+        assert "条件性建议" in messages[-1].content
+    h.researcher.assert_awaited_once()
+
+
 def test_empty_claim_support_revises_draft_before_publication(harness):
     from deep_research.report_review import review_report
     from deep_research.source_evidence import capture_source_evidence, record_source_evidence
@@ -928,6 +995,50 @@ def test_budget_recovery_audits_saved_revised_draft_without_generation(harness, 
     h.writer.assert_not_awaited()
     h.researcher.assert_not_awaited()
     full.review_report.assert_awaited_once()
+
+
+@pytest.mark.parametrize("accepted,loop", [(True, False), (False, False), (True, True)])
+def test_explicit_revision_reuses_saved_draft_and_audits_new_text(harness, monkeypatch, accepted, loop):
+    from deep_research.report_review import review_record
+    from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+
+    with capture_source_evidence() as evidence:
+        record_source_evidence(SOURCE["url"], {"raw_content": "The fee is estimated."})
+    candidate = "Old text."
+    previous = review_record(candidate, "old", {
+        "status": "completed", "passed": False, "issues": ["Fix the fee."],
+    })
+    state = {"active_research_id": "r", "active_turn_id": "t", "research_status": "partial",
+             "research_phase": "writing", "supervisor_status": "completed",
+             "report_reviews": [previous], "notes": ["Saved notes"], "sources": [SOURCE],
+             "source_evidence": evidence,
+             "research_errors": [{"code": "report_failed", "node": "final_report_generation"}]}
+    saved = {}
+    def step(key, value=None):
+        if value is None:
+            return saved.get(key)
+        assert key not in saved
+        saved[key] = value
+        return True
+
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: step)
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: candidate)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.return_value = {"passed": accepted, "issues": [] if accepted else ["Still unsupported"]}
+    harness.writer.return_value = AIMessage(content="The fee is estimated.")
+    if loop:
+        harness.writer.side_effect = [full.RepeatedModelReasoning("loop"), harness.writer.return_value]
+    args = state, "thread", {"run_id": "original", "attempt_id": "start"}, {"run_id": "recovery"}
+    result = invoke(full.retry_report_review(*args))
+    assert result["research_status"] == ("succeeded" if accepted else "partial")
+    assert result.get("final_report", "") == ("The fee is estimated." if accepted else "")
+    assert result["report_reviews"][-1]["revision_of_report_sha256"] == previous["report_sha256"]
+    assert full.review_report.await_args.args[2] == "The fee is estimated."
+    assert "Fix the fee." in harness.writer.await_args_list[0].args[0][-1].content
+    full.review_report.assert_awaited_once()
+    invoke(full.retry_report_review(*args))
+    assert harness.writer.await_count == (2 if loop else 1)
+    harness.researcher.assert_not_awaited()
 
 
 def test_partial_parallel_failure_preserves_successful_sibling(harness):

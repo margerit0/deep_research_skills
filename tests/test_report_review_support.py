@@ -92,6 +92,102 @@ def test_pass_requires_complete_support_and_records_actual_source_offsets():
         assert anchor["body_sha256"] == state["source_evidence"][0]["body_sha256"]
 
 
+@pytest.mark.parametrize("case", ["linked", "legacy", "same_round", "wrong_turn", "unlinked",
+                                  "no_claim", "foreign_source", "original_failed", "unknown"])
+def test_only_audited_later_task_evidence_can_resolve_a_gap(case):
+    from deep_research.report_coverage import reconcile_coverage
+
+    error = {"code": "researcher_failed", "node": "supervisor_subgraph"}
+    if case != "legacy":
+        error.update(task_id="failed", follow_up_task_ids=[] if case == "unlinked" else ["later"])
+    events = [
+        {"task_id": task, "round": iteration, "topic": "Measure", "kind": kind,
+         "research_id": "r", "turn_id": "t"}
+        for task, iteration, status in [
+            ("failed", 1, "failed"),
+            ("later", 1 if case == "same_round" else 2, "failed" if case == "original_failed" else "completed"),
+        ] for kind in ("delegated", status)
+    ]
+    if case == "unknown":
+        error["code"] = "researcher_receipt_unknown"
+    state = {**review_state(), "research_errors": [error], "supervisor_status": "partial",
+             "active_research_id": "r", "active_turn_id": "t", "research_events": events}
+    state["source_evidence"][0]["task_uses"] = [{
+        "consumer_task_id": "other" if case == "foreign_source" else "later",
+        "consumer_turn_id": "other" if case == "wrong_turn" else "t",
+    }]
+    payload = {"passed": True, "issues": [], "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+               "support": [{"claim_id": 1, "evidence": [passage()]}],
+               "task_coverage": [{"task_id": "failed", "follow_up_task_id": "later",
+                                  "claim_ids": [2 if case == "no_claim" else 1]}]}
+    review = run_review(state, "仅盐水中测得增益。[1]", payload)
+    assert review["passed"] and review["review_model_reads"] == 3
+    errors, status = reconcile_coverage(state, [review], [error])
+    if case in {"linked", "legacy"}:
+        assert errors == [] and status == "completed"
+        assert review["resolved_research_errors"] == [error]
+        assert reconcile_coverage(state, [{**review, "passed": False}], [error]) == ([error], "partial")
+    else:
+        assert errors == [error] and status == "partial"
+
+
+def test_internal_search_checklist_never_becomes_a_user_requirement():
+    from deep_research.report_coverage import coverage_candidates
+    state = {
+        "active_research_id": "r", "active_turn_id": "t", "supervisor_status": "partial",
+        "research_errors": [{"code": "researcher_failed"}],
+        "research_events": [
+            {"task_id": task, "research_id": "r", "turn_id": "t", "kind": kind, "round": iteration,
+             "topic": "Compare tool A\nINTERNAL_ONLY: enumerate every API and release date"}
+            for task, iteration, outcome in [("a", 1, "failed"), ("b", 2, "completed")]
+            for kind in ("delegated", outcome)
+        ],
+    }
+    pairs = coverage_candidates(state)
+    assert len(pairs) == 1 and pairs[0]["topic"] == "Compare tool A"
+    assert "INTERNAL_ONLY" not in str(pairs)
+
+
+@pytest.mark.parametrize("damage", [None, "quote_sha256", "body_sha256", "end"])
+def test_revision_reuses_only_line_verified_conditions_and_rechecks_every_claim(damage):
+    state = review_state()
+    first = run_review(state, "Draft", {"passed": False, "issues": ["Missing scope"]})
+    if damage:
+        first["source_conditions"][0]["source"][damage] = 1 if damage == "end" else "a" * 64
+    context = ReportReviewContext()
+    context.previous_conditions = first
+    state["_report_review_context"] = context
+    replies = [AIMessage(content=json.dumps(selection_payload()))] if damage else []
+    replies.extend([
+        AIMessage(content=json.dumps({"passed": True, "issues": [],
+                                      "support": [{"claim_id": 1, "evidence": [passage()]}],
+                                      "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}]})),
+        excerpt_checks(1),
+    ])
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=replies))
+    result = asyncio.run(review_report(model, state, "仅在盐水中测得增益。"))
+    assert result["passed"] and result["source_support"]
+    assert model.ainvoke.await_count == (3 if damage else 2)
+
+
+def test_second_revision_retains_a_fifth_step_for_independent_excerpt_check():
+    context = ReportReviewContext()
+    state = {**review_state(), "_report_review_context": context}
+    invoke = AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())),
+        AIMessage(content=json.dumps({"passed": False, "issues": ["A", "B"]})),
+        AIMessage(content=json.dumps({"passed": False, "issues": ["B"]})),
+        AIMessage(content=json.dumps({"passed": True, "issues": [],
+                                      "support": [{"claim_id": 1, "evidence": [passage()]}],
+                                      "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}]})),
+        excerpt_checks(1),
+    ])
+    for draft in ["A", "B", "仅在盐水中测得增益。"]:
+        result = asyncio.run(review_report(SimpleNamespace(ainvoke=invoke), state, draft))
+    assert result["passed"] and result["review_model_reads"] == invoke.await_count == 5
+    assert result["source_support"][0]["evidence"]
+
+
 def test_review_tracks_user_reply_separately_from_web_evidence():
     reply = {"task_id": "task-b", "topic": "内部试点", "turn_id": "reply-b", "text": "试点使用 B 型号。"}
     state = {**review_state(), "_report_task_replies": [reply]}

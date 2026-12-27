@@ -365,8 +365,9 @@ async def stream_final_report(model, messages, state, *, review=None):
     clock = asyncio.get_running_loop().time
     grok = is_grok_model(model)
     writing_attempts = GROK_MODEL_ATTEMPTS if grok else MAX_WRITING_ATTEMPTS
+    previous_revision = None
     try:
-        for revision in range(2):
+        for revision in range(3):
             if remaining <= 0 or generated >= writing_attempts:
                 raise ReportGenerationError("Writing budget exhausted before revision")
             status = CallStatus("model", writing_attempts - generated, "report_generation")
@@ -397,8 +398,11 @@ async def stream_final_report(model, messages, state, *, review=None):
             remaining -= clock() - started
             try:
                 revised_messages = await review(report, recorder.writing_attempt_id) if review else None
-                if revised_messages is not None and revision:
-                    raise ValueError("Report failed review after the single revision")
+                if revised_messages is not None and (
+                    revision == 2 or generated >= writing_attempts or remaining <= 0
+                    or revised_messages == previous_revision
+                ):
+                    raise ValueError("Report failed review within the available writing budget")
             except BaseException:
                 recorder.emit("failed")
                 raise
@@ -410,5 +414,6 @@ async def stream_final_report(model, messages, state, *, review=None):
                     "report_writing_attempt_id": recorder.writing_attempt_id,
                 }
             messages = revised_messages
+            previous_revision = revised_messages
     finally:
         recorder.close()

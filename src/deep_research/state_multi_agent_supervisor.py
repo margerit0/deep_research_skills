@@ -51,6 +51,10 @@ class ResearchDelegation(BaseModel):
     research_topic: str = Field(
         min_length=1, description="Describe one independent research topic and its evidence requirements.",
     )
+    follow_up_for: str | None = Field(
+        default=None, min_length=1, max_length=128,
+        description="补查已失败的任务时填写其原任务 ID，普通委派留空。仅关联先前轮次的失败。",
+    )
     clarification_question: str | None = Field(
         default=None, min_length=1, max_length=2000,
         description="Only when this task cannot begin without information only the user knows, "

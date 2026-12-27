@@ -93,6 +93,8 @@ export function executionMessage(receipt: SubmissionReceipt): string {
     return '此会话的提交发生冲突。请读取最新状态，或新建研究并保留当前记录。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'retry_report_review')
     return '报告草稿已保存。可沿用已完成的研究结果，重试证据审核。'
+  if (receipt.recovery.allowed && receipt.recovery.reason === 'revise_report')
+    return '可按审核意见修订已保存的草稿并重新审核。将复用现有来源和笔记，无需重新检索。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'add_report_evidence')
     return '报告草稿已保存。可添加来源并重审原稿。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'retry_report_generation')

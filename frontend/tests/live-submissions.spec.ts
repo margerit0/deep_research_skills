@@ -18,6 +18,7 @@ async function managedBackend(page: Page) {
     loseRecovery: false,
     dropRecovery: false,
     interrupted: false,
+    revise: false,
     recoverable: true,
     wrongIdentity: false,
     unavailable: false,
@@ -76,10 +77,10 @@ async function managedBackend(page: Page) {
       tasks: tasks.get(entry.turn),
       attempts: entry.attempts,
       recovery:
-        control.interrupted && control.recoverable && !missing
+        (control.interrupted || control.revise) && control.recoverable && !missing
           ? {
               allowed: true,
-              reason: 'model_call_may_repeat',
+              reason: control.revise ? 'revise_report' : 'model_call_may_repeat',
               node: control.node,
               checkpoint_id: checkpoint,
             }
@@ -119,9 +120,14 @@ async function managedBackend(page: Page) {
         if (control.dropRecovery) return route.abort()
         if (!entry) return reply({}, 404)
         if (!entry.attempts.some((attempt) => attempt.attempt_id === recoveryId)) {
-          if (!control.interrupted || !control.recoverable) return reply({}, 409)
+          if ((!control.interrupted && !control.revise) || !control.recoverable) return reply({}, 409)
           const runId = crypto.randomUUID()
-          entry.attempts.push({ attempt_id: recoveryId, run_id: runId, kind: 'resume' })
+          entry.attempts.push({
+            attempt_id: recoveryId,
+            run_id: runId,
+            kind: control.revise ? 'review' : 'resume',
+          })
+          control.revise = false
           fake.runs.push({
             run_id: runId,
             thread_id: thread,
@@ -230,6 +236,39 @@ async function prepared(page: Page) {
   await expect(note(page)).toContainText('已完成的检索不会重跑')
   return fake
 }
+
+test('explicit revision reuses the accepted turn without a new submission', async ({ page }) => {
+  const fake = await managedBackend(page)
+  await send(page)
+  await expect.poll(() => fake.runs.length).toBe(1)
+  fake.control.revise = true
+  fake.change({
+    research_status: 'partial',
+    research_phase: 'writing',
+    notes: ['已保存的笔记'],
+    report_reviews: [
+      {
+        status: 'completed',
+        passed: false,
+        writing_attempt_id: 'old',
+        report_sha256: 'a'.repeat(64),
+        issues: ['有一项日期缺少依据。'],
+      },
+    ],
+  })
+  await refresh(page)
+  await expect(note(page)).toContainText('无需重新检索')
+  await expect(page.getByTestId('report-review-notice')).toContainText('日期缺少依据')
+  await page.reload()
+  const revise = page.getByRole('button', { name: '继续修订报告', exact: true })
+  await expect(revise).toBeEnabled()
+  expect(fake.recoveries).toHaveLength(0)
+  await revise.click()
+  await expect.poll(() => fake.recoveries.length).toBe(1)
+  expect(fake.recoveries[0].body).toMatchObject({ parent_run_id: fake.runs[0].run_id })
+  expect(fake.recoveries[0].body).not.toHaveProperty('report_source_url')
+  expect(fake.posts).toHaveLength(1)
+})
 
 test('scoping outbox reuses the saved start across a lost response and reload', async ({
   page,

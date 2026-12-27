@@ -110,7 +110,7 @@ def _base_windows(records, limit, state, cited):
 
 def _line_bounds(text, start, end):
     """Include nearby line boundaries without absorbing an entire minified page."""
-    margin = 200
+    margin = 320
     left = text.rfind("\n", max(0, start - margin - 1), start)
     if left >= 0 or start <= margin:
         start = left + 1
@@ -160,8 +160,18 @@ def allocate_excerpts(records, limit, state, report):
 
     # Both rankings reference the same records. Distinct captures of one URL
     # (including sections of the same document) must never share offsets.
-    writing = {id(item): (start, start + size)
-               for item, start, size in _base_windows(records, limit, state, {})}
+    if state.get("_writer_ranges"):
+        # Targeted revisions see the previous draft's citation windows, which
+        # may differ substantially from the independent condition selection.
+        seen = {(row["url"], row["body_sha256"]): row for row in state["_writer_ranges"]}
+        writing = {}
+        for item in records:
+            row = seen.get((item["url"], item["body_sha256"]))
+            if row and item["start"] <= row["start"] < row["end"] <= item["end"]:
+                writing[id(item)] = (row["start"] - item["start"], row["end"] - item["start"])
+    else:
+        writing = {id(item): (start, start + size)
+                   for item, start, size in _base_windows(records, limit, state, {})}
     for index in claims:
         item, start, size = windows[index]
         if id(item) not in writing:
@@ -185,6 +195,21 @@ def allocate_excerpts(records, limit, state, report):
         if gap > available:
             break
         extend(index, 0, len(windows[index][0]["text"]))
+
+    # The citation can move the best match away from the passage used by the
+    # writer. Buy the entire intervening span, never stitch two excerpts.
+    bridges = []
+    for index in claims:
+        item, start, size = windows[index]
+        if id(item) in writing:
+            left, right = writing[id(item)]
+            if right <= start or start + size <= left:
+                lo, hi = min(start, left), max(start + size, right)
+                bridges.append((hi - lo - size, index, lo, hi))
+    for cost, index, lo, hi in sorted(bridges):
+        if cost > available:
+            break
+        extend(index, lo, hi)
 
     for index in background:
         item, start, size = windows[index]

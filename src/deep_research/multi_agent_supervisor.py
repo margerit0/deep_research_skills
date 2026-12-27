@@ -241,7 +241,9 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
     supervisor_messages = state.get("supervisor_messages", [])
     most_recent_message = supervisor_messages[-1]
     calls = most_recent_message.tool_calls
-    errors = list(state.get("research_errors", []))
+    errors = [dict(error) for error in state.get("research_errors", [])]
+    gaps = {error["task_id"]: error for error in errors
+            if error.get("task_id") and error["code"] == "researcher_failed"}
     if most_recent_message.name == INITIAL_DELEGATION_FAILED:
         errors.append(research_error(
             "supervisor_no_delegation", "研究协调器未返回可执行的委派计划。", "supervisor_subgraph"
@@ -305,6 +307,12 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         errors.extend(result.get("research_errors", []))
         content = result.get("compressed_research") if status == "completed" else None
         valid = bool(content)
+        task_id = tasks.task_id(iteration, call["id"]) if tasks else None
+        if valid and task_id and not result.get("research_errors"):
+            original = call["args"].get("follow_up_for")
+            if isinstance(original, str) and original in gaps:
+                gap = gaps[original]
+                gap["follow_up_task_ids"] = [*gap.get("follow_up_task_ids", []), task_id]
         if not valid:
             missing = status == "receipt_unknown"
             unknown_receipt |= missing
@@ -316,6 +324,9 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
                     "researcher_receipt_unknown" if missing else "researcher_failed",
                     reason, "supervisor_subgraph"
                 ))
+                if task_id and not missing:
+                    errors[-1].update(task_id=task_id, follow_up_task_ids=[])
+                    reason += f" 原任务 ID 为 {task_id}，另行补查该范围时在 follow_up_for 填此 ID。"
             content = f"## 研究未完成\n{reason}\n覆盖缺口：{call['args']['research_topic']}。请核对是否需要补证，不能据此推断事实。"
         tool_messages.append(ToolMessage(
             content=content, name="ConductResearch", tool_call_id=call["id"],

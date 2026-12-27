@@ -338,21 +338,32 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         or values.get("research_status") != "partial"
         or values.get("research_phase") != "writing"
         or record.get("workflow_binding")
+        or values.get("final_report")
         or not reviews
     ):
         return None
     research_completed = values.get("supervisor_status") == "completed" and all(
         task["status"] == "completed" for task in tasks
     )
-    # A partial report can still use original text from settled Worker tasks.
+    review = reviews[-1]
+    revision = (
+        review.get("status") == "completed" and review.get("passed") is False
+        and bool(review.get("issues")) and not review.get("required_supplemental_correction")
+        and any(item.get("body_kind") == "raw_content" and item.get("text", "").strip()
+                for item in values.get("source_evidence", []))
+        and not recovery_input_error(record, values, "final_report_generation")
+    )
+    # A failed delegation can leave a usable report and later successful follow-ups.
     if not research_completed and not (
         values.get("supervisor_status") == "partial"
         and tasks
         and all(task["status"] in {"completed", "failed"} for task in tasks)
-        and has_compression_fallback(values)
+        and (has_compression_fallback(values) or (
+            (revision or review.get("revision_of_report_sha256"))
+            and any(task["status"] == "completed" for task in tasks)
+        ))
     ):
         return None
-    review = reviews[-1]
     unavailable = review.get("status") == "unavailable" and (
         review.get("error_type") in {"ReportReviewRequestError", "ReportReviewBudgetError"}
         or (
@@ -375,7 +386,7 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         and any(item.get("truncated") for item in values.get("source_evidence", []))
         and bool(report_source_origins())
     )
-    if not unavailable and not rejected and not legacy_truncation:
+    if not unavailable and not rejected and not legacy_truncation and not revision:
         return None
     if values.get("effective_config") != record.get("configuration"):
         return None
@@ -386,8 +397,10 @@ def report_review_boundary(record, attempt, snapshot, tasks):
             return None
         if unavailable or (rejected and can_complete_release_excerpts(candidate, values, rejected)):
             reason = "retry_report_review"
-        elif report_source_origins():
+        elif (rejected or legacy_truncation) and report_source_origins():
             reason = "add_report_evidence"
+        elif revision:
+            reason = "revise_report"
         else:
             return None
     except (OSError, sqlite3.Error, KeyError, ValueError) as exc:
@@ -943,6 +956,7 @@ async def handle(request, operation):
                     recovery_kind = {
                         "retry_report_generation": "write",
                         "retry_report_review": "review",
+                        "revise_report": "review",
                         "add_report_evidence": "review",
                     }.get(boundary["reason"])
                 if not boundary["allowed"] or (current["status"] != "interrupted" and not recovery_kind):

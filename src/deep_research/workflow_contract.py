@@ -24,6 +24,8 @@ class ResearchError(TypedDict):
     code: str
     message: str
     node: str
+    task_id: NotRequired[str]
+    follow_up_task_ids: NotRequired[list[str]]
 
 
 def message_text(content) -> str:

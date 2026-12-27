@@ -14,9 +14,11 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, Overwrite
 
 from deep_research.model_config import get_chat_model, public_model_config
+from deep_research.model_transport import RepeatedModelReasoning
 from deep_research.multi_agent_supervisor import supervisor_agent
 from deep_research.prompts import final_report_generation_prompt, evidence_fidelity_instructions
 from deep_research.research_events import capture_research_events
+from deep_research.report_coverage import reconcile_coverage
 from deep_research.research_tasks import accepted_task_id, capture_tasks, report_task_replies
 from deep_research.research_agent_scope import (
     clarify_with_user as scope_clarify,
@@ -36,7 +38,11 @@ from deep_research.report_streaming import (
 from deep_research.source_evidence import (
     WRITER_LIMIT, has_compression_fallback, merge_source_evidence, writer_evidence_context,
 )
-from deep_research.report_review import ReportReviewBudgetError, ReportReviewContext, ReportReviewFormatError, ReportReviewRequestError, decision_claim_checks, review_report, review_record, revision_messages
+from deep_research.report_review import (
+    MAX_REVIEW_MODEL_READS, MAX_REVIEW_REQUESTS, ReportReviewBudgetError, ReportReviewContext,
+    ReportReviewFormatError, ReportReviewRequestError, can_complete_release_excerpts, decision_claim_checks, review_report,
+    review_record, revision_messages,
+)
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, report_citations_within_sources,
     requirements_context, resolve_constraints, report_length_guidance, approximate_report_length,
@@ -351,7 +357,8 @@ async def final_report_generation(state: AgentState):
         )
     try:
         task_replies = report_task_replies(state)
-        report_state = {**state, "_report_task_replies": task_replies, "_report_review_context": review_context}
+        report_state = {**state, "_report_task_replies": task_replies, "_report_review_context": review_context,
+                        "_writer_ranges": []}
         evidence = state.get("source_evidence", [])
         complete_evidence = bool(evidence) and all(
             item["body_kind"] == "raw_content" and not item["truncated"] for item in evidence
@@ -375,7 +382,7 @@ async def final_report_generation(state: AgentState):
                for error in errors):
             prompt += (
                 "\n部分委派未完整交付。逐一核对简报中的研究对象，明确说明仍然缺失的对象或维度。"
-                "如果对比任一方的材料不足，只列可核实的事实和缺口，不作优劣排名或选型结论。"
+                "结合后续补查逐项判断，历史失败本身不能证明当前缺证。仅对缺乏依据的维度保留判断。"
             )
         if not notes:
             prompt += (
@@ -416,7 +423,8 @@ async def final_report_generation(state: AgentState):
                 + report_requirements_context(report_state)
                 + report_length_guidance(state)
             )), HumanMessage(content=prompt + writer_evidence_context(
-                state.get("source_evidence", []), state.get("sources", []), state=state)
+                state.get("source_evidence", []), state.get("sources", []), state=state,
+                capture_ranges=report_state["_writer_ranges"])
                 + report_length_guidance(state))]
 
         async def check_report(candidate, writing_attempt_id):
@@ -427,11 +435,22 @@ async def final_report_generation(state: AgentState):
             except Exception as exc:
                 reviews.append(review_record(candidate, writing_attempt_id, {
                     "status": "unavailable", "error_type": type(exc).__name__,
+                    "writer_ranges": report_state.get("_writer_ranges", []),
                     **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewBudgetError, ReportReviewFormatError, ReportReviewRequestError)) else {}),
                 }))
                 raise
             reviews.append(review_record(candidate, writing_attempt_id, {"status": "completed", **decision}))
-            return None if decision["passed"] else revision_messages(writing_messages, candidate, decision, state)
+            if decision["passed"]:
+                return None
+            if len(reviews) > 1:
+                previous = reviews[-2]
+                if (len(reviews) >= 3 or previous["report_sha256"] == reviews[-1]["report_sha256"]
+                        or len(set(decision["issues"])) >= len(set(previous["issues"]))
+                        or review_context.requests >= MAX_REVIEW_REQUESTS
+                        or review_context.reads >= MAX_REVIEW_MODEL_READS):
+                    raise ValueError("Report revision stopped without progress or remaining budget")
+                return targeted_revision(report_state, candidate, decision)
+            return revision_messages(writing_messages, candidate, decision, state)
 
         report, report_identity = await stream_final_report(
             selected_writer, writing_messages, state,
@@ -460,8 +479,29 @@ async def final_report_generation(state: AgentState):
     return complete_report(state, report, report_identity, reviews, errors)
 
 
+def targeted_revision(state, candidate, decision):
+    """Use the cited archive, latest issues and original scope without re-running research."""
+    ranges = []
+    messages = [
+        SystemMessage(content=(
+            "按用户要求直接修订候选报告，保持有据的结论，仅输出报告。只保留能用所附原文核验的事实。"
+            "对引文归属错误，改用所附真实 URL 并重新编号，或删去无据细节。"
+            "若未指定篇幅，删除冗余表格、重复背景和旁支版本细节，用短段落直接回答用户明确要求。"
+            "所有 URL 仅放在末尾 ### 来源 下，逐行以 [编号] 标题和实际采用的原始 URL 列出。"
+            "正文不要写未采用的网址或把对象标识链接当成必读来源。"
+            + decision_claim_checks + report_requirements_context(state)
+        )),
+        HumanMessage(content=writer_evidence_context(
+            state.get("source_evidence", []), state.get("sources", []), state=state, report=candidate,
+            capture_ranges=ranges,
+        )),
+    ]
+    state["_writer_ranges"] = ranges
+    return revision_messages(messages, candidate, decision, state)
+
+
 async def retry_report_review(state, thread_id, parent, attempt):
-    """Audit the saved draft and allow one evidence-backed correction after a supplement."""
+    """Resume a saved review, or explicitly revise a rejected draft and audit it."""
     previous = state["report_reviews"][-1]
     original = EventIdentity(thread_id, parent["run_id"], state["active_research_id"], state["active_turn_id"])
     candidate = load_report_candidate(original, parent["attempt_id"], previous)
@@ -474,11 +514,23 @@ async def retry_report_review(state, thread_id, parent, attempt):
     context = ReportReviewContext()
     original_sha = previous.get("revision_of_report_sha256") or previous["report_sha256"]
     correction_for_revision = previous.get("required_supplemental_correction")
+    manual = (
+        previous["status"] == "completed" and previous.get("passed") is False
+        and previous.get("issues") and not attempt.get("supplemental_evidence")
+        and not correction_for_revision
+        and not (previous.get("rejected_source_support")
+                 and can_complete_release_excerpts(candidate, state, previous["rejected_source_support"]))
+    )
+    if manual:
+        # Same accepted checkpoint, user scope, model revision and source archive.
+        # Only the draft changes. The claim and excerpt checks always run anew.
+        context.previous_conditions = previous
     steps = report_review_step_store(state, candidate)
     report_state = {
         **state,
         "_report_task_replies": report_task_replies(state),
         "_report_review_context": context,
+        "_writer_ranges": previous.get("writer_ranges", []),
     }
     async def audit(report, *, supplement=None, correction=None):
         context.saved_step = report_review_step_store(state, report)
@@ -498,6 +550,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 decision["issues"].append("修订后的断言未绑定相应的补充来源。")
         reviews.append(review_record(report, recorder.writing_attempt_id, {
             "status": "completed", **decision,
+            **({"revision_of_report_sha256": previous["report_sha256"]} if manual else {}),
             **({"revision_of_report_sha256": original_sha,
                 "required_supplemental_correction": correction} if correction else {}),
         }))
@@ -508,11 +561,14 @@ async def retry_report_review(state, thread_id, parent, attempt):
         recorder.delta(candidate)
         recorder.emit("finished", sha256=previous["report_sha256"])
         writer = selected_model("FINAL_REPORT", writer_model)
-        decision = await audit(candidate, supplement=attempt.get("supplemental_evidence"),
-                               correction=correction_for_revision)
-        if correction := decision.get("supplemental_correction"):
+        decision = previous if manual else await audit(
+            candidate, supplement=attempt.get("supplemental_evidence"), correction=correction_for_revision,
+        )
+        correction = decision.get("supplemental_correction")
+        if manual or correction:
             correction_for_revision = correction
             failure_target = "revision"
+            original_attempt = recorder.writing_attempt_id
             prefix = f"supplement_revision:{attempt['run_id']}"
             recorder.start()
             if saved := steps(prefix + ":finished"):
@@ -525,20 +581,20 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 # mid-write, a resumed run can never issue a second generation.
                 if not steps(prefix + ":started", {"writing_attempt_id": recorder.writing_attempt_id}):
                     raise SubmissionConflict("report_revision_receipt_unknown")
-                messages = [
-                    SystemMessage(content=(
-                        "按原要求和附带原文修订报告。只输出修订后的报告。"
-                        + report_requirements_context(report_state) + evidence_fidelity_instructions
-                    )),
-                    HumanMessage(content=writer_evidence_context(
-                        state.get("source_evidence", []), state.get("sources", []),
-                        state=report_state, report=candidate,
-                    )),
-                ]
-                with CallStatus("model", 1, "report_generation").reading():
-                    revised = await write_report_draft(
-                        writer, revision_messages(messages, candidate, decision, report_state), recorder,
-                    )
+                messages = targeted_revision(report_state, candidate, decision)
+                status = CallStatus("model", 2 if manual else 1, "report_generation")
+                try:
+                    with status.reading():
+                        revised = await write_report_draft(writer, messages, recorder, status=status)
+                except RepeatedModelReasoning:
+                    if not manual or recorder.offset:
+                        raise
+                    recorder.emit("failed")
+                    recorder.start()
+                    with status.reading():
+                        revised = await write_report_draft(writer, [
+                            *messages, HumanMessage(content="直接给出精简的完整修订稿，按用户所问逐项回答，不复述审核过程。")
+                        ], recorder, status=status)
                 steps(prefix + ":finished", {
                     "report": revised,
                     "sha256": hashlib.sha256(revised.encode()).hexdigest(),
@@ -564,6 +620,9 @@ async def retry_report_review(state, thread_id, parent, attempt):
     except Exception as exc:
         log_node_failure(logger, "final_report_generation", exc)
         if failure_target == "revision":
+            if manual:
+                # The new journal owns the replayed draft, even if revision failed mid-stream.
+                reviews.append({**previous, "writing_attempt_id": original_attempt})
             reviews[-1]["revision_failure"] = {
                 "error_type": type(exc).__name__, "writing_attempt_id": recorder.writing_attempt_id,
                 **({"reason": str(exc)} if isinstance(exc, SubmissionConflict) else {}),
@@ -571,6 +630,8 @@ async def retry_report_review(state, thread_id, parent, attempt):
         else:
             reviews.append(review_record(candidate, recorder.writing_attempt_id, {
                 "status": "unavailable", "error_type": type(exc).__name__,
+                "writer_ranges": report_state.get("_writer_ranges", []),
+                **({"revision_of_report_sha256": previous["report_sha256"]} if manual else {}),
                 **({"revision_of_report_sha256": original_sha,
                     "required_supplemental_correction": correction_for_revision} if correction_for_revision else {}),
                 **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewBudgetError, ReportReviewFormatError, ReportReviewRequestError)) else {}),
@@ -583,14 +644,19 @@ async def retry_report_review(state, thread_id, parent, attempt):
 
 
 def complete_report(state, report, report_identity, reviews, errors):
+    errors, supervisor = reconcile_coverage(state, reviews, errors)
     return {
         "final_report": report,
         "report_reviews": reviews,
         **report_identity,
         "report_research_id": state.get("active_research_id", ""),
         "research_status": "partial"
-        if errors or state.get("supervisor_status") != "completed"
+        if errors or supervisor != "completed"
         else "succeeded",
+        # Published workflows own this field at the supervisor node. Keep its
+        # historical outcome there and expose the verified resolution in reviews.
+        **({"supervisor_status": supervisor}
+           if supervisor != state.get("supervisor_status") and not state.get("workflow_binding") else {}),
         "research_phase": "complete",
         "research_errors": errors,
         "messages": [AIMessage(content=report, name="final_report")],

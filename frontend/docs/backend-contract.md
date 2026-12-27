@@ -174,7 +174,11 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 标准工作台的写作尝试失败后，已完成的受理可返回 `recovery.allowed=true`、`reason=retry_report_generation` 和 `node=final_report_generation`。点击「重试生成报告」仍使用原恢复接口，从失败终态启动独立的 `kind=write` 尝试，沿用同一提交、配置和 `event_run_id`。新 run 重新写作并按原规则审核，保留原检索、笔记和来源。相同恢复请求只回读已受理的尝试，已推进的检查点拒绝新请求。
 
-审核最多四个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，格式纠正最多一次并计入同一步额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`；预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
+审核最多五个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，格式纠正最多一次并计入同一步额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`。预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
+
+常规报告最多自动修订两次，第一次修订后正文有变且审核问题减少时才可再修订。若最新候选稿完成审核且被拒，具备审核意见、原文、已结束的任务和可验证的原配置与草稿，回执可返回 `recovery.allowed=true`、`reason=revise_report`。点击「继续修订报告」走同一恢复接口，使用 `kind=review`，不发送 `report_source_url`。仅修订一次并完整审核，不重跑研究。专用重审和补证优先，刷新不会触发模型调用。
+
+显式修订如在正文开始前遇到推理循环，关闭当前流并使用新写作身份至多重试一次。部分委派失败时，`research_errors` 可附带 `task_id` 与 `follow_up_task_ids`。审核通过后，`report_reviews` 中的 `task_coverage` 记录原任务、补查任务及已核验断言编号，`resolved_research_errors` 保存已解除的历史错误。任务事件保持原状，最终状态仍以当前检查点为准。
 
 旧契约直接创建 run 的示例（所有 ID 为示意值；新契约见下方 1B 章节）：
 
