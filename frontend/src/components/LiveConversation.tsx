@@ -87,6 +87,8 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
   const { thread, live, inspectNode } = controller
   const researches = thread.live?.researches ?? []
   const sync = live.sync[thread.id]
+  const recoveryDisabled =
+    controller.storageError || sync?.state === 'loading' || live.refreshing.has(thread.id)
   const { connection } = live
   const end = useRef<HTMLDivElement>(null)
   const messageCount = researches.reduce((total, run) => total + run.messages.length, 0)
@@ -128,7 +130,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
               <button
                 type="button"
                 className="cw-quiet"
-                disabled={controller.storageError}
+                disabled={recoveryDisabled}
                 onClick={() => void live.retrySubmission(thread.id)}
               >
                 重试同一提交
@@ -341,7 +343,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                           <button
                             type="button"
                             className="cw-quiet"
-                            disabled={controller.storageError || sync?.state === 'loading'}
+                            disabled={recoveryDisabled}
                             onClick={() => void live.retrySubmission(thread.id)}
                           >
                             重试同一提交
@@ -372,7 +374,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                               <button
                                 type="submit"
                                 className="cw-quiet"
-                                disabled={controller.storageError || sync?.state === 'loading'}
+                                disabled={recoveryDisabled}
                               >
                                 添加证据并重审
                               </button>
@@ -384,7 +386,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                             <button
                               type="button"
                               className="cw-quiet"
-                              disabled={controller.storageError || sync?.state === 'loading'}
+                              disabled={recoveryDisabled}
                               onClick={() => void live.recoverExecution(thread.id)}
                             >
                               {run.turns.at(-1)?.recoveryRequest

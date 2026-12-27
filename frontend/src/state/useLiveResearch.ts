@@ -123,6 +123,7 @@ export function useLiveResearch(
   const [connection, setConnection] = useState<Connection>({ loading: true })
   const [sync, setSync] = useState<Record<string, Sync>>({})
   const syncing = useRef(new Set<string>())
+  const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(() => new Set())
   const sending = useRef(new Set<string>())
   const mounted = useRef(true)
   const streams = useRef(new Map<string, EventStream>())
@@ -954,6 +955,8 @@ export function useLiveResearch(
     }
     const turnId = research.turns.at(-1)!.id
     syncing.current.add(threadId)
+    // Recovery is locked until both the checkpoint and its event replays settle.
+    setRefreshing(new Set(syncing.current))
     try {
       if (research.turns.at(-1)!.submissionVersion === 1) {
         if (
@@ -1046,6 +1049,7 @@ export function useLiveResearch(
       ])
     } finally {
       syncing.current.delete(threadId)
+      if (mounted.current) setRefreshing(new Set(syncing.current))
     }
   }
 
@@ -1529,6 +1533,7 @@ export function useLiveResearch(
   return {
     connection,
     sync,
+    refreshing,
     send,
     replyToTask,
     refresh,

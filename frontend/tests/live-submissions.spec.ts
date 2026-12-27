@@ -554,6 +554,40 @@ test('a managed conflict is a definite rejection with no automatic resubmission'
   expect(fake.runs).toHaveLength(0)
 })
 
+test('writing recovery waits for the reload check before enabling a single click', async ({
+  page,
+}) => {
+  const fake = await prepared(page)
+  const resume = page.getByRole('button', { name: '继续生成报告', exact: true })
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const checking = page.waitForRequest('**/atlas/threads/*/submissions/*')
+  await page.route(
+    '**/atlas/threads/*/submissions/*',
+    async (route) => {
+      await held
+      await route.fallback()
+    },
+    { times: 1 },
+  )
+  try {
+    await page.reload()
+    await checking
+    await expect(resume).toBeVisible()
+    await expect(resume).toBeDisabled()
+    expect(fake.recoveries).toHaveLength(0)
+  } finally {
+    release()
+  }
+  await expect(resume).toBeEnabled()
+  await resume.click()
+  await expect.poll(() => fake.recoveries.length).toBe(1)
+  await expect(status(page)).toHaveAttribute('data-status', 'running')
+  expect(fake.posts).toHaveLength(1)
+})
+
 test('verified writing recovery keeps the turn, notes and original event run', async ({ page }) => {
   const fake = await prepared(page)
   const before = (await research(page)).turns.at(-1)!
