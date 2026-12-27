@@ -16,6 +16,7 @@ import { taskStatusCaption } from '../data/researchEvents'
 import { Composer } from './Composer'
 import { ScopeCard } from './ScopeCard'
 import { Icon } from './Icon'
+import { ReportReviewNotice, hasUnpublishedReview } from './ReportReviewNotice'
 import { LazyReportCard } from './LazyReportCard'
 import { LiveReportDraft } from './LiveReportDraft'
 
@@ -439,11 +440,18 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     <Icon name="next" />
                   </button>
                 )}
-                {run.errors.length > 0 && (
+                <ReportReviewNotice research={run} />
+                {run.errors.some(
+                  (error) => error.code !== 'report_failed' || !hasUnpublishedReview(run),
+                ) && (
                   <div className="cw-research-errors" role="status">
-                    {run.errors.map((error, index) => (
-                      <p key={`${error.code}-${index}`}>{error.message}</p>
-                    ))}
+                    {run.errors
+                      .filter(
+                        (error) => error.code !== 'report_failed' || !hasUnpublishedReview(run),
+                      )
+                      .map((error, index) => (
+                        <p key={`${error.code}-${index}`}>{error.message}</p>
+                      ))}
                   </div>
                 )}
                 <LiveReportDraft

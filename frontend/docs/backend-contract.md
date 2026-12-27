@@ -154,6 +154,10 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 标准工作台的审核返回无效 JSON 时，后端在同一写作节点内至多纠正一次，与补证遗漏字段共用格式额度。最后一次审核仍为 `unavailable` 且仅有 `json_invalid` 时，已完成的受理也可返回 `recovery.allowed=true` 和 `reason=retry_report_review`。旧稿适用相同检查。只有原检查点、配置、研究任务与候选稿日志通过校验后才显示「重试审核」。点击后按原恢复接口分配新 run，不提交补证 URL，不重做检索。
 
+最后审核为 `unavailable` 且 `error_type=ReportReviewBudgetError` 时，也可在相同边界通过校验后返回 `recovery.allowed=true/reason=retry_report_review`，兼容缺少诊断字段的旧预算失败记录。显式重审从哈希匹配的已保存候选稿开始，使用新的有界审核额度，不重复检索、压缩或写作。原配置不匹配、候选稿缺失或任务未结束时仍拒绝恢复；重复恢复请求沿用同一 attempt/run，刷新不会启动审核。
+
+审核最多四个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，格式纠正最多一次并计入同一步额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`；预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
+
 旧契约直接创建 run 的示例（所有 ID 为示意值；新契约见下方 1B 章节）：
 
 ```json
@@ -203,6 +207,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 前端先核对 run 的 thread ID 和 metadata，再核对检查点的 active research / turn。LangGraph run 的 `pending/running` 表示执行中；`success` 仍要检查业务状态。原生 `error/timeout/interrupted` 优先于检查点中的旧状态，显示失败或带已有笔记的部分完成。
 
 澄清问题返回后业务状态为 `awaiting_input`。只有业务状态为 `succeeded`、报告正文非空且归属正确，才能显示完整成功；`partial` 可以有带明确提示的报告，也可以只有已保留的研究笔记。缺少来源时标为部分完成，不能宣称报告完整。
+
+工作台分别保留用于已发布报告来源标注的通过审核记录 `reportReview` 和最后审核结果 `reportReviewResult`。后者兼容 `completed/passed=false/issues` 及 `unavailable/error_type/diagnostics`，只从归属匹配且原生执行结束的检查点更新。本轮 `partial/writing` 的未通过结果显示具体问题；不可用结果显示“报告已生成，审核暂未完成”及预算、504或格式原因，不显示为事实审核不合格。恢复按钮仍依赖受理回执。新 run 正在执行、原生执行失败或研究归属不匹配时清除旧结果提示；旧客户端和缺少新字段的历史继续按原业务状态读取。
 
 新研究进入 `prepare_research` 时用 `Overwrite` 清空带 reducer 的 `notes`、`raw_notes`、`supervisor_messages`，重置研究轮次、简报、报告、来源和错误。澄清续问保留同批次消息；新批次的模型上下文仅保留新的用户问题，旧报告只留在工作台历史中。对已结束的同一个 turn 重复执行，图入口直接结束，不再次调用模型。
 

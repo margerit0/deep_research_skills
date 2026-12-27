@@ -48,6 +48,7 @@ def test_unknown_field_names_and_error_codes_are_not_diagnostics():
 
 def test_http_200_stream_error_is_unavailable_and_keeps_only_safe_sdk_metadata(monkeypatch):
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setattr("deep_research.model_transport.asyncio.sleep", AsyncMock())
     calls = []
     def handler(request):
         calls.append(request)
@@ -59,8 +60,10 @@ def test_http_200_stream_error_is_unavailable_and_keeps_only_safe_sdk_metadata(m
             return await review_report(model, {}, "candidate")
     with pytest.raises(ReportReviewRequestError) as caught:
         asyncio.run(run())
-    assert len(calls) == 1
+    assert len(calls) == 3
     diagnostic = caught.value.diagnostics
+    assert diagnostic["review_requests"] == diagnostic["step_attempts"] == 3
+    assert diagnostic["review_model_reads"] == 1
     assert diagnostic["decision_available"] is False
     assert diagnostic["elapsed_seconds"] >= 0
     assert diagnostic["provider_error"] == {"type": "server_error", "code": "internal_server_error"}
@@ -73,14 +76,15 @@ def test_grok_transport_retries_do_not_consume_successive_review_steps(monkeypat
 
     failure = AIMessage(content='{"passed":true')
     success = AIMessage(content='{"passed":true,"issues":[]}', response_metadata={"finish_reason": "stop"})
-    model = SimpleNamespace(model_name="grok-4.7", ainvoke=AsyncMock(side_effect=[failure] * 3 + [success] * 4))
+    model = SimpleNamespace(model_name="grok-4.7", ainvoke=AsyncMock(side_effect=[failure, failure, success] * 4))
     context = ReportReviewContext()
 
     async def verify():
-        for _ in range(4):
-            decision, _, _ = await read_review_json(model, ReviewDecision, "prompt", "input", context)
+        for step in range(4):
+            decision, _, _ = await read_review_json(model, ReviewDecision, "prompt", f"input-{step}", context)
             assert decision.passed
 
     asyncio.run(verify())
-    assert model.ainvoke.await_count == 7
-    assert (context.reads, context.transport_retries) == (4, 3)
+    assert model.ainvoke.await_count == context.requests == 12
+    assert (context.reads, context.transport_retries) == (4, 8)
+    assert list(context.step_attempts.values()) == [3] * 4

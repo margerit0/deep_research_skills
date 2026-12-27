@@ -852,6 +852,82 @@ def test_invalid_review_persists_safe_diagnostics_without_committing_or_regenera
     assert full.review_report.await_count == h.writer.await_count == 1
 
 
+def test_revised_report_budget_failure_retains_results_and_safe_diagnostics(harness):
+    from deep_research.report_review import ReportReviewBudgetError
+    from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+
+    h = harness
+    with capture_source_evidence() as evidence:
+        record_source_evidence(SOURCE["url"], {"raw_content": "Measured under condition A."})
+    h.researcher.return_value["source_evidence"] = evidence
+    original = "Original candidate.[1]"
+    revised = "Measured under condition A.[1]"
+    h.writer.side_effect = [AIMessage(content=original), AIMessage(content=revised)]
+    error = ReportReviewBudgetError("total_requests", limit=12, used=12,
+                                   review_step="claim_review", requests=12)
+    full.review_report.side_effect = [{"passed": False, "issues": ["Missing condition A"]}, error]
+    result = invoke(h.graph.ainvoke(request("Check condition A", "budget", "turn"), h.config))
+    assert result["research_status"] == "partial" and result["final_report"] == ""
+    assert result["notes"] and result["sources"] == [SOURCE] and result["source_evidence"] == evidence
+    first, last = result["report_reviews"]
+    assert first["passed"] is False
+    assert last["status"] == "unavailable" and last["error_type"] == "ReportReviewBudgetError"
+    assert last["diagnostics"] == error.diagnostics
+    assert last["report_sha256"] == hashlib.sha256(revised.encode()).hexdigest()
+    assert h.writer.await_count == full.review_report.await_count == 2
+    h.researcher.assert_awaited_once()
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_budget_recovery_audits_saved_revised_draft_without_generation(harness, tmp_path, monkeypatch, accepted):
+    from uuid import uuid4
+    from deep_research import report_streaming as reports
+    from deep_research.event_journal import EventIdentity, EventJournal
+    from deep_research.report_review import review_record
+
+    h = harness
+    parent_run, parent_attempt, recovery_run = (str(uuid4()) for _ in range(3))
+    identity = EventIdentity(str(uuid4()), parent_run, "budget-research", "budget-turn")
+    events = EventJournal(tmp_path / "reports.sqlite3")
+    events.begin(identity)
+    recorder = reports.ReportRecorder(identity, parent_attempt, lambda _: None, journal=events)
+    candidate = "Saved revised finding.[1]\n\n### 来源\n[1] " + SOURCE["url"]
+    recorder.start()
+    recorder.delta(candidate)
+    sha = hashlib.sha256(candidate.encode()).hexdigest()
+    recorder.emit("finished", sha256=sha)
+    recorder.emit("failed")
+    recorder.close()
+    previous = review_record(candidate, recorder.writing_attempt_id, {
+        "status": "unavailable", "error_type": "ReportReviewBudgetError",
+    })
+    state = {
+        "active_research_id": identity.research_id, "active_turn_id": identity.turn_id,
+        "research_status": "partial", "research_phase": "writing", "supervisor_status": "completed",
+        "report_reviews": [previous], "notes": ["Saved notes"], "sources": [SOURCE],
+        "research_errors": [{"code": "report_failed", "node": "final_report_generation"}],
+    }
+    monkeypatch.setattr(reports, "get_config", lambda: {
+        "configurable": {"thread_id": identity.thread_id, "run_id": recovery_run},
+    })
+    monkeypatch.setattr(reports, "get_stream_writer", lambda: lambda _: None)
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: None)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.return_value = {"passed": accepted, "issues": [] if accepted else ["Missing evidence"]}
+    result = invoke(full.retry_report_review(state, identity.thread_id,
+                                            {"run_id": parent_run, "attempt_id": parent_attempt},
+                                            {"run_id": recovery_run}))
+    assert result["research_status"] == ("succeeded" if accepted else "partial")
+    assert result.get("final_report", "") == (candidate if accepted else "")
+    assert result["report_reviews"][0] == previous
+    assert result["report_reviews"][-1]["report_sha256"] == sha
+    assert full.review_report.await_args.args[2] == candidate
+    assert full.review_report.await_args.args[1]["_report_review_context"].requests == 0
+    h.writer.assert_not_awaited()
+    h.researcher.assert_not_awaited()
+    full.review_report.assert_awaited_once()
+
+
 def test_partial_parallel_failure_preserves_successful_sibling(harness):
     h = harness
     h.planner.side_effect = [

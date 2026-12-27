@@ -314,7 +314,7 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         return None
     review = reviews[-1]
     unavailable = review.get("status") == "unavailable" and (
-        review.get("error_type") == "ReportReviewRequestError"
+        review.get("error_type") in {"ReportReviewRequestError", "ReportReviewBudgetError"}
         or (
             review.get("error_type") == "ReportReviewFormatError"
             and (review.get("diagnostics") or {}).get("validation_error_types")

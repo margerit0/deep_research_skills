@@ -216,6 +216,10 @@ def fixed_report(messages):
     excerpt_rejected = directory / "incomplete-excerpt-reviewed"
     if prompt.startswith("<Claim source excerpts>\n"):
         count("excerpt-review")
+        if waiting("fail-review-budget"):
+            from deep_research.report_review import ReportReviewBudgetError
+            raise ReportReviewBudgetError("total_requests", limit=12, used=12,
+                                          review_step="excerpt_review", requests=12)
         if waiting("invalid-review-json"):
             return AIMessage(content='{"checks":', response_metadata={"finish_reason": "stop"})
         if waiting("fail-excerpt-review"):

@@ -244,6 +244,59 @@ def test_partial_research_can_fill_saved_excerpt_then_request_new_evidence(journ
     assert report_review_boundary(record, attempt, snapshot, [{"status": "pending"}]) is None
 
 
+@pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("issue", [
+    None, "candidate_missing", "candidate_unfinished", "hash_changed", "configuration_changed",
+    "awaiting_input", "receipt_unknown", "research_changed", "run_changed",
+])
+def test_budget_review_recovery_verifies_real_candidate_and_original_boundary(journal, monkeypatch, issue, legacy):
+    from deep_research.event_journal import EventIdentity, EventJournal
+    from deep_research.report_streaming import ReportRecorder
+    from deep_research.report_review import review_record
+
+    record = reserve(journal)
+    attempt = record["attempts"][0]
+    path = journal.path.parent / "reports.sqlite3"
+    monkeypatch.setenv("ATLAS_REPORT_EVENT_DB", str(path))
+    identity = EventIdentity(record["thread_id"], attempt["run_id"], record["research_id"], record["turn_id"])
+    events = EventJournal(path)
+    events.begin(identity)
+    recorder = ReportRecorder(identity, attempt["attempt_id"], lambda _: None, journal=events)
+    candidate = "Saved revised candidate."
+    recorder.start()
+    if issue != "candidate_missing":
+        recorder.delta(candidate)
+        if issue != "candidate_unfinished":
+            recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
+    recorder.emit("failed")
+    recorder.close()
+    review = review_record(candidate, recorder.writing_attempt_id, {
+        "status": "unavailable", "error_type": "ReportReviewBudgetError",
+        **({"diagnostics": {"budget_kind": "total_requests", "limit": 12, "used": 12}} if not legacy else {}),
+    })
+    if issue == "hash_changed":
+        review["report_sha256"] = "0" * 64
+    snapshot = SimpleNamespace(
+        values={
+            "active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
+            "research_status": "partial", "research_phase": "writing", "supervisor_status": "completed",
+            "report_reviews": [review],
+        },
+        next=(), config={"configurable": {"checkpoint_id": "checkpoint"}},
+        metadata={"run_id": attempt["run_id"]},
+    )
+    if issue == "configuration_changed":
+        snapshot.values["effective_config"] = {"models": []}
+    if issue == "research_changed":
+        snapshot.values["active_research_id"] = "another-research"
+    if issue == "run_changed":
+        snapshot.metadata["run_id"] = str(uuid4())
+    tasks = [{"status": issue if issue in {"awaiting_input", "receipt_unknown"} else "completed"}]
+    result = report_review_boundary(record, attempt, snapshot, tasks)
+    assert result == ({"allowed": True, "checkpoint_id": "checkpoint", "node": "final_report_generation",
+                       "reason": "retry_report_review"} if issue is None else None)
+
+
 def test_recovery_entry_cannot_silently_start_a_different_node(journal):
     record = reserve(journal)
     record = journal.reserve_recovery(

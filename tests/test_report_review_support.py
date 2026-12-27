@@ -11,7 +11,7 @@ from langchain_core.messages import AIMessage
 
 from deep_research import source_evidence
 from deep_research.report_review import (
-    ConditionSelection, ReportReviewBudgetError, ReportReviewContext, ReportReviewFormatError,
+    ConditionSelection, ReportReviewContext, ReportReviewFormatError,
     SourcePassage, SupplementReviewDecision, indexed_evidence_context, read_review_json, report_claims,
     review_report, source_anchor, source_excerpt,
 )
@@ -612,7 +612,7 @@ def test_passing_review_requires_explicit_valid_condition_coverage(coverage, err
     assert caught.value.diagnostics["validation_error_types"] == [error]
 
 
-def test_source_selection_is_draft_independent_reused_and_shares_retry_budget(monkeypatch):
+def test_source_selection_is_draft_independent_reused_and_preserves_later_retry_allowance(monkeypatch):
     monkeypatch.setattr("deep_research.model_transport.asyncio.sleep", AsyncMock())
     context = ReportReviewContext()
     state = {**review_state(), "_report_review_context": context}
@@ -621,18 +621,19 @@ def test_source_selection_is_draft_independent_reused_and_shares_retry_budget(mo
     passed = AIMessage(content=json.dumps({"passed": True, "issues": [],
         "support": [{"claim_id": 1, "evidence": [passage()]}],
         "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}]}))
-    invoke = AsyncMock(side_effect=[selection, httpx.ReadTimeout("interrupted"), rejected, passed])
+    invoke = AsyncMock(side_effect=[selection, httpx.ReadTimeout("interrupted"), rejected, passed,
+                                   excerpt_checks(1)])
     model = SimpleNamespace(ainvoke=invoke)
 
     async def run():
         first = await review_report(model, state, "DRAFT_ONE without condition.")
-        with pytest.raises(ReportReviewBudgetError):
-            await review_report(model, state, "DRAFT_TWO with condition.")
-        return first
+        second = await review_report(model, state, "DRAFT_TWO with condition.")
+        return first, second
 
-    first = asyncio.run(run())
-    assert first["review_model_reads"] == 3
-    assert invoke.await_count == context.reads == 4
+    first, second = asyncio.run(run())
+    assert first["review_model_reads"] == 2
+    assert second["passed"] and second["review_model_reads"] == context.reads == 4
+    assert invoke.await_count == context.requests == 5
     assert "DRAFT_ONE" not in str(invoke.call_args_list[0].args[0])
     assert "Source decision conditions" in str(invoke.call_args_list[1].args[0])
 

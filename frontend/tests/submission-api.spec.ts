@@ -1161,10 +1161,14 @@ test('report native: retry invalid JSON once and recover the same draft', async 
   await checkReviewRecovery(page, info, 'invalid-review-json')
 })
 
+test('report native: recover review budget exhaustion from the saved candidate', async ({ page }, info) => {
+  await checkReviewRecovery(page, info, 'fail-review-budget')
+})
+
 async function checkReviewRecovery(
   page: Page,
   info: TestInfo,
-  failure: 'fail-excerpt-review' | 'invalid-review-json',
+  failure: 'fail-excerpt-review' | 'invalid-review-json' | 'fail-review-budget',
 ) {
   const f = await fixture(page.request, info, false, false, true)
   try {
@@ -1193,10 +1197,13 @@ async function checkReviewRecovery(
       status: 'unavailable',
       ...(failure === 'invalid-review-json'
         ? { error_type: 'ReportReviewFormatError', diagnostics: { validation_error_types: ['json_invalid'] } }
+        : failure === 'fail-review-budget'
+          ? { error_type: 'ReportReviewBudgetError', diagnostics: { budget_kind: 'total_requests' } }
         : { error_type: 'ReportReviewRequestError', diagnostics: { http_status: 504 } }),
     })
     expect(original.tasks?.map((task) => task.status)).toEqual(['completed', 'completed'])
     expect(original.recovery.reason).toBe('retry_report_review')
+    await expect(page.getByTestId('report-review-notice')).toContainText('报告已生成，审核暂未完成')
     const before = await f.counts()
     if (failure === 'invalid-review-json') expect(before['excerpt-review']).toBe(2)
     await f.stop()
@@ -1204,12 +1211,14 @@ async function checkReviewRecovery(
     await f.release(failure)
     await page.reload()
     await expect(page.getByTestId('live-report')).toHaveCount(0)
+    await expect(page.getByTestId('report-review-notice')).toBeVisible()
     const retry = page.waitForRequest(
       (request) => request.method() === 'POST' && request.url().includes('/recoveries/'),
     )
     await page.getByRole('button', { name: '重试审核', exact: true }).click()
     const request = await retry
     await expect(page.getByTestId('live-report')).toContainText(sample.claims.publicB)
+    await expect(page.getByTestId('report-review-notice')).toHaveCount(0)
     const result = await f.completed(path)
     const state = (
       await (await f.get(`/threads/${live.threadId}/state/${result.checkpoint_id}`)).json()

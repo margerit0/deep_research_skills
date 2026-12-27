@@ -133,8 +133,23 @@ def invoke_with_stream_retry(model, messages):
     return retry_grok_read(model, lambda: complete_grok_message(model, model.invoke(messages, **options)))
 
 
-async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None):
+async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max_attempts=None):
     """Retry a buffered response before any tools or audit actions are dispatched."""
+    if max_attempts is not None:
+        if type(max_attempts) is not int or max_attempts < 1:
+            raise ValueError("Model request allowance must be a positive integer")
+        status = CallStatus("model", max_attempts)
+        async def read_bounded():
+            if before_attempt is not None:
+                before_attempt()
+            with status.reading():
+                response = await model.ainvoke(messages, **streaming_options(model))
+                return complete_grok_message(model, response) if is_grok_model(model) else response
+
+        return await AsyncRetrying(
+            **research_retry_options(max_attempts), before_sleep=status.before_sleep,
+        )(read_bounded)
+
     if is_grok_model(model):
         status = CallStatus("model", GROK_MODEL_ATTEMPTS)
         async def read():

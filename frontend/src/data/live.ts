@@ -1,7 +1,7 @@
 import type { GraphValues, LiveResearch } from './liveSchema'
 import { scopeTimeline } from './scoping'
 import { withNodeActivity } from './activityEvents'
-import { sameSelection } from './liveSchema'
+import { reportReviewSchema, sameSelection } from './liveSchema'
 import type { NodeDetail, NodeStatus } from './schema'
 import type { ServerRun } from '../api/langgraph'
 import { eventTimeline, getResearcherNodes, mergeResearchEvents } from './researchEvents'
@@ -236,13 +236,17 @@ export function applySnapshot(
     ]
   }
   if (matches || !next.report) {
-    next.reportReview =
+    const review =
       next.report && next.reportIdentity
         ? values.report_reviews?.find(
             (review) => review.writing_attempt_id === next.reportIdentity?.writingAttemptId,
           )
         : undefined
+    const parsed = reportReviewSchema.safeParse(review)
+    next.reportReview = parsed.success ? parsed.data : undefined
   }
+  next.reportReviewResult =
+    matches && !apiRunning && !apiFailed ? values.report_reviews?.at(-1) : undefined
   next.errors = next.errors.filter(
     (error, index, errors) =>
       errors.findIndex(

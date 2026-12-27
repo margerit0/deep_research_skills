@@ -91,7 +91,7 @@ export const sourceSchema = z.object({
 })
 export const errorSchema = z.object({ code: z.string(), message: z.string(), node: z.string() })
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
-const reportReviewSchema = z.object({
+export const reportReviewSchema = z.object({
   status: z.literal('completed'),
   passed: z.literal(true),
   writing_attempt_id: z.string().min(1),
@@ -112,6 +112,42 @@ const reportReviewSchema = z.object({
     .max(80),
 })
 export type ReportReview = z.infer<typeof reportReviewSchema>
+const reportReviewResultSchema = z.union([
+  reportReviewSchema,
+  z.object({
+    status: z.literal('completed'),
+    passed: z.literal(false),
+    writing_attempt_id: z.string().min(1),
+    report_sha256: digestSchema,
+    issues: z.array(z.string()).min(1).max(12),
+  }),
+  z.object({
+    status: z.literal('unavailable'),
+    writing_attempt_id: z.string().min(1),
+    report_sha256: digestSchema,
+    error_type: z
+      .enum([
+        'ReportReviewBudgetError',
+        'ReportReviewRequestError',
+        'ReportReviewFormatError',
+        'unknown',
+      ])
+      .catch('unknown'),
+    diagnostics: z
+      .object({
+        http_status: z.number().int().min(100).max(599).nullish(),
+        budget_kind: z
+          .enum(['step_attempts', 'total_requests', 'logical_steps', 'format_retries'])
+          .optional(),
+        limit: z.number().int().nonnegative().optional(),
+        used: z.number().int().nonnegative().optional(),
+        review_requests: z.number().int().nonnegative().optional(),
+      })
+      .optional()
+      .catch(undefined),
+  }),
+])
+export type ReportReviewResult = z.infer<typeof reportReviewResultSchema>
 export type ResearchSource = z.infer<typeof sourceSchema>
 export const researchEventSchema = z.object({
   version: z.literal(1),
@@ -387,6 +423,7 @@ export const liveResearchSchema = z.object({
   brief: z.string(),
   report: z.string(),
   reportReview: reportReviewSchema.optional().catch(undefined),
+  reportReviewResult: reportReviewResultSchema.optional().catch(undefined),
   notes: z.array(z.string()),
   sources: z.array(sourceSchema),
   errors: z.array(errorSchema),
@@ -441,7 +478,7 @@ export const graphValuesSchema = z.object({
     .array(z.unknown())
     .transform((reviews) =>
       reviews.flatMap((review) => {
-        const parsed = reportReviewSchema.safeParse(review)
+        const parsed = reportReviewResultSchema.safeParse(review)
         return parsed.success ? [parsed.data] : []
       }),
     )

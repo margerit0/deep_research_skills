@@ -10,7 +10,7 @@ from openai import APIError, LengthFinishReasonError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from deep_research.model_transport import (
-    GROK_MODEL_ATTEMPTS, IncompleteModelStream, ainvoke_with_stream_retry, is_grok_model, streaming_options,
+    IncompleteModelStream, ainvoke_with_stream_retry, streaming_options,
 )
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
@@ -41,6 +41,8 @@ _PROPOSAL_TITLE = re.compile(r"^#+[ \t]+([A-Z]+[ \t]+\d+)\b", re.M)
 _PROPOSAL_STATUS = re.compile(r"^Status:\s*:?\s*(\w+)[ \t]*\r?$", re.M)
 _PROPOSAL_VERSION = re.compile(r"^[A-Za-z]+-Version:\s*:?\s*\d[^\r\n]*", re.M)
 MAX_REVIEW_MODEL_READS = 4
+MAX_REVIEW_STEP_ATTEMPTS = 3
+MAX_REVIEW_REQUESTS = 12
 
 
 class ReviewDecision(BaseModel):
@@ -121,7 +123,15 @@ class ExcerptReview(BaseModel):
 
 
 class ReportReviewBudgetError(ValueError):
-    """The shared source-selection/review transport-read allowance is exhausted."""
+    """A bounded review allowance is exhausted; no decision is available."""
+
+    def __init__(self, kind, *, limit, used, review_step, requests):
+        self.diagnostics = {
+            "budget_kind": kind, "limit": limit, "used": used,
+            "review_step": review_step, "review_requests": requests,
+            "decision_available": False,
+        }
+        super().__init__(f"Report review {kind} budget exhausted")
 
 
 class ReportReviewContext:
@@ -129,6 +139,8 @@ class ReportReviewContext:
 
     def __init__(self):
         self.reads = 0
+        self.requests = 0
+        self.step_attempts = {}
         self.transport_retries = 0
         self.format_retries = 0
         self.source_signature = None
@@ -146,20 +158,40 @@ class ReportReviewContext:
             self.saved_step(*self.pending_step)
             self.pending_step = None
 
-    def consume_read(self):
-        if self.reads >= MAX_REVIEW_MODEL_READS:
-            raise ReportReviewBudgetError("Report review model-read budget exhausted")
-        self.reads += 1
+    def exhausted(self, kind, limit, used, review_step):
+        return ReportReviewBudgetError(
+            kind, limit=limit, used=used, review_step=review_step, requests=self.requests,
+        )
 
-    def consume_transport_retry(self):
-        if self.transport_retries + self.format_retries >= GROK_MODEL_ATTEMPTS - 1:
-            raise ReportReviewBudgetError("Report review transport retry budget exhausted")
-        self.transport_retries += 1
+    def remaining_attempts(self, step, review_step):
+        used = self.step_attempts.get(step, 0)
+        if used >= MAX_REVIEW_STEP_ATTEMPTS:
+            raise self.exhausted("step_attempts", MAX_REVIEW_STEP_ATTEMPTS, used, review_step)
+        if self.requests >= MAX_REVIEW_REQUESTS:
+            raise self.exhausted("total_requests", MAX_REVIEW_REQUESTS, self.requests, review_step)
+        if step not in self.step_attempts and self.reads >= MAX_REVIEW_MODEL_READS:
+            raise self.exhausted("logical_steps", MAX_REVIEW_MODEL_READS, self.reads, review_step)
+        return min(MAX_REVIEW_STEP_ATTEMPTS - used, MAX_REVIEW_REQUESTS - self.requests)
 
-    def consume_format_retry(self):
-        if self.format_retries or self.transport_retries >= GROK_MODEL_ATTEMPTS - 1:
-            raise ReportReviewBudgetError("Report review format retry budget exhausted")
-        self.format_retries += 1
+    def consume_request(self, step, review_step, *, repair=False, retry=False):
+        self.remaining_attempts(step, review_step)
+        if repair and self.format_retries:
+            raise self.exhausted("format_retries", 1, self.format_retries, review_step)
+        if step not in self.step_attempts:
+            self.reads += 1
+        self.step_attempts[step] = self.step_attempts.get(step, 0) + 1
+        self.requests += 1
+        self.format_retries += int(repair)
+        self.transport_retries += int(retry)
+
+    def request_diagnostics(self, step, review_step):
+        return {
+            "review_step": review_step, "review_model_reads": self.reads,
+            "review_requests": self.requests,
+            "step_attempts": self.step_attempts.get(step, 0),
+            "step_attempt_limit": MAX_REVIEW_STEP_ATTEMPTS,
+            "review_request_limit": MAX_REVIEW_REQUESTS,
+        }
 
 
 def report_claims(report):
@@ -371,36 +403,39 @@ class ReportReviewRequestError(ValueError):
 
 async def read_review_json(model, schema, prompt, content, context, *, repair_missing_correction=False):
     prompt = build_json_fallback_prompt(schema, prompt, disable_thinking=False)
+    key = hashlib.sha256(json.dumps([schema.__name__, prompt, content], ensure_ascii=False).encode()).hexdigest()
     if context.saved_step:
-        key = hashlib.sha256(json.dumps([schema.__name__, prompt, content], ensure_ascii=False).encode()).hexdigest()
         if (saved := context.saved_step(key)) is not None:
             return schema.model_validate(saved), json.dumps(saved, ensure_ascii=False), "stop"
     reviewer = model.bind(response_format={"type": "json_object"}) if streaming_options(model) else model
     started = time.monotonic()
-    grok = is_grok_model(reviewer)
+    review_step = (
+        "source_conditions" if schema is ConditionSelection
+        else "excerpt_review" if schema is ExcerptReview else "claim_review"
+    )
 
     async def read(system_prompt, *, repair=False):
+        allowance = context.remaining_attempts(key, review_step)
         first_read = True
 
         def count_attempt():
             nonlocal first_read
-            if repair and first_read:
-                context.consume_format_retry()
-            elif grok and not first_read:
-                context.consume_transport_retry()
-            else:
-                context.consume_read()
+            context.consume_request(
+                key, review_step, repair=repair and first_read, retry=not first_read,
+            )
             first_read = False
 
         try:
             response = await ainvoke_with_stream_retry(reviewer, [
                 SystemMessage(content=system_prompt), HumanMessage(content=content),
-            ], before_attempt=count_attempt)
+            ], before_attempt=count_attempt, max_attempts=allowance)
         except LengthFinishReasonError as exc:
             visible = "".join(message_text(choice.message.content) for choice in exc.completion.choices)
             raise ReportReviewFormatError(visible, "length", ["incomplete_response"]) from None
         except (APIError, httpx.TransportError, IncompleteModelStream) as exc:
-            raise ReportReviewRequestError(exc, time.monotonic() - started) from None
+            error = ReportReviewRequestError(exc, time.monotonic() - started)
+            error.diagnostics.update(context.request_diagnostics(key, review_step))
+            raise error from None
         raw = message_text(response.content)
         finish_reason = response.response_metadata.get("finish_reason")
         if finish_reason and finish_reason != "stop":
@@ -421,7 +456,7 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
         missing_correction = exc.diagnostics.get("validation_errors") == [
             {"type": "missing", "location": ["supplemental_correction"], "location_truncated": False}
         ]
-        if context.format_retries or context.transport_retries >= GROK_MODEL_ATTEMPTS - 1:
+        if context.format_retries:
             raise
         if exc.diagnostics["validation_error_types"] == ["json_invalid"]:
             instruction = (
@@ -807,6 +842,8 @@ async def review_report(model, state, report, *, supplement=None):
         result["passed"] = not result["issues"]
     if public_grounded:
         result["review_model_reads"] = context.reads
+        result["review_requests"] = context.requests
+        result["review_transport_retries"] = context.transport_retries
         if context.format_retries:
             result["review_format_retries"] = context.format_retries
     if length_issue:
