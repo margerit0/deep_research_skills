@@ -407,8 +407,12 @@ async def stream_final_report(model, messages, state, *, review=None):
                             generated += 1
                             recorder.start()
                             try:
-                                with status.reading():
-                                    report = await write_report_draft(model, messages, recorder, status=status)
+                                if isinstance(messages, ClaimRevision) and messages.scope_edit:
+                                    report = messages.merge([messages.scope_edit])
+                                    recorder.delta(report)
+                                else:
+                                    with status.reading():
+                                        report = await write_report_draft(model, messages, recorder, status=status)
                             except BaseException:
                                 recorder.emit("failed")
                                 raise

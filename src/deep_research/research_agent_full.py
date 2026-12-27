@@ -42,7 +42,7 @@ from deep_research.source_evidence import (
 from deep_research.report_review import (
     MAX_REVIEW_MODEL_READS, MAX_REVIEW_REQUESTS, ReportReviewBudgetError, ReportReviewContext,
     ReportReviewFormatError, ReportReviewRequestError, can_complete_release_excerpts, decision_claim_checks, review_report,
-    review_record, revision_messages,
+    needs_label_recheck, review_record, revision_messages,
 )
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, report_citations_within_sources,
@@ -414,6 +414,8 @@ async def final_report_generation(state: AgentState):
                 "短比较报告不靠这类实现细节证明完整性。只有用户明确研究未来计划时才写版本展望；"
                 "当前比较只写已测事实和当前限制。保留用户所问操作所需的名称、例外与风险，每项事实只说一次。"
                 "建议明确标为依据证据的推断，交代实质前提和验证方式，不推导来源未给出的普遍禁令或安全保证。"
+                "如只需说明比较范围，单独写明本报告不对哪些维度作优劣判断，例如“本报告不对性能或成本作优劣判断。”"
+                "不能把本次材料有限推成外界没有对照测试，也不能借此省略用户要求的比较。"
                 "推断与建议明确标注，来源未说明的行为不得补造。"
                 "用户问到的操作若缺少参数取值或执行方式的证据，要明确写出这个缺口。"
                 "不同接口或指标的检测对象必须分别说明，不能把构建能力、配置、运行状态等合写成同一种检测。"
@@ -528,14 +530,16 @@ async def retry_report_review(state, thread_id, parent, attempt):
     context = ReportReviewContext()
     original_sha = previous.get("revision_of_report_sha256") or previous["report_sha256"]
     correction_for_revision = previous.get("required_supplemental_correction")
+    recheck_labels = needs_label_recheck(candidate, previous)
     manual = (
         previous["status"] == "completed" and previous.get("passed") is False
+        and not recheck_labels
         and previous.get("issues") and not attempt.get("supplemental_evidence")
         and not correction_for_revision
         and not (previous.get("rejected_source_support")
                  and can_complete_release_excerpts(candidate, state, previous["rejected_source_support"]))
     )
-    if manual:
+    if manual or recheck_labels:
         # Same accepted checkpoint, user scope, model revision and source archive.
         # Unverified or edited claims must still be audited.
         context.previous_conditions = previous
@@ -605,8 +609,12 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 messages = repair or targeted_revision(report_state, candidate, decision)
                 status = CallStatus("model", 2 if manual else 1, "report_generation")
                 try:
-                    with status.reading():
-                        revised = await write_report_draft(writer, messages, recorder, status=status)
+                    if repair and repair.scope_edit:
+                        revised = repair.merge([repair.scope_edit])
+                        recorder.delta(revised)
+                    else:
+                        with status.reading():
+                            revised = await write_report_draft(writer, messages, recorder, status=status)
                 except RepeatedModelReasoning:
                     if not manual or recorder.offset:
                         raise

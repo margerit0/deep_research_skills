@@ -16,6 +16,7 @@ from deep_research.model_transport import (
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.report_coverage import TaskCoverage, coverage_candidates, verified_coverage
+from deep_research.report_scope import inline_labels, is_scope_note, missing_ids, narrow_comparison
 from deep_research.research_requirements import (
     approximate_report_length, extract_urls, normalized_url, report_citations_within_sources, report_length_guidance,
     report_requirements_context,
@@ -251,6 +252,12 @@ def report_claims(report):
     size = max(1, (len(claims) + 79) // 80)
     return [{"claim_id": index + 1, "text": "\n".join(claims[start:start + size])}
             for index, start in enumerate(range(0, len(claims), size))]
+
+
+def needs_label_recheck(report, review):
+    """A split label needs a joint audit, not new prose."""
+    ids = missing_ids(review)
+    return bool(ids) and set(ids) <= inline_labels(report, report_claims(report)).keys()
 
 
 def indexed_evidence_context(evidence):
@@ -801,10 +808,29 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
     task_replies = state.get("_report_task_replies", [])
     public_grounded = bool(state.get("source_evidence"))
     grounded = public_grounded or bool(task_replies)
-    claims = report_claims(report) if grounded else []
+    original = report_claims(report) if grounded else []
+    links = inline_labels(report, original)
+    claims = [dict(row) for row in original]
+    for label, target in links.items():
+        # Include the complete label in both semantic and excerpt checks.
+        # The original ID remains stable for edits, replay and citations.
+        claims[target - 1]["text"] = original[label - 1]["text"] + " " + original[target - 1]["text"]
     repair = state.get("_claim_repair")
     reused = repair.reusable(report, claims, evidence) if repair else {}
-    pending = [claim for claim in claims if claim["claim_id"] not in reused]
+    for label, target in links.items():
+        reused.pop(label, None)
+        reused.pop(target, None)
+    notes = {row["claim_id"]: {
+        "claim_id": row["claim_id"], "claim_sha256": hashlib.sha256(row["text"].encode()).hexdigest(),
+        "scope_note": True, "evidence": [],
+    } for row in claims if is_scope_note(row["text"])}
+    for label, target in links.items():
+        notes[label] = {"claim_id": label, "claim_sha256": hashlib.sha256(original[label - 1]["text"].encode()).hexdigest(),
+                        "heading_for": target, "evidence": []}
+    substantive = [claim for claim in claims if claim["claim_id"] not in notes]
+    if notes and not substantive:
+        return {"passed": False, "issues": ["报告只有范围声明，尚未回答用户问题。"], "issue_claim_ids": [0]}
+    pending = [claim for claim in substantive if claim["claim_id"] not in reused]
     schema = GroundedReviewDecision if grounded else ReviewDecision
     supplemental_ids = [
         index for index, item in enumerate(evidence["sources"], 1)
@@ -925,6 +951,17 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             + json.dumps(by_source)
             + "\n任务关联不能确认时只需省略该关联。缺失的用户要求必须能在用户原话或已受理补答中指出。"
         )
+    if links:
+        prompt += (
+            f"\n行内标题编号与正文编号的对应关系为 {links}。标题已合入对应正文，"
+            "请连同标题中的事实一起核对，只按正文编号提供依据。不单独给标题填写 support 或 condition_coverage。"
+        )
+    if scope_ids := sorted(set(notes) - links.keys()):
+        prompt += (
+            f"\n编号 {scope_ids} 是只说明本报告不作哪些比较的范围声明。它们没有对外部世界作事实断言，"
+            "不填写 support，也不得用来证明任何来源条件或补查任务。仍须判断全文是否回答用户的核心问题。"
+            "不得借范围声明回避用户要求的比较，也不得把它解释为外部不存在任何对照研究。"
+        )
     if repair:
         prompt += (
             f"\n本次只修订断言 {sorted(repair.spans)}。请优先核对改动是否解决原问题，并检查整稿是否自洽、"
@@ -968,7 +1005,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         model, schema, prompt, review_input, context, repair_missing_correction=bool(supplemental_ids),
     )
     excerpt_read = int(public_grounded and not context.excerpts_reviewed)
-    if (claims and decision.passed and not decision.issues and not decision.support
+    if (pending and decision.passed and not decision.issues and not decision.support
             and context.reads < MAX_REVIEW_MODEL_READS - excerpt_read):
         context.pending_step = None
         decision, raw, finish_reason = await read_review_json(
@@ -1015,12 +1052,18 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         result["source_conditions"] = condition_records
         result["source_prerequisites_absent_reason"] = context.prerequisites_absent_reason
     if grounded and decision.passed:
+        # The joined sentence owns the proof for its label. A scope
+        # declaration is not a claim about a page or a user reply.
+        if notes:
+            decision = decision.model_copy(update={"support": [
+                row for row in decision.support if row.claim_id not in notes
+            ]})
         fresh = anchored_support(
             decision, pending, evidence, raw, finish_reason, task_replies=task_replies,
-        )
-        support = sorted([*fresh, *reused.values()], key=lambda item: item["claim_id"])
+        ) if pending or decision.support else []
+        support = sorted([*fresh, *reused.values(), *notes.values()], key=lambda item: item["claim_id"])
         unsupported = [
-            str(item["claim_id"]) for item in support if not item["evidence"] and not item.get("task_replies")
+            str(item["claim_id"]) for item in fresh if not item["evidence"] and not item.get("task_replies")
         ]
         if unsupported:
             result["passed"] = False
@@ -1043,7 +1086,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
                 "公开事实另句引用网页。已分别写出的两类事实继续保留。"
             )
         if public_grounded and not mixed:
-            result["condition_coverage"] = checked_condition_coverage(decision, conditions, claims, raw, finish_reason)
+            result["condition_coverage"] = checked_condition_coverage(decision, conditions, substantive, raw, finish_reason)
         if length_issue is None:
             if context.excerpts_reviewed:
                 result["issues"].extend(bind_revised_excerpts(
@@ -1073,6 +1116,10 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
                         item["claim_sha256"]: item["evidence"] for item in result["rejected_source_support"]
                     }
             if not result["issues"]:
+                for target in links.values():
+                    record = support[target - 1]
+                    record["group_sha256"] = record["claim_sha256"]
+                    record["claim_sha256"] = hashlib.sha256(original[target - 1]["text"].encode()).hexdigest()
                 result["source_support"] = support
                 if candidates and decision.task_coverage:
                     result["task_coverage"] = verified_coverage(state, candidates, decision.task_coverage, support)
@@ -1096,6 +1143,9 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             # Programmatic failures such as an unconsumed URL or missing
             # proof can require deletion or bibliography changes.
             result["issue_claim_ids"] = [0] * len(result["issues"])
+            if (grounded and decision.passed and len(result["issues"]) == 1 and len(unsupported) == 1
+                    and narrow_comparison(claims[int(unsupported[0]) - 1]["text"])):
+                result["issue_claim_ids"] = [int(unsupported[0])]
         if len(result["issues"]) > 12:
             result["issue_claim_ids"] = [0] * 12
         result.pop("task_coverage", None)

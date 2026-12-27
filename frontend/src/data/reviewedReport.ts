@@ -19,18 +19,24 @@ type MarkdownNode = {
 // must match the server's SHA-256, including for previously stored reports.
 function partitionClaims(report: string): Claim[] {
   const body = report.split(/\n#+\s*(?:来源|Sources|参考)/, 1)[0]
-  const boundaries = [...body.matchAll(/(?<=[。！？])|(?<=[.!?])(?=\s)/g)].map(
-    (match) => match.index,
-  )
+  const boundaries = [
+    ...body.matchAll(/(?<=[。！？])|(?<=[.!?])(?=\s|(?:\*{1,3}|_{1,3})(?=\s|$|\[\d+\]))/g),
+  ].map((match) => match.index)
   const sentences: Claim[] = []
   let start = 0
   for (const end of [...boundaries, body.length]) {
     let piece = body.slice(start, end)
     const previous = sentences.at(-1)
+    const closing = previous && piece.match(/^(?:\*{1,3}|_{1,3})(?=\s|$|\[\d+\])/)?.[0]
+    if (closing) {
+      previous.text += closing
+      previous.end = start + closing.length
+      piece = piece.slice(closing.length)
+    }
     const citations = previous && piece.match(/^\s*(?:\[\d+\]\s*)+/)?.[0]
     if (citations) {
       previous.text += citations.trimEnd()
-      previous.end = start + citations.trimEnd().length
+      previous.end = start + (closing?.length ?? 0) + citations.trimEnd().length
       piece = piece.slice(citations.length)
     }
     if (piece.trim()) {

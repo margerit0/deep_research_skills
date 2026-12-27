@@ -1152,6 +1152,50 @@ def test_explicit_local_repair_replay_and_failure_keep_original(harness, monkeyp
     harness.researcher.assert_not_awaited()
 
 
+def test_continue_scope_repair_reuses_legacy_review_and_requires_full_audit(harness, monkeypatch):
+    from deep_research.report_review import review_record, review_report
+    from tests.test_report_scope import FACT, ISSUE, LIMIT, NOTE, REF, approval
+    from tests.test_report_repair import answer
+    from tests.test_report_review_support import selection_payload, excerpt_checks, review_state
+
+    candidate = FACT + "\n\n" + LIMIT + REF
+    previous = review_record(candidate, "old", {
+        "status": "completed", "passed": False, "issues": [ISSUE], "issue_claim_ids": [0],
+    })
+    state = {**review_state(), "active_research_id": "r", "active_turn_id": "t", "research_status": "partial",
+             "research_phase": "writing", "supervisor_status": "completed",
+             "report_reviews": [previous], "notes": ["Saved notes"],
+             "research_errors": [{"code": "report_failed", "node": "final_report_generation"}]}
+    saved = {}
+
+    def step(key, value=None):
+        if value is None:
+            return saved.get(key)
+        assert key not in saved
+        saved[key] = value
+        return True
+
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: step)
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: candidate)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.side_effect = review_report
+    harness.writer.side_effect = [
+        item.model_copy(update={"response_metadata": {"finish_reason": "stop"}})
+        for item in (answer(selection_payload()), approval(), excerpt_checks(1))
+    ]
+    args = state, "thread", {"run_id": "prior", "attempt_id": "old"}, {"run_id": "scope-edit"}
+    for _ in range(2):
+        result = invoke(full.retry_report_review(*args))
+        assert result["research_status"] == "succeeded"
+        assert result["final_report"] == candidate.replace(LIMIT, NOTE)
+        latest = result["report_reviews"][-1]
+        assert latest["repaired_claim_ids"] == [2] and latest["source_support"][1]["scope_note"]
+        assert latest["source_support"][0]["evidence"]
+        assert latest["revision_of_report_sha256"] == previous["report_sha256"]
+    harness.researcher.assert_not_awaited()
+    assert harness.writer.await_count == 3
+
+
 def test_partial_parallel_failure_preserves_successful_sibling(harness):
     h = harness
     h.planner.side_effect = [

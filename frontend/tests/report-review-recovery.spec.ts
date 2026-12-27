@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { applySnapshot } from '../src/data/live'
+import { decorateReviewedReport } from '../src/data/reviewedReport'
 import { graphValuesSchema, liveResearchSchema, reportReviewSchema } from '../src/data/liveSchema'
 import type { LiveResearch, ReportReviewResult } from '../src/data/liveSchema'
 import { fakeConfig, fakeLangGraph } from './langgraph-fixture'
@@ -51,6 +52,28 @@ async function setup(page: Page, review: ReportReviewResult) {
   await refresh(page)
   return fake
 }
+
+test('inline headings and comparison limits keep provenance on the factual sentence', async () => {
+  const heading = '## 说明\n\n**终端代理。**'
+  const fact = '可在终端中运行。[1]'
+  const scope = '- **边界**：本报告不对性能或成本作优劣判断。'
+  const sources = [{ title: 'Documentation', url: 'https://example.com/guide' }]
+  const report = heading + ' ' + fact + '\n' + scope + '\n### 来源\n[1] ' + sources[0].url
+  const review = reportReviewSchema.parse({
+    ...identity,
+    report_sha256: digest(report),
+    status: 'completed',
+    passed: true,
+    source_support: [
+      { claim_id: 1, claim_sha256: digest(heading), evidence: [], heading_for: 2 },
+      { claim_id: 2, claim_sha256: digest(fact), evidence: sources },
+      { claim_id: 3, claim_sha256: digest(scope), evidence: [], scope_note: true },
+    ],
+  })
+  const decorated = await decorateReviewedReport(report, review, sources)
+  expect(decorated?.references.size).toBe(1)
+  expect(decorated?.markdown).toContain(heading + ' ' + fact + '\u00a0[出处]')
+})
 
 test('review results preserve rejection and safe unavailable diagnostics without publication proof', () => {
   const parsed = graphValuesSchema.parse({

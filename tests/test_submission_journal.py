@@ -484,6 +484,25 @@ def test_rejected_candidate_can_be_revised_only_with_verified_material(journal, 
     assert (boundary["reason"] if boundary else None) == ("revise_report" if damage is None else None)
 
 
+def test_header_only_diagnostic_offers_review_without_generation(journal, monkeypatch):
+    record, snapshot = snapshot_fixture(journal)
+    attempt = record["attempts"][0]
+    snapshot.next = ()
+    url = "https://example.com/article"
+    with capture_source_evidence() as records:
+        record_source_evidence(url, {"raw_content": "The tool has limits."})
+    snapshot.values.update(
+        research_status="partial", supervisor_status="partial", sources=[{"url": url}], source_evidence=records,
+        report_reviews=[{"status": "completed", "passed": False, "issue_claim_ids": [0],
+                         "issues": ["断言 1、3 缺少网页原文或已受理的用户补答支持。请使用可核对的依据改写，或删去无依据的断言并明确仍缺少的信息。"]}],
+    )
+    monkeypatch.setattr(submission_api, "load_report_candidate", lambda *_: "**甲。** 正文甲。\n\n**乙。** 正文乙。")
+    tasks = [{"status": "completed"}, {"status": "failed"}]
+    assert report_review_boundary(record, attempt, snapshot, tasks)["reason"] == "retry_report_review"
+    tasks[1]["status"] = "receipt_unknown"
+    assert report_review_boundary(record, attempt, snapshot, tasks) is None
+
+
 @pytest.mark.parametrize("damage", ["turn", "run", "state", "next", "missing"])
 def test_stale_or_incomplete_checkpoint_is_not_recoverable(journal, damage):
     record, snapshot = snapshot_fixture(journal)

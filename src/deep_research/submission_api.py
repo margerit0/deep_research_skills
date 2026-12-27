@@ -18,7 +18,7 @@ from deep_research.atlas_runtime import (
 )
 from deep_research.event_journal import INSTANCE_ID, EventIdentity, get_event_journal
 from deep_research.research_tasks import can_recover, read_tasks
-from deep_research.report_review import can_complete_release_excerpts
+from deep_research.report_review import can_complete_release_excerpts, needs_label_recheck
 from deep_research.report_streaming import load_report_candidate
 from deep_research.source_evidence import (
     allowed_report_source_url,
@@ -395,7 +395,8 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         candidate = load_report_candidate(identity, attempt["attempt_id"], review)
         if not candidate:
             return None
-        if unavailable or (rejected and can_complete_release_excerpts(candidate, values, rejected)):
+        if (unavailable or (rejected and can_complete_release_excerpts(candidate, values, rejected))
+                or (revision and needs_label_recheck(candidate, review))):
             reason = "retry_report_review"
         elif (rejected or legacy_truncation) and report_source_origins():
             reason = "add_report_evidence"

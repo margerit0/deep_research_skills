@@ -9,6 +9,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from deep_research.report_review import report_claims, source_excerpt
+from deep_research.report_scope import narrow_comparison, scope_edit_id
 from deep_research.research_requirements import extract_urls, normalized_url, report_requirements_context
 from deep_research.source_evidence import report_evidence
 
@@ -89,6 +90,7 @@ class ClaimRevision:
     messages: list
     verified: list
     ranges: list
+    scope_edit: ClaimEdit | None = None
 
     def bind(self, state):
         """Keep the exact writing windows for unchanged and freshly edited claims."""
@@ -107,6 +109,9 @@ class ClaimRevision:
             edits = ClaimEdits.model_validate_json(raw).edits
         except ValidationError:
             raise InvalidClaimRepair("Invalid claim edit format") from None
+        return self.merge(edits)
+
+    def merge(self, edits):
         if sorted(edit.claim_id for edit in edits) != sorted(self.spans):
             raise InvalidClaimRepair("Claim edit targets changed")
         replacements = {edit.claim_id: edit.replacement.strip() for edit in edits}
@@ -131,6 +136,8 @@ class ClaimRevision:
         before = after = 0
         for number, (start, end) in self.spans.items():
             left, right = updated[number]
+            if self.scope_edit and revised[left:right] != self.scope_edit.replacement:
+                raise InvalidClaimRepair("Scope correction changed")
             if (self.candidate[before:start] != revised[after:left]
                     or self.candidate[start:end] == revised[left:right]
                     or _LABEL.findall(self.candidate[start:end]) != _LABEL.findall(revised[left:right])
@@ -164,9 +171,16 @@ def plan_claim_revision(state, candidate, review):
     """Return None for global, unsupported or ambiguous edits before calling the writer."""
     if review.get("report_sha256") != _sha(candidate) or review.get("status") != "completed":
         return None
-    ids = _target_ids(review)
+    scope_id = scope_edit_id(review, report_claims(candidate))
+    ids = [scope_id] if scope_id else _target_ids(review)
     if not ids or not (spans := _spans(candidate, ids)):
         return None
+    if scope_id and not review.get("supplemental_correction"):
+        start, end = spans[scope_id]
+        replacement = narrow_comparison(candidate[start:end])
+        if replacement:
+            return ClaimRevision(candidate, spans, [], review.get("verified_claim_support", []), [],
+                                 ClaimEdit(claim_id=scope_id, replacement=replacement))
     labels = {}
     for line in candidate.splitlines():
         if (label := _LABEL.match(line.strip())) and (urls := extract_urls(line)):
