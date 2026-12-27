@@ -861,6 +861,40 @@ def test_second_targeted_revision_only_after_progress(harness, progress):
     h.researcher.assert_awaited_once()
 
 
+@pytest.mark.parametrize("mode", ["suggestion", "improved", "warning", "rejected", "unavailable", "generation", "url"])
+def test_only_publish_a_fully_approved_version_when_a_minor_edit_fails(harness, mode):
+    from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+
+    with capture_source_evidence() as records:
+        record_source_evidence(SOURCE["url"], {"raw_content": "A measured result."})
+    harness.researcher.return_value["source_evidence"] = records
+    first = {"passed": True, "issues": [], "suggestions": ["More history"],
+             "warnings": [] if mode == "suggestion" else ["Check label"]}
+    second = {"passed": True, "issues": [], "warnings": ["Small omission"] if mode == "warning" else []}
+    if mode == "rejected":
+        second = {"passed": False, "issues": ["Unsupported claim"]}
+    if mode == "unavailable":
+        second = RuntimeError("Review unavailable")
+    full.review_report.side_effect = [first, second]
+    revised = "Revised draft" if mode != "url" else "See https://wrong.test/"
+    harness.writer.side_effect = [
+        AIMessage(content="Approved draft"),
+        RuntimeError("Writer unavailable") if mode == "generation" else AIMessage(content=revised),
+    ]
+    result = invoke(harness.graph.ainvoke(request("Check result", "minor", "turn"), harness.config))
+    improved = mode in {"improved", "warning"}
+    assert result["research_status"] == "succeeded" and not result["research_errors"]
+    assert result["final_report"] == (revised if improved else "Approved draft")
+    owned = result["report_reviews"][1 if improved else 0]
+    assert owned["passed"] and owned["writing_attempt_id"] == result["report_writing_attempt_id"]
+    assert owned["report_sha256"] == hashlib.sha256(result["final_report"].encode()).hexdigest()
+    assert harness.writer.await_count == (1 if mode == "suggestion" else 2)
+    assert full.review_report.await_count == (1 if mode in {"suggestion", "generation"} else 2)
+    if mode != "suggestion":
+        instruction = harness.writer.await_args_list[1].args[0][-1].content
+        assert "Check label" in instruction and "More history" not in instruction
+
+
 def test_empty_claim_support_revises_draft_before_publication(harness):
     from deep_research.report_review import review_report
     from deep_research.source_evidence import capture_source_evidence, record_source_evidence

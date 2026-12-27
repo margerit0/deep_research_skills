@@ -91,7 +91,10 @@ export const sourceSchema = z.object({
 })
 export const errorSchema = z.object({ code: z.string(), message: z.string(), node: z.string() })
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
+const reviewNotes = z.array(z.string().min(1).max(1000)).max(12).optional().catch(undefined)
+const reviewFeedback = { warnings: reviewNotes, suggestions: reviewNotes }
 export const reportReviewSchema = z.object({
+  ...reviewFeedback,
   status: z.literal('completed'),
   passed: z.literal(true),
   writing_attempt_id: z.string().min(1),
@@ -115,6 +118,7 @@ export type ReportReview = z.infer<typeof reportReviewSchema>
 const reportReviewResultSchema = z.union([
   reportReviewSchema,
   z.object({
+    ...reviewFeedback,
     status: z.literal('completed'),
     passed: z.literal(false),
     writing_attempt_id: z.string().min(1),

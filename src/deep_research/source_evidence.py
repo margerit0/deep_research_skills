@@ -15,7 +15,7 @@ from urllib.parse import unquote, urlsplit
 import httpx
 
 from deep_research.call_retries import retry_async_read
-from deep_research.evidence_selection import allocate_excerpts
+from deep_research.evidence_selection import allocate_excerpts, revisit_excerpts
 from deep_research.research_requirements import _PageText, normalized_url
 
 SOURCE_LIMIT = 24000
@@ -205,7 +205,10 @@ def writer_evidence_payload(records, sources, *, state=None, report="") -> dict:
         seen_spans.add(span)
         unique.append(item)
     bounded = []
-    for item, offset, size in allocate_excerpts(unique, WRITER_LIMIT, state or {}, report):
+    windows = allocate_excerpts(unique, WRITER_LIMIT, state or {}, report)
+    if report and state and state.get("_archive_queries"):
+        windows = revisit_excerpts(windows, report, state["_archive_queries"], state.get("_protected_source"))
+    for item, offset, size in windows:
         text = item["text"][offset:offset + size]
         start = item["start"] + offset
         source_text = {key: value for key, value in item.items() if key != "task_uses"}

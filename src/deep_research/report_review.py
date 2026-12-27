@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import time
+from typing import Annotated
 
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -15,7 +16,10 @@ from deep_research.model_transport import (
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.report_coverage import TaskCoverage, coverage_candidates, verified_coverage
-from deep_research.research_requirements import extract_urls, report_requirements_context, approximate_report_length, report_length_guidance
+from deep_research.research_requirements import (
+    approximate_report_length, extract_urls, normalized_url, report_citations_within_sources, report_length_guidance,
+    report_requirements_context,
+)
 from deep_research.source_evidence import report_evidence
 from deep_research.structured_output_fallback import build_json_fallback_prompt
 from deep_research.workflow_contract import message_text
@@ -46,11 +50,35 @@ MAX_REVIEW_MODEL_READS = 5
 MAX_REVIEW_STEP_ATTEMPTS = 3
 MAX_REVIEW_REQUESTS = 12
 
+ReviewNote = Annotated[str, Field(min_length=1, max_length=1000)]
+
+REVIEW_LEVELS = (
+    "以用户确认范围和原文的实际含义分级，同一问题只记录一次。"
+    "严重错误放入 issues：虚假或无依据的断言、伪造引用、遗漏核心问题，或足以改变事实真值、"
+    "用户选择、操作结果或安全边界的条件缺失。例如把可能保留未合并分支的删除写成保证删除。"
+    "一般问题放入 warnings：主要事实有充分原文支持，次要限定可更准确，或有其他已采用且"
+    "逐项核实的原文支持但引文编号需调整。说明具体限制或应引用的出处。"
+    "优化建议放入 suggestions：非必需的背景、版本史、列举更多方法或操作细节，至多给出有用的建议。"
+    "例如用户只比较产品定位、工作流和场景，未要求教程时，不因少列依赖安装办法、旧版统计差异、"
+    "缓存细节而拒绝。若省略条件确实使现有断言失实，仍须列为严重错误。"
+    "仅当存在严重错误时 passed=false。一般问题和优化建议不阻断通过，仍须提供全部支持与条件覆盖。"
+)
+
 
 class ReviewDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     passed: bool
-    issues: list[str] = Field(max_length=12)
+    issues: list[str] = Field(max_length=12, description="严重错误，仅记录必须阻止发布的事项。")
+    warnings: list[ReviewNote] = Field(default_factory=list, max_length=12, description="一般问题，可随成稿提示。")
+    suggestions: list[ReviewNote] = Field(default_factory=list, max_length=12, description="可选改进，不要求重写。")
+
+
+class EvidenceGap(BaseModel):
+    """Identify the claim and archived source needing another look."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    claim_id: int = Field(ge=1)
+    source_id: int = Field(ge=1)
 
 
 class SourcePassage(BaseModel):
@@ -101,6 +129,7 @@ class GroundedReviewDecision(ReviewDecision):
     support: list[ClaimSupport] = Field(default_factory=list, max_length=80)
     condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
     task_coverage: list[TaskCoverage] = Field(default_factory=list, max_length=32)
+    evidence_gaps: list[EvidenceGap] = Field(default_factory=list, max_length=12)
 
 
 class SupplementCorrection(BaseModel):
@@ -118,6 +147,8 @@ class ExcerptCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim_id: int = Field(ge=1)
     issue: str = Field(max_length=500, description="摘录无法支持的具体含义。完整支持时填空字符串。")
+    warning: ReviewNote | None = None
+    suggestion: ReviewNote | None = None
 
 
 class ExcerptReview(BaseModel):
@@ -480,7 +511,7 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
     return decision, raw, finish_reason
 
 
-async def review_source_excerpts(model, claims, support, evidence, context):
+async def review_source_excerpts(model, claims, support, evidence, context, result):
     """Judge only the resolved excerpts that would be saved as public proof."""
     public = [
         {
@@ -506,15 +537,25 @@ async def review_source_excerpts(model, claims, support, evidence, context):
         "忠实释义和标明为推论的审慎结论可以通过。短摘录若已经支持完整断言，可以通过。"
         "仅同一主题、标题或定位正确仍可能证据不足。不得补入未圈住的原文或自身知识。"
         "按编号为每项返回一条 checks 记录。支持完整时 issue 为空；否则说明缺哪一部分，"
-        "让写作者可补实际摘录或调整断言。只返回 JSON，不输出推理。"
+        "让写作者可补实际摘录或调整断言。无据、歪曲原意或缺实质前提一律写入 issue。"
+        "仅当摘录确实支持断言时，才可将次要标注问题写入 warning、未要求的扩展细节写入 suggestion。"
+        "不强求概览详述所有操作或版本史。只返回 JSON，不输出推理。"
         + evidence_fidelity_instructions
     ), "<Claim source excerpts>\n" + json.dumps(public, ensure_ascii=False) + "\n</Claim source excerpts>", context)
     if sorted(check.claim_id for check in decision.checks) != [claim["claim_id"] for claim in public]:
         raise ReportReviewFormatError(raw, finish, ["incomplete_excerpt_review"])
     context.save_step()
     context.excerpts_reviewed = True
-    return {check.claim_id: f"断言 {check.claim_id} 的原文摘录不足。{check.issue.strip()}"
-            for check in sorted(decision.checks, key=lambda check: check.claim_id) if check.issue.strip()}
+    rejected = {}
+    for check in sorted(decision.checks, key=lambda check: check.claim_id):
+        issue = check.issue.strip()
+        if issue:
+            rejected[check.claim_id] = f"断言 {check.claim_id} 的原文摘录不足。{issue}"
+            continue
+        for key, note in (("warnings", check.warning), ("suggestions", check.suggestion)):
+            if note and note not in result[key] and len(result[key]) < 12:
+                result[key].append(note)
+    return rejected
 
 
 def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, verified_excerpts=None):
@@ -672,10 +713,88 @@ def checked_condition_coverage(decision, conditions, claims, raw, finish):
     return [item.model_dump() for item in sorted(decision.condition_coverage, key=lambda item: item.condition_id)]
 
 
+def _numbered_sources(report):
+    labels = {}
+    for line in report.splitlines():
+        if (match := re.match(r"\s*\[(\d+)\]", line)) and (urls := extract_urls(line)):
+            labels[match[1]] = normalized_url(urls[0])
+    return labels
+
+
+def _check_citation_labels(report, claims, result):
+    """A misplaced label is minor only if the underlying claim has verified support."""
+    labels = _numbered_sources(report)
+    if not labels or not result.get("source_support"):
+        return
+    for claim, proof in zip(claims, result["source_support"]):
+        refs = set(re.findall(r"\[(\d{1,3})\](?!\()", claim["text"]))
+        if not refs or proof.get("task_replies"):
+            continue
+        if not refs <= labels.keys():
+            result["issues"].append(f"断言 {claim['claim_id']} 引用了来源表中不存在的编号。")
+            result["passed"] = False
+            continue
+        matched = {normalized_url(anchor["url"]) for anchor in proof["evidence"]}
+        if matched and matched.isdisjoint(labels[n] for n in refs) and len(result["warnings"]) < 12:
+            alternatives = [f"[{n}]" for n, url in labels.items() if url in matched]
+            hint = "已核验依据见" + "、".join(alternatives) if alternatives else "请补充已核验依据对应的编号"
+            result["warnings"].append(f"断言 {claim['claim_id']} 的引用位置需调整。{hint}。")
+
+
 async def review_report(model, state, report, *, supplement=None):
-    """Use the existing final writer role; malformed/unavailable review fails closed."""
-    independent = report_evidence(state)
+    """Check a draft, searching retained originals once before a missing-proof rejection."""
     evidence = report_evidence(state, report)
+    context = state.get("_report_review_context") or ReportReviewContext()
+    result = await _audit_candidate(model, state, report, evidence, context, supplement)
+    if result["passed"] or not evidence["sources"] or result.get("supplemental_correction"):
+        return result
+
+    claims = {row["claim_id"]: row["text"] for row in report_claims(report)}
+    queries = {}
+    for gap in result.get("evidence_gaps", []):
+        item = evidence["sources"][gap["source_id"] - 1]
+        key = item["url"], item["body_sha256"]
+        queries[key] = queries.get(key, "") + " " + claims[gap["claim_id"]]
+    for rejected in result.get("rejected_source_support", []):
+        for anchor in rejected["evidence"]:
+            key = anchor["url"], anchor["body_sha256"]
+            queries[key] = queries.get(key, "") + " " + claims[rejected["claim_id"]]
+    # A compatible reviewer can still return a legacy rejection with just
+    # citation numbers, without the newer structured archive requests.
+    if not queries:
+        labels = _numbered_sources(report)
+        for issue in result["issues"]:
+            for ref in re.findall(r"\[(\d{1,3})\]", issue):
+                for item in evidence["sources"]:
+                    if ref in labels and normalized_url(item["url"]) == labels[ref]:
+                        queries[item["url"], item["body_sha256"]] = issue
+    if not queries:
+        return result
+
+    protected = (supplement["url"], supplement["body_sha256"]) if supplement else None
+    expanded = report_evidence({**state, "_archive_queries": queries, "_protected_source": protected}, report)
+    previous = {(row["url"], row["body_sha256"]): row for row in evidence["sources"]}
+    ranges = []
+    for item in expanded["sources"]:
+        key = item["url"], item["body_sha256"]
+        if key in queries and (item["start"] < previous[key]["start"] or item["end"] > previous[key]["end"]):
+            ranges.append({k: item[k] for k in ("url", "body_sha256", "start", "end")})
+    budget = 1 + int(not context.excerpts_reviewed)
+    if not ranges:
+        status = "no_additional_context"
+    elif context.reads + budget > MAX_REVIEW_MODEL_READS or context.requests + budget > MAX_REVIEW_REQUESTS:
+        status = "budget_exhausted"
+    else:
+        # Re-evaluate every claim and all original conditions. A matching
+        # keyword alone is never sufficient evidence to override a rejection.
+        result = await _audit_candidate(model, state, report, expanded, context, supplement)
+        status = "rechecked"
+    result["archive_check"] = {"status": status, "ranges": ranges}
+    return result
+
+
+async def _audit_candidate(model, state, report, evidence, context, supplement):
+    independent = report_evidence(state)
     task_replies = state.get("_report_task_replies", [])
     public_grounded = bool(state.get("source_evidence"))
     grounded = public_grounded or bool(task_replies)
@@ -685,7 +804,6 @@ async def review_report(model, state, report, *, supplement=None):
         index for index, item in enumerate(evidence["sources"], 1)
         if supplement and (item["url"], item["body_sha256"]) == (supplement["url"], supplement["body_sha256"])
     ]
-    context = state.get("_report_review_context") or ReportReviewContext()
     conditions = await select_source_conditions(model, state, independent, context) if public_grounded else []
     # Line numbers in the independent selection need not match the candidate's view.
     condition_records = [{
@@ -702,7 +820,7 @@ async def review_report(model, state, report, *, supplement=None):
         "每条公开断言都必须由限定网页来源支持，不能用自身知识填补。固定版本中的未来预期"
         "必须明确是该版本文档当时的预期，不得写成今天的预告；风险条件和适用范围不得强化。"
         "同时检查用户要求的重要限定是否遗漏、编号引用及证据不足说明。不要估算字数，程序另行计数。"
-        "只指出改变事实含义、决策条件或用户要求的实质问题，不因措辞风格而拒绝。"
+        "只将改变事实含义、决策条件或用户核心要求的实质问题列为严重错误。"
         "核验对象是报告已有断言和用户明确要求，不是要求短报告覆盖整篇资料。"
         "按每个子任务指定的对象与版本分别核对，不得因其他子任务使用不同版本而拒绝准确的限定结论。"
         "未写入报告且用户未要求的 API 示例、平台细节和构建步骤，不得单独列为遗漏。"
@@ -716,8 +834,9 @@ async def review_report(model, state, report, *, supplement=None):
         "但独立重述的数量、保证或适用条件不能与前文限定矛盾。"
         + decision_claim_checks
         + "只返回符合下方 schema 的完整 JSON。"
-        "有任何实质问题必须 passed=false；通过时 issues 必须为空。不要重写报告，不输出推理。"
+        "通过时 issues 必须为空。不要重写报告，不输出推理。"
         + evidence_fidelity_instructions + report_requirements_context(state)
+        + REVIEW_LEVELS
     )
     if grounded:
         prompt += (
@@ -744,14 +863,19 @@ async def review_report(model, state, report, *, supplement=None):
             "逐条独立比对用户补答和原始要求，若用户事实未明确写出或公开核实漏掉补答指定的实质限定，必须拒绝。"
         )
     if public_grounded:
-        visible = {(item["url"], item["body_sha256"]): item for item in evidence["sources"]}
+        prompt += (
+            "若因可见原文缺少依据而拒绝，除 issues 外，必须在 evidence_gaps 逐项给出 claim_id 和"
+            "对应原文的 Source 编号 source_id（不是报告引用编号），供程序回查已保存原文。"
+            "已明确与原文矛盾的事实或一般问题不要列入 evidence_gaps。通过时该列表必须为空。"
+        )
         cited = set(extract_urls(report))
         omitted = []
         for item in state.get("_writer_ranges") or independent["sources"]:
             if item["url"] not in cited:
                 continue
-            excerpt = visible.get((item["url"], item["body_sha256"]))
-            if not excerpt or excerpt["start"] > item["start"] or excerpt["end"] < item["end"]:
+            if not any(row["url"] == item["url"] and row["body_sha256"] == item["body_sha256"]
+                       and row["start"] <= item["start"] and row["end"] >= item["end"]
+                       for row in evidence["sources"]):
                 omitted.append({key: item[key] for key in ("url", "body_sha256", "start", "end")})
         if omitted:
             prompt += (
@@ -840,6 +964,9 @@ async def review_report(model, state, report, *, supplement=None):
         )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
+    for gap in getattr(decision, "evidence_gaps", []):
+        if decision.passed or gap.source_id > len(evidence["sources"]) or gap.claim_id > len(claims):
+            raise ReportReviewFormatError(raw, finish_reason, ["invalid_evidence_gap"])
     result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction", "task_coverage"})
     if correction := getattr(decision, "supplemental_correction", None):
         if (decision.passed or correction.claim_id > len(claims)
@@ -906,7 +1033,7 @@ async def review_report(model, state, report, *, supplement=None):
             else:
                 release_issues = release_decision_excerpt_issues(claims, support, evidence, complete=True)
                 context.save_step()
-                rejected = await review_source_excerpts(model, claims, support, evidence, context)
+                rejected = await review_source_excerpts(model, claims, support, evidence, context, result)
                 for claim_id, issue in release_issues.items():
                     rejected.setdefault(claim_id, issue)
                 context.verified_excerpts = {
@@ -933,12 +1060,21 @@ async def review_report(model, state, report, *, supplement=None):
     if length_issue:
         result["passed"] = False
         result["issues"].insert(0, length_issue)
+    if result["passed"]:
+        _check_citation_labels(report, claims, result)
+    if grounded and not report_citations_within_sources(report, state.get("sources", [])):
+        result["passed"] = False
+        result["issues"].insert(0, "报告包含未采用的网址。请改用实际取得且支持相应断言的来源，或删除无据内容。")
+    if not result["passed"]:
+        result.pop("task_coverage", None)
+        result.pop("source_support", None)
+        result["issues"] = result["issues"][:12]
     context.save_step()
     return result
 
 
 def revision_messages(messages, report, decision, state):
-    feedback = {"candidate": report, "issues": decision["issues"]}
+    feedback = {"candidate": report, "issues": [*decision["issues"], *decision.get("warnings", [])]}
     for key in ("body_han_count", "body_han_bounds", "source_conditions"):
         if key in decision:
             feedback[key] = decision[key]
@@ -996,7 +1132,9 @@ def revision_messages(messages, report, decision, state):
         else:
             editing_scope += "原稿字数未达要求，需在保留关键条件的前提下重新安排篇幅。"
     return [*messages, HumanMessage(content=(
-        "只处理下面列出的剩余审核问题。审核意见如称用户要求某项细节，请先核对用户原话，"
+        "只处理下面列出的剩余审核问题。若原文已明确支持被质疑的说法，应保留事实并纠正引文，"
+        "不能只凭审核意见反转结论。一般问题只做局部修改，不引入新断言。"
+        "审核意见如称用户要求某项细节，请先核对用户原话，"
         "超出原话的扩展调查清单不能当成用户要求。可以删除非必要细节解决其附带的限定问题。"
         "按引用链接逐句比对原文，同时更正表格、正文和结论中同一处错误。"
         "允许根据已核实定位补齐用户要求的条件性选型。若原稿冗长，优先删去不影响回答的细节。"

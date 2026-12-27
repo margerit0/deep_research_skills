@@ -2,6 +2,7 @@ import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 import { safeHttpUrl } from './live'
+import { reportDigest as digest } from './reportDigest'
 import type { ReportReview, ResearchSource } from './liveSchema'
 
 export type ReviewedReference = { kind: 'source'; url: string; title: string } | { kind: 'user' }
@@ -44,11 +45,6 @@ function partitionClaims(report: string): Claim[] {
     claims.push({ text: group.map(({ text }) => text).join('\n'), end: group.at(-1)!.end })
   }
   return claims
-}
-
-async function digest(text: string) {
-  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-  return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
 const markdownParser = unified().use(remarkParse).use(remarkGfm)

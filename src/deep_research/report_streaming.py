@@ -46,6 +46,13 @@ class ReportGenerationError(ValueError):
     """The writer could not produce a complete draft."""
 
 
+@dataclass(frozen=True)
+class OptionalRevision:
+    """The current draft is publishable even if this improvement fails."""
+
+    messages: list
+
+
 def report_journal_path():
     if configured := os.getenv("ATLAS_REPORT_EVENT_DB"):
         return Path(configured).resolve()
@@ -366,16 +373,18 @@ async def stream_final_report(model, messages, state, *, review=None):
     grok = is_grok_model(model)
     writing_attempts = GROK_MODEL_ATTEMPTS if grok else MAX_WRITING_ATTEMPTS
     previous_revision = None
+    approved = None
     try:
         for revision in range(3):
             if remaining <= 0 or generated >= writing_attempts:
                 raise ReportGenerationError("Writing budget exhausted before revision")
-            status = CallStatus("model", writing_attempts - generated, "report_generation")
+            attempts = 1 if approved else writing_attempts - generated
+            status = CallStatus("model", attempts, "report_generation")
             started = clock()
             try:
                 async with asyncio.timeout(remaining):
                     async for attempt in AsyncRetrying(
-                        stop=stop_after_attempt(writing_attempts - generated),
+                        stop=stop_after_attempt(attempts),
                         wait=wait_exponential_jitter(),
                         retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
                         reraise=True,
@@ -396,10 +405,22 @@ async def stream_final_report(model, messages, state, *, review=None):
             except Exception as exc:
                 raise ReportGenerationError("Report writing attempt failed") from exc
             remaining -= clock() - started
+            current = report, {
+                "report_run_id": recorder.identity.run_id,
+                "report_turn_id": recorder.identity.turn_id,
+                "report_attempt_id": recorder.attempt_id,
+                "report_writing_attempt_id": recorder.writing_attempt_id,
+            }
             try:
                 revised_messages = await review(report, recorder.writing_attempt_id) if review else None
+                if isinstance(revised_messages, OptionalRevision):
+                    if approved or revision == 2 or generated >= writing_attempts or remaining <= 0:
+                        return current
+                    approved = current
+                    messages = revised_messages.messages
+                    continue
                 if revised_messages is not None and (
-                    revision == 2 or generated >= writing_attempts or remaining <= 0
+                    approved or revision == 2 or generated >= writing_attempts or remaining <= 0
                     or revised_messages == previous_revision
                 ):
                     raise ValueError("Report failed review within the available writing budget")
@@ -407,13 +428,12 @@ async def stream_final_report(model, messages, state, *, review=None):
                 recorder.emit("failed")
                 raise
             if revised_messages is None:
-                return report, {
-                    "report_run_id": recorder.identity.run_id,
-                    "report_turn_id": recorder.identity.turn_id,
-                    "report_attempt_id": recorder.attempt_id,
-                    "report_writing_attempt_id": recorder.writing_attempt_id,
-                }
+                return current
             messages = revised_messages
             previous_revision = revised_messages
+    except Exception:
+        if approved:
+            return approved
+        raise
     finally:
         recorder.close()

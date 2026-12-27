@@ -1,4 +1,6 @@
-import type { LiveResearch } from '../data/liveSchema'
+import { useEffect, useState } from 'react'
+import type { LiveResearch, ReportReview } from '../data/liveSchema'
+import { reportDigest } from '../data/reportDigest'
 import './reportReviewNotice.css'
 
 export function hasUnpublishedReview(research: LiveResearch) {
@@ -11,7 +13,77 @@ export function hasUnpublishedReview(research: LiveResearch) {
   )
 }
 
+function Feedback({ warnings, suggestions }: Pick<ReportReview, 'warnings' | 'suggestions'>) {
+  return (
+    <>
+      {!!warnings?.length && (
+        <>
+          <h4>一般问题</h4>
+          <ul>
+            {warnings.map((text, i) => (
+              <li key={i}>{text}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {!!suggestions?.length && (
+        <details>
+          <summary>优化建议（{suggestions.length}）</summary>
+          <ul>
+            {suggestions.map((text, i) => (
+              <li key={i}>{text}</li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
+  )
+}
+
+function PublishedFeedback({ report, review }: { report: string; review: ReportReview }) {
+  const [verified, setVerified] = useState<string>()
+  useEffect(() => {
+    let current = true
+    void reportDigest(report)
+      .then((hash) => {
+        if (current && hash === review.report_sha256) setVerified(report)
+      })
+      .catch(() => undefined)
+    return () => {
+      current = false
+    }
+  }, [report, review.report_sha256])
+  if (verified !== report) return null
+  return (
+    <section
+      className="cw-report-review-notice"
+      data-testid="report-review-feedback"
+      aria-label="报告审核提示"
+    >
+      <h3>报告已发布，以下提示供参考</h3>
+      <Feedback {...review} />
+    </section>
+  )
+}
+
 export function ReportReviewNotice({ research }: { research: LiveResearch }) {
+  const published = research.reportReview
+  if (
+    research.report &&
+    published &&
+    research.phase === 'complete' &&
+    (research.status === 'succeeded' || research.status === 'partial') &&
+    published.writing_attempt_id === research.reportIdentity?.writingAttemptId &&
+    (published.warnings?.length || published.suggestions?.length)
+  ) {
+    return (
+      <PublishedFeedback
+        key={published.report_sha256}
+        report={research.report}
+        review={published}
+      />
+    )
+  }
   const review = research.reportReviewResult
   if (!review || !hasUnpublishedReview(research)) return null
   const unavailable = review.status === 'unavailable'
@@ -36,11 +108,15 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
       <h3>{unavailable ? '报告已生成，审核暂未完成' : '报告审核未通过'}</h3>
       <p>{reason}研究材料和草稿已保留。</p>
       {review.status === 'completed' && !review.passed && (
-        <ul>
-          {review.issues.map((issue, index) => (
-            <li key={index}>{issue}</li>
-          ))}
-        </ul>
+        <>
+          <h4>{review.warnings || review.suggestions ? '需修正的严重问题' : '审核意见'}</h4>
+          <ul>
+            {review.issues.map((issue, index) => (
+              <li key={index}>{issue}</li>
+            ))}
+          </ul>
+          <Feedback {...review} />
+        </>
       )}
       {unavailable && research.execution?.recovery.allowed && (
         <p>

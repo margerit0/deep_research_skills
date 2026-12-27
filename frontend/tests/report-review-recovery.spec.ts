@@ -209,6 +209,70 @@ test('successful review replaces the unavailable explanation with an owned publi
   expect((await saved(page)).reportReview?.passed).toBe(true)
 })
 
+for (const state of ['succeeded', 'partial', 'wrong-hash', 'wrong-attempt'] as const) {
+  test(`published review feedback belongs to the delivered draft: ${state}`, async ({ page }) => {
+    const fake = await setup(page, budget)
+    const run = fake.runs[0]
+    const report = '已核验结论 [1]。\n\n### 来源\n[1] https://example.com/source'
+    fake.change({
+      research_status: state === 'partial' ? 'partial' : 'succeeded',
+      research_phase: 'complete',
+      final_report: report,
+      report_research_id: String(run.metadata.atlas_research_id),
+      report_run_id: run.run_id,
+      report_turn_id: String(run.metadata.atlas_turn_id),
+      report_attempt_id: run.run_id,
+      report_writing_attempt_id: identity.writing_attempt_id,
+      research_errors:
+        state === 'partial'
+          ? [{ code: 'researcher_failed', message: '部分取证未完成', node: 'supervisor_subgraph' }]
+          : [],
+      report_reviews: [
+        {
+          ...identity,
+          writing_attempt_id: state === 'wrong-attempt' ? 'old' : identity.writing_attempt_id,
+          report_sha256: state === 'wrong-hash' ? digest('wrong') : digest(report),
+          status: 'completed',
+          passed: true,
+          warnings: ['引用位置可调整。'],
+          suggestions: ['可补充历史版本。'],
+          source_support: [
+            {
+              claim_id: 1,
+              claim_sha256: digest('已核验结论 [1]。'),
+              evidence: [{ url: 'https://example.com/source' }],
+            },
+          ],
+        },
+        { ...rejected, writing_attempt_id: 'failed-optional-revision' },
+      ],
+    })
+    await refresh(page)
+    const feedback = page.getByTestId('report-review-feedback')
+    await expect(page.getByTestId('live-report')).toContainText('已核验结论')
+    await expect(notice(page)).toHaveCount(0)
+    if (state.startsWith('wrong')) {
+      await expect(feedback).toHaveCount(0)
+      return
+    }
+    await expect(feedback).toContainText('引用位置可调整')
+    await feedback.getByText(/优化建议/).click()
+    await expect(feedback.getByText('可补充历史版本。')).toBeVisible()
+    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', state)
+    await page.reload()
+    await expect(feedback).toContainText('一般问题')
+    expect(fake.runs).toHaveLength(1)
+  })
+}
+
+test('blocking findings stay visible alongside secondary feedback', async ({ page }) => {
+  await setup(page, { ...rejected, warnings: ['引用位置可调整。'], suggestions: ['可精简背景。'] })
+  await expect(notice(page)).toContainText('需修正的严重问题')
+  await expect(notice(page)).toContainText('一般问题')
+  await expect(notice(page)).toContainText('优化建议')
+  await expect(page.getByTestId('live-report')).toHaveCount(0)
+})
+
 test('long review issues wrap within a narrow viewport', async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 800 })
   await setup(page, {

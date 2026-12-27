@@ -123,6 +123,61 @@ def _line_bounds(text, start, end):
     return start, end
 
 
+def _archive_context(text, start, end, terms, available):
+    """Search the entire stored page, including hits far outside the visible range."""
+    if len(text) - end + start <= available:
+        return 0, len(text)
+    width = min(available, 1200)
+    if width < 80:
+        return start, end
+    choices = []
+    for left, right in ((0, start), (end, len(text))):
+        for position in range(left, right, width // 2):
+            stop = min(position + width, right)
+            hits = terms & _terms(text[position:stop])
+            if hits:
+                lo, hi = _line_bounds(text, position, stop)
+                lo, hi = max(left, lo), min(right, hi)
+                if hi - lo > available:
+                    lo, hi = position, stop
+                choices.append((sum(len(term) for term in hits), hi - lo, -position, lo, hi))
+    return max(choices)[-2:] if choices else (start, end)
+
+
+def revisit_excerpts(windows, report, queries, protected=None):
+    """Fund a new view from ordinary background only. Never join distant text."""
+    cited = _references(report)
+    background, targets = [], []
+    for i, (item, _, _) in enumerate(windows):
+        key = item["url"], item["body_sha256"]
+        if key in queries:
+            if item["body_kind"] == "raw_content":
+                targets.append(i)
+        elif (key != protected and normalized_url(item["url"]) not in cited
+              and not item.get("section_id") and item.get("retrieval") != "specified_url"):
+            background.append(i)
+    remaining = sum(windows[i][2] for i in background)
+    for i in targets:
+        item, start, size = windows[i]
+        end = start + size
+        terms = _terms(queries[item["url"], item["body_sha256"]])
+        lo, hi = _archive_context(item["text"], start, end, terms, remaining)
+        union_size = max(end, hi) - min(start, lo)
+        if union_size - size <= remaining:
+            windows[i] = item, min(start, lo), union_size
+            remaining -= union_size - size
+        else:
+            # Separate Source ID and line numbering preserve the true offset.
+            windows.append((item, lo, hi - lo))
+            remaining -= hi - lo
+    for i in background:
+        item, start, size = windows[i]
+        kept = min(remaining, size)
+        windows[i] = item, start, kept
+        remaining -= kept
+    return [row for row in windows if row[2]]
+
+
 def allocate_excerpts(records, limit, state, report):
     """Keep the original claim windows, spending background space on cited context."""
     if limit <= 0:
@@ -210,6 +265,26 @@ def allocate_excerpts(records, limit, state, report):
         if cost > available:
             break
         extend(index, lo, hi)
+
+    # A command can occur in the selected passage only as a reference. Its
+    # definition often lives near the first use on the same archived page.
+    commands = set(re.findall(r"(?<![\w-])--[a-zA-Z][\w-]{2,}", report))
+    for index in claims:
+        item, start, size = windows[index]
+        if not available or item["body_kind"] != "raw_content":
+            continue
+        body = item["text"]
+        hints = cited[normalized_url(item["url"])]
+        for command in sorted(commands):
+            if not (_terms(command) & hints):
+                continue
+            position = body.find(command)
+            if position < 0 or start <= position < start + size:
+                continue
+            lo = min(start, max(0, position - 160))
+            hi = max(start + size, min(len(body), position + len(command) + 240))
+            extend(index, lo, hi)
+            _, start, size = windows[index]
 
     for index in background:
         item, start, size = windows[index]

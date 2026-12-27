@@ -22,3 +22,14 @@
 .cw-report-review-notice ul {
   padding-left: 20px;
 }
+
+.cw-report-review-notice h4,
+.cw-report-review-notice summary {
+  margin: 10px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.cw-report-review-notice summary {
+  cursor: pointer;
+}

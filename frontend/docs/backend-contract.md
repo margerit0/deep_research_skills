@@ -180,6 +180,10 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 显式修订如在正文开始前遇到推理循环，关闭当前流并使用新写作身份至多重试一次。部分委派失败时，`research_errors` 可附带 `task_id` 与 `follow_up_task_ids`。审核通过后，`report_reviews` 中的 `task_coverage` 记录原任务、补查任务及已核验断言编号，`resolved_research_errors` 保存已解除的历史错误。任务事件保持原状，最终状态仍以当前检查点为准。
 
+审核完成记录沿用 `issues` 表示阻断问题，另可带 `warnings`（一般问题）和 `suggestions`（优化建议），各最多 12 条。后两项不单独引发 `partial`。仅当断言、来源、适用条件及引用均通过核验才可发布。一般问题在常规写作原有总额度内最多尝试一次非必要改进。改进失败时，终态可指向较早的已通过版本。工作台按 `report_writing_attempt_id` 和正文哈希核对提示，保留独立研究缺口，不把失败改进的意见显示在已发布稿上。旧问题不重新分级。
+
+缺证复核使用当前已采用的 URL 和原始正文哈希。审核可记录 `evidence_gaps`（断言编号与送审材料编号）和 `archive_check`。后者包含 `ranges`（原始字符位置、URL 和正文哈希）及 `status`，取值为 `rechecked`、`no_additional_context` 或 `budget_exhausted`。同一稿件仅在新增有效上下文且额度允许时再次完整核验一次，仍受五步和十二次请求的总限制。
+
 旧契约直接创建 run 的示例（所有 ID 为示意值；新契约见下方 1B 章节）：
 
 ```json

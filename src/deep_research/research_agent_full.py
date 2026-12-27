@@ -33,7 +33,7 @@ from deep_research.submission_journal import (
 )
 from deep_research.run_configuration import configured_node, selected_model
 from deep_research.report_streaming import (
-    ReportGenerationError, ReportRecorder, load_report_candidate, stream_final_report, write_report_draft,
+    OptionalRevision, ReportGenerationError, ReportRecorder, load_report_candidate, stream_final_report, write_report_draft,
 )
 from deep_research.source_evidence import (
     WRITER_LIMIT, has_compression_fallback, merge_source_evidence, writer_evidence_context,
@@ -441,6 +441,13 @@ async def final_report_generation(state: AgentState):
                 raise
             reviews.append(review_record(candidate, writing_attempt_id, {"status": "completed", **decision}))
             if decision["passed"]:
+                if not report_citations_within_sources(candidate, state.get("sources", [])):
+                    raise ValueError("Report cites a source that was not consumed")
+                if (decision.get("warnings") and len(reviews) < 3
+                        and not any(item.get("passed") for item in reviews[:-1])
+                        and review_context.requests < MAX_REVIEW_REQUESTS
+                        and review_context.reads < MAX_REVIEW_MODEL_READS):
+                    return OptionalRevision(revision_messages(writing_messages, candidate, decision, state))
                 return None
             if len(reviews) > 1:
                 previous = reviews[-2]
@@ -644,7 +651,9 @@ async def retry_report_review(state, thread_id, parent, attempt):
 
 
 def complete_report(state, report, report_identity, reviews, errors):
-    errors, supervisor = reconcile_coverage(state, reviews, errors)
+    # A failed optional edit must not supply the publication proof or task coverage.
+    published = [item for item in reviews if item.get("writing_attempt_id") == report_identity.get("report_writing_attempt_id")]
+    errors, supervisor = reconcile_coverage(state, published, errors)
     return {
         "final_report": report,
         "report_reviews": reviews,
