@@ -351,7 +351,7 @@ def compress_research(state: ResearcherState) -> dict:
     emit_research_event("compression_started")
     try:
         selected = selected_model("COMPRESSION", compress_model, retry=True)
-        response = invoke_with_stream_retry(selected, messages)
+        response = invoke_with_stream_retry(selected, messages, compression=True)
     except Exception as exc:
         log_node_failure(logger, "compress_research", exc)
         if not state.get("accept_partial"):

@@ -60,7 +60,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.rate_limiters import InMemoryRateLimiter
 
 from deep_research.event_journal import journal_path
-from deep_research.model_transport import is_grok_name
+from deep_research.model_transport import is_deepseek_flash_name, is_grok_name
 
 
 def _required_env(name: str) -> str:
@@ -183,6 +183,8 @@ def init_configured_chat_model(
         kwargs["reasoning_effort"] = reasoning_effort
     if model_provider == "openai-responses":
         from deep_research.responses_compat import AsyncResponsesClient, ResponsesClient
+        if is_deepseek_flash_name(model):
+            kwargs.setdefault("timeout", httpx.Timeout(connect=10.0, read=240.0, write=60.0, pool=60.0))
         model_provider = "openai"
         kwargs["use_responses_api"] = True
         kwargs["output_version"] = "responses/v1"

@@ -140,6 +140,91 @@ def test_responses_buffered_stream_keeps_text_and_completed_status(monkeypatch, 
     assert all("reasoning_effort" not in p and p.get("reasoning") == reasoning for p in sent)
 
 
+def compression_stream(summary, text="valid note", *, text_first=False):
+    final = response(text)
+    delta = {"type": "response.output_text.delta", "item_id": "msg_fixture", "output_index": 1,
+             "content_index": 0, "delta": text, "logprobs": []}
+    events = [{"type": "response.reasoning_summary_text.delta", "item_id": "rs_fixture",
+               "output_index": 0, "summary_index": 0, "delta": summary[i:i+173]}
+              for i in range(0, len(summary), 173)]
+    events.insert(0 if text_first else len(events), delta)
+    events.append({"type": "response.completed", "response": final})
+    body = "".join("data: " + json.dumps({**e, "sequence_number": i}) + "\n\n"
+                   for i, e in enumerate(events))
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
+
+
+@pytest.mark.parametrize("period", [513, 904, 2048])
+def test_deepseek_compression_retries_same_input_after_loop(monkeypatch, period):
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
+    requests = []
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        assert request.extensions["timeout"] == {"connect": 10, "read": 240, "write": 60, "pool": 60}
+        if len(requests) == 1:
+            raise httpx.ConnectTimeout("TLS handshake stalled", request=request)
+        if len(requests) == 2:
+            return compression_stream(("日" * (period - 1) + "月") * 20, "discard")
+        return compression_stream("".join(f"step {i} " for i in range(5000)))
+
+    with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
+        model = configured(client, reasoning_effort="medium", from_archive=True)
+        result = invoke_with_stream_retry(model, "original evidence", compression=True)
+    assert extract_message_text(result) == "valid note"
+    assert len(requests) == 3 and all(item == requests[0] for item in requests)
+    assert requests[0]["reasoning"] == {"effort": "medium"}
+    assert "max_output_tokens" not in requests[0]
+
+
+@pytest.mark.parametrize("mode", ["exhaust", "decision", "other_model", "after_text", "near_match"])
+def test_deepseek_compression_loop_scope(monkeypatch, mode):
+    from deep_research.model_transport import IncompleteModelStream
+
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        summary = "private" * 1500
+        if mode == "near_match":
+            summary = summary[:5000] + "different" + summary[5000:]
+        return compression_stream(summary, text_first=mode == "after_text")
+
+    with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
+        name = "fixture" if mode == "other_model" else "deepseek-v4.1-flash-1017"
+        model = configured(client, model=name)
+        if mode == "exhaust":
+            with pytest.raises(IncompleteModelStream) as failure:
+                invoke_with_stream_retry(model, "material", compression=True)
+            assert "private" not in str(failure.value)
+            assert len(requests) == 4
+        else:
+            result = invoke_with_stream_retry(model, "material", compression=mode != "decision")
+            assert extract_message_text(result) == "valid note"
+            assert len(requests) == 1
+        if mode == "other_model":
+            assert model.request_timeout is None
+
+
+def test_compression_loop_windows_are_independent():
+    from types import SimpleNamespace
+    from deep_research.model_transport import CompressionLoopGuard, IncompleteModelStream
+
+    def feed(guard, text):
+        blocks = [{"type": "reasoning", "summary": [{"text": text}]}]
+        guard.on_llm_new_token("", chunk=SimpleNamespace(message=SimpleNamespace(content=blocks)))
+
+    first, second = CompressionLoopGuard(), CompressionLoopGuard()
+    feed(first, "1234" * 1024)
+    feed(second, "1234" * 1024)
+    with pytest.raises(IncompleteModelStream):
+        feed(first, "1234" * 1024)
+    feed(second, "5678" * 1024)
+
+
 def completion_body(text="ok", tools=None):
     return {"id": "chatcmpl_fixture", "object": "chat.completion", "created": 1,
         "model": "deepseek-v4.1-flash-1017", "choices": [{"index": 0,

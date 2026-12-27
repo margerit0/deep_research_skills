@@ -9,7 +9,9 @@ import asyncio
 import logging
 
 import httpx
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.runnables.base import RunnableBindingBase
+from langchain_core.runnables.config import ensure_config, merge_configs
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIError, APIStatusError
 from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
@@ -27,6 +29,53 @@ class IncompleteModelStream(ValueError):
 
 def is_grok_name(name):
     return isinstance(name, str) and name.rsplit("/", 1)[-1].lower().startswith("grok-")
+
+
+def is_deepseek_flash_name(name):
+    return isinstance(name, str) and name.rsplit("/", 1)[-1].lower() == "deepseek-v4.1-flash-1017"
+
+
+class CompressionLoopGuard(BaseCallbackHandler):
+    """Observe only pre-text summary deltas, with a separate window per attempt."""
+
+    raise_error = True
+    WINDOW = 8192
+    MAX_PERIOD = WINDOW // 4
+    CHECK_INTERVAL = 512
+
+    def __init__(self):
+        self.tail = ""
+        self.since_check = 0
+        self.has_text = False
+
+    def on_llm_new_token(self, token, *, chunk=None, **kwargs):
+        if self.has_text or chunk is None:
+            return
+        blocks = chunk.message.content
+        if not isinstance(blocks, list):
+            return
+        for block in blocks:
+            if not isinstance(block, dict):
+                continue
+            if block.get("type") == "text" and block.get("text"):
+                self.has_text = True
+                self.tail = ""
+                return
+            if block.get("type") == "reasoning":
+                for part in block.get("summary") or []:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        self._observe(part["text"])
+
+    def _observe(self, text):
+        self.tail = (self.tail + text)[-self.WINDOW:]
+        self.since_check += len(text)
+        if len(self.tail) < self.WINDOW or self.since_check < self.CHECK_INTERVAL:
+            return
+        self.since_check = 0
+        # Find a candidate period, then verify every character in the overlap.
+        period = self.tail.find(self.tail[:self.MAX_PERIOD], 1, 2 * self.MAX_PERIOD)
+        if period > 0 and self.tail[period:] == self.tail[:-period]:
+            raise IncompleteModelStream("Repeated reasoning without compression text")
 
 
 def is_grok_model(model):
@@ -118,16 +167,22 @@ def streaming_options(model) -> dict:
     return {"stream": True} if isinstance(model, ChatOpenAI) else {}
 
 
-def invoke_with_stream_retry(model, messages):
+def invoke_with_stream_retry(model, messages, *, compression=False):
     options = streaming_options(model)
     if not is_grok_model(model):
         if observed := observe_runnable_retry(model, messages, options):
             return observed()
         if is_compatible_model(model):
             status = CallStatus("model", RESEARCH_READ_ATTEMPTS)
+            guard = compression and is_responses_model(model) and is_deepseek_flash_name(model.model_name)
+
             def read():
                 with status.reading():
-                    return complete_research_message(model, model.invoke(messages, **options))
+                    request = options
+                    if guard:
+                        config = merge_configs(ensure_config(), {"callbacks": [CompressionLoopGuard()]})
+                        request = {**options, "config": config}
+                    return complete_research_message(model, model.invoke(messages, **request))
             return Retrying(**research_retry_options(status.maximum), before_sleep=status.before_sleep)(read)
         return retry_grok_read(model, lambda: model.invoke(messages, **options))
     return retry_grok_read(model, lambda: complete_grok_message(model, model.invoke(messages, **options)))
