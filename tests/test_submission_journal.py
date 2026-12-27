@@ -424,6 +424,34 @@ def test_writing_recovery_after_compression_failure_requires_original_text(journ
     assert recovery_boundary(record, snapshot)["allowed"] is allowed
 
 
+@pytest.mark.parametrize(
+    "code,reviews,task_status,allowed",
+    [
+        ("report_generation_failed", [{"passed": False}], "completed", True),
+        ("report_failed", [], "completed", True),
+        ("report_failed", [{"passed": False}], "completed", False),
+        ("report_generation_failed", [], "awaiting_input", False),
+    ],
+)
+def test_retry_terminal_report_generation(journal, code, reviews, task_status, allowed):
+    record, snapshot = snapshot_fixture(journal)
+    attempt = record["attempts"][0]
+    snapshot.next = ()
+    snapshot.values.update(
+        research_status="partial",
+        report_reviews=reviews,
+        research_errors=[{"code": code, "node": "final_report_generation"}],
+    )
+    tasks = [{"status": task_status}]
+
+    boundary = submission_api.report_write_boundary(record, attempt, snapshot, tasks)
+    assert bool(boundary) is allowed
+    if boundary:
+        assert boundary["reason"] == "retry_report_generation"
+        snapshot.values["notes"] = []
+        assert submission_api.report_write_boundary(record, attempt, snapshot, tasks) is None
+
+
 @pytest.mark.parametrize("damage", ["turn", "run", "state", "next", "missing"])
 def test_stale_or_incomplete_checkpoint_is_not_recoverable(journal, damage):
     record, snapshot = snapshot_fixture(journal)

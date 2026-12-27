@@ -30,7 +30,9 @@ from deep_research.submission_journal import (
     report_review_source, report_review_step_store,
 )
 from deep_research.run_configuration import configured_node, selected_model
-from deep_research.report_streaming import ReportRecorder, load_report_candidate, stream_final_report, write_report_draft
+from deep_research.report_streaming import (
+    ReportGenerationError, ReportRecorder, load_report_candidate, stream_final_report, write_report_draft,
+)
 from deep_research.source_evidence import (
     WRITER_LIMIT, has_compression_fallback, merge_source_evidence, writer_evidence_context,
 )
@@ -438,7 +440,9 @@ async def final_report_generation(state: AgentState):
         if not report_citations_within_sources(report, state.get("sources", [])):
             raise ValueError("Report cites a source that was not consumed")
     except Exception as exc:
-        log_node_failure(logger, "final_report_generation", exc)
+        generation_failed = isinstance(exc, ReportGenerationError)
+        cause = exc.__cause__ if generation_failed else None
+        log_node_failure(logger, "final_report_generation", cause or exc)
         return {
             "research_status": "partial",
             "final_report": "",
@@ -447,7 +451,7 @@ async def final_report_generation(state: AgentState):
             "research_errors": [
                 *errors,
                 research_error(
-                    "report_failed",
+                    "report_generation_failed" if generation_failed else "report_failed",
                     "最终报告生成失败；已保留研究笔记和来源。",
                     "final_report_generation",
                 ),

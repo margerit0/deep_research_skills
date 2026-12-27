@@ -361,7 +361,7 @@ export const submissionReceiptSchema = z.object({
       z.object({
         attempt_id: z.string(),
         run_id: z.string(),
-        kind: z.enum(['submit', 'resume', 'review']),
+        kind: z.enum(['submit', 'resume', 'review', 'write']),
       }),
     )
     .min(1),

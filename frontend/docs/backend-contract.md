@@ -166,6 +166,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 最后审核为 `unavailable` 且 `error_type=ReportReviewBudgetError` 时，也可在相同边界通过校验后返回 `recovery.allowed=true/reason=retry_report_review`，兼容缺少诊断字段的旧预算失败记录。显式重审从哈希匹配的已保存候选稿开始，使用新的有界审核额度，不重复检索、压缩或写作。原配置不匹配、候选稿缺失或任务未结束时仍拒绝恢复；重复恢复请求沿用同一 attempt/run，刷新不会启动审核。
 
+标准工作台的写作尝试失败后，已完成的受理可返回 `recovery.allowed=true`、`reason=retry_report_generation` 和 `node=final_report_generation`。点击「重试生成报告」仍使用原恢复接口，从失败终态启动独立的 `kind=write` 尝试，沿用同一提交、配置和 `event_run_id`。新 run 重新写作并按原规则审核，保留原检索、笔记和来源。相同恢复请求只回读已受理的尝试，已推进的检查点拒绝新请求。
+
 审核最多四个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，格式纠正最多一次并计入同一步额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`；预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
 
 旧契约直接创建 run 的示例（所有 ID 为示意值；新契约见下方 1B 章节）：

@@ -33,13 +33,18 @@ class SubmissionConflict(ValueError):
     """A key or predecessor does not describe the already accepted operation."""
 
 
-def report_review_attempt(record):
-    """Find the accepted review intent, including when its execution resumes."""
+def report_command_attempt(record):
+    """Find the report command that opened a terminal checkpoint."""
     attempts = {item["run_id"]: item for item in record["attempts"]}
     attempt = record["attempts"][-1]
     while attempt["kind"] == "resume":
         attempt = attempts[attempt["parent_run_id"]]
-    return attempt if attempt["kind"] == "review" else None
+    return attempt if attempt["kind"] in {"review", "write"} else None
+
+
+def report_review_attempt(record):
+    attempt = report_command_attempt(record)
+    return attempt if attempt and attempt["kind"] == "review" else None
 
 
 def review_candidate_attempt(record):
@@ -462,7 +467,7 @@ class SubmissionJournal:
                 or row["owner_id"] not in (None, INSTANCE_ID)
             ):
                 raise SubmissionConflict("execution_requires_recovery")
-            if row["kind"] in {"resume", "review"} and row["owner_id"] is None:
+            if row["kind"] in {"resume", "review", "write"} and row["owner_id"] is None:
                 if (
                     node != row["checkpoint_node"]
                     or state.get("active_research_id") != row["research_id"]

@@ -341,6 +341,8 @@ async def stream_write(messages):
     text = response.content
     middle = max(1, len(text) // 2)
     yield AIMessageChunk(content=text[:middle])
+    if waiting("fail-writer-stream"):
+        raise ConnectionError("Fixture writer stream dropped")
     await apause("writer-stream")
     yield AIMessageChunk(content=text[middle:])
 

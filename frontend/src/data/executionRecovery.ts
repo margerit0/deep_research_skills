@@ -95,6 +95,8 @@ export function executionMessage(receipt: SubmissionReceipt): string {
     return '报告草稿已保存。可沿用已完成的研究结果，重试证据审核。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'add_report_evidence')
     return '报告草稿已保存。可添加来源并重审原稿。'
+  if (receipt.recovery.allowed && receipt.recovery.reason === 'retry_report_generation')
+    return '报告生成失败，研究笔记和来源已保存。可单独重试报告。'
   if (receipt.status !== 'interrupted') return ''
   if (receipt.recovery.allowed) {
     if (receipt.recovery.node === 'supervisor_subgraph') {

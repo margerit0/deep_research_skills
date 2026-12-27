@@ -1526,6 +1526,66 @@ test('report native: persisted partial stream survives restart and writer-only r
   }
 })
 
+test('report native: retry failed generation without researching again', async ({ page }, info) => {
+  const f = await fixture(page.request, info, false, true)
+  try {
+    await f.pause('fail-writer-stream')
+    await page.goto('/')
+    await page
+      .getByRole('textbox', { name: '研究问题或补充要求' })
+      .fill('比较 Python 3.13 free-threaded 与默认构建。')
+    await page.getByRole('button', { name: '发送消息' }).click()
+    const retry = page.getByRole('button', { name: '重试生成报告', exact: true })
+    await expect(retry).toBeVisible({ timeout: 45000 })
+    const live = await cache(page)
+    const research = live.researches.at(-1)!
+    const turn = research.turns.at(-1)!
+    const path = `/atlas/threads/${live.threadId}/submissions/${turn.id}`
+    const original = await f.completed(path)
+    expect(original.recovery).toMatchObject({
+      allowed: true,
+      reason: 'retry_report_generation',
+      node: 'final_report_generation',
+    })
+    const before = await f.counts()
+    expect(before.writer).toBe(3)
+    await page.reload()
+    await expect(retry).toBeVisible()
+    expect(await f.counts()).toEqual(before)
+
+    await f.release('fail-writer-stream')
+    await retry.click()
+    await expect(page.getByTestId('live-report')).toContainText('API 测试替身')
+    const result = await f.completed(path)
+    expect(result.run_id).not.toBe(original.run_id)
+    expect(result.event_run_id).toBe(original.event_run_id)
+    expect(result.configuration).toEqual(original.configuration)
+    expect(result.attempts.at(-1)?.kind).toBe('write')
+    const final = (await cache(page)).researches.at(-1)!
+    expect(final.sources).toEqual(research.sources)
+    expect(final.notes).toEqual(research.notes)
+    expect(final.errors).not.toContainEqual(
+      expect.objectContaining({ code: 'report_generation_failed' }),
+    )
+    const after = await f.counts()
+    expect(after.writer).toBe(before.writer + 1)
+    expect(after.search).toBe(before.search)
+    expect(after.compression).toBe(before.compression)
+
+    const request = {
+      research_id: research.id,
+      parent_run_id: original.run_id,
+      checkpoint_id: original.recovery.checkpoint_id,
+    }
+    expect((await f.post(`${path}/recoveries/${result.attempt_id}`, request)).ok()).toBe(true)
+    expect((await f.post(`${path}/recoveries/${crypto.randomUUID()}`, request)).status()).toBe(409)
+    expect(await f.runs(live.threadId)).toHaveLength(2)
+    expect(await f.counts()).toEqual(after)
+  } finally {
+    await f.finish()
+  }
+})
+
 async function configure(
   f: Awaited<ReturnType<typeof fixture>>,
   index: number,

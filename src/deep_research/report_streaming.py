@@ -38,6 +38,10 @@ MAX_REPORT_CHARS = 1_000_000
 MAX_WRITING_ATTEMPTS = 3
 
 
+class ReportGenerationError(ValueError):
+    """The writer could not produce a complete draft."""
+
+
 def report_journal_path():
     if configured := os.getenv("ATLAS_REPORT_EVENT_DB"):
         return Path(configured).resolve()
@@ -327,27 +331,30 @@ async def stream_final_report(model, messages, state, *, review=None):
     try:
         for revision in range(2):
             if generated >= writing_attempts:
-                raise ValueError("Writing budget exhausted before revision")
+                raise ReportGenerationError("Writing budget exhausted before revision")
             status = CallStatus("model", writing_attempts - generated, "report_generation")
-            async for attempt in AsyncRetrying(
-                stop=stop_after_attempt(writing_attempts - generated),
-                wait=wait_exponential_jitter(),
-                retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
-                reraise=True,
-                before_sleep=status.before_sleep,
-            ):
-                with attempt:
-                    generated += 1
-                    recorder.start()
-                    try:
-                        with status.reading():
-                            report = await write_report_draft(model, messages, recorder)
-                    except BaseException:
-                        recorder.emit("failed")
-                        raise
-                    recorder.emit("finished", sha256=hashlib.sha256(report.encode()).hexdigest())
-                if not attempt.retry_state.outcome.failed:
-                    break
+            try:
+                async for attempt in AsyncRetrying(
+                    stop=stop_after_attempt(writing_attempts - generated),
+                    wait=wait_exponential_jitter(),
+                    retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
+                    reraise=True,
+                    before_sleep=status.before_sleep,
+                ):
+                    with attempt:
+                        generated += 1
+                        recorder.start()
+                        try:
+                            with status.reading():
+                                report = await write_report_draft(model, messages, recorder)
+                        except BaseException:
+                            recorder.emit("failed")
+                            raise
+                        recorder.emit("finished", sha256=hashlib.sha256(report.encode()).hexdigest())
+                    if not attempt.retry_state.outcome.failed:
+                        break
+            except Exception as exc:
+                raise ReportGenerationError("Report writing attempt failed") from exc
             try:
                 revised_messages = await review(report, recorder.writing_attempt_id) if review else None
                 if revised_messages is not None and revision:
