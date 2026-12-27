@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { Icon } from './Icon'
+import { RenameConversationDialog } from './RenameConversationDialog'
 
 export function Sidebar({
   controller,
@@ -17,6 +18,53 @@ export function Sidebar({
 }) {
   const { state, dispatch } = controller
   const dialog = useRef<HTMLDialogElement>(null)
+  const menuElement = useRef<HTMLDivElement>(null)
+  const [renaming, setRenaming] = useState<{
+    id: string
+    title: string
+    trigger: HTMLButtonElement
+  } | null>(null)
+  const [menu, setMenu] = useState<{
+    id: string
+    x: number
+    y: number
+    mobile: boolean
+    trigger: HTMLButtonElement
+  } | null>(null)
+  const closeMenu = (restoreFocus = false) => {
+    if (restoreFocus) menu?.trigger.focus({ preventScroll: true })
+    setMenu(null)
+  }
+  useLayoutEffect(() => {
+    if (!menu || !menuElement.current) return
+    const popup = menuElement.current
+    popup.showPopover()
+    const rect = popup.getBoundingClientRect()
+    popup.style.left = `${Math.max(8, Math.min(menu.x, window.innerWidth - rect.width - 8))}px`
+    popup.style.top = `${Math.max(8, Math.min(menu.y, window.innerHeight - rect.height - 8))}px`
+    popup.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus({ preventScroll: true })
+  }, [menu])
+  useEffect(() => {
+    setMenu(null)
+    setRenaming(null)
+  }, [state.activeThreadId, mobileOpen])
+  useEffect(() => {
+    if (!menu) return
+    const outside = (event: PointerEvent) => {
+      if (!menuElement.current?.contains(event.target as Node)) setMenu(null)
+    }
+    const close = () => setMenu(null)
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    window.addEventListener('blur', close)
+    return () => {
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('blur', close)
+    }
+  }, [menu])
   useEffect(() => {
     if (mobileOpen) dialog.current?.showModal()
     else dialog.current?.close()
@@ -85,7 +133,32 @@ export function Sidebar({
             className="cw-thread"
             aria-current={thread.id === state.activeThreadId ? 'page' : undefined}
             title={thread.title}
+            aria-haspopup={controller.demo.active && thread.id === 'tour' ? undefined : 'menu'}
+            aria-expanded={menu?.id === thread.id && menu.mobile === mobile}
+            onContextMenu={(event) => {
+              if (controller.demo.active && thread.id === 'tour') return
+              event.preventDefault()
+              const trigger = event.currentTarget
+              const rect = trigger.getBoundingClientRect()
+              setMenu({
+                id: thread.id,
+                x: event.clientX || rect.left,
+                y: event.clientY || rect.bottom,
+                mobile,
+                trigger,
+              })
+            }}
+            onKeyDown={(event) => {
+              if (controller.demo.active && thread.id === 'tour') return
+              if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+                event.preventDefault()
+                const trigger = event.currentTarget
+                const rect = trigger.getBoundingClientRect()
+                setMenu({ id: thread.id, x: rect.left, y: rect.bottom, mobile, trigger })
+              }
+            }}
             onClick={() => {
+              closeMenu()
               dispatch({ type: 'switch', id: thread.id })
               onClose()
             }}
@@ -102,11 +175,76 @@ export function Sidebar({
       </div>
     </>
   )
+  const contextMenu = (mobile = false) =>
+    menu &&
+    menu.mobile === mobile && (
+      <div
+        ref={menuElement}
+        popover="manual"
+        className="cw-thread-menu"
+        role="menu"
+        aria-label="对话操作"
+        style={{ left: menu.x, top: menu.y }}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape' || event.key === 'Tab') {
+            event.preventDefault()
+            event.stopPropagation()
+            closeMenu(true)
+          } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+            event.preventDefault()
+            const items = Array.from(
+              event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'),
+            )
+            const index = items.indexOf(document.activeElement as HTMLButtonElement)
+            const next =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? items.length - 1
+                  : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
+            items[next]?.focus()
+          }
+        }}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          className="cw-thread-menu-item"
+          onClick={() => {
+            const target = state.threads.find((thread) => thread.id === menu.id)
+            if (target) setRenaming({ id: target.id, title: target.title, trigger: menu.trigger })
+            closeMenu()
+          }}
+        >
+          <Icon name="edit" />
+          重命名标题
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          className="cw-thread-menu-item cw-thread-delete"
+          onClick={() => {
+            const nav = menu.trigger.closest('nav')
+            dispatch({ type: 'delete-thread', id: menu.id })
+            closeMenu()
+            requestAnimationFrame(() => {
+              nav
+                ?.querySelector<HTMLButtonElement>('.cw-thread[aria-current="page"]')
+                ?.focus({ preventScroll: true })
+            })
+          }}
+        >
+          <Icon name="trash" />
+          删除
+        </button>
+      </div>
+    )
   return (
     <>
       <nav className="cw-sidebar" aria-label="研究对话导航">
         {content()}
       </nav>
+      {contextMenu()}
       <dialog
         ref={dialog}
         className="cw-drawer"
@@ -119,7 +257,20 @@ export function Sidebar({
         <nav className="cw-sidebar" aria-label="移动端研究对话导航">
           {content(true)}
         </nav>
+        {contextMenu(true)}
       </dialog>
+      {renaming && (
+        <RenameConversationDialog
+          key={renaming.id}
+          initialTitle={renaming.title}
+          onSave={(title) => dispatch({ type: 'rename-thread', id: renaming.id, title }) === true}
+          onClose={() => {
+            const trigger = renaming.trigger
+            setRenaming(null)
+            requestAnimationFrame(() => trigger.focus({ preventScroll: true }))
+          }}
+        />
+      )}
     </>
   )
 }

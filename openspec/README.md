@@ -4,7 +4,7 @@
 
 | 能力 | 目录名 | 测试或实现入口 |
 | --- | --- | --- |
-| [研究会话与业务状态](specs/research-lifecycle/spec.md) | `research-lifecycle` | [test_full_workflow.py](../tests/test_full_workflow.py)、[live.spec.ts](../frontend/tests/live.spec.ts)、[recordings.spec.ts](../frontend/tests/recordings.spec.ts) |
+| [研究会话与业务状态](specs/research-lifecycle/spec.md) | `research-lifecycle` | [test_full_workflow.py](../tests/test_full_workflow.py)、[live.spec.ts](../frontend/tests/live.spec.ts)、[recordings.spec.ts](../frontend/tests/recordings.spec.ts)、[recent-conversations.spec.ts](../frontend/tests/recent-conversations.spec.ts) |
 | [按次配置与模型调用](specs/run-configuration/spec.md) | `run-configuration` | [test_run_configuration.py](../tests/test_run_configuration.py)、[test_research_agent_scope.py](../tests/test_research_agent_scope.py)、[test_structured_output_stream.py](../tests/test_structured_output_stream.py) |
 | [研究约束与证据采集](specs/evidence-collection/spec.md) | `evidence-collection` | [test_research_requirements.py](../tests/test_research_requirements.py)、[test_research_agent_skills.py](../tests/test_research_agent_skills.py)、[test_source_evidence.py](../tests/test_source_evidence.py) |
 | [研究委派与独立 Worker](specs/task-coordination/spec.md) | `task-coordination` | [test_full_workflow.py](../tests/test_full_workflow.py)、[test_research_worker_queue.py](../tests/test_research_worker_queue.py)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |

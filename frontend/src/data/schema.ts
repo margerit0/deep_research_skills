@@ -33,6 +33,7 @@ const threadSchema = z
   .object({
     id: z.string(),
     title: z.string(),
+    titleEdited: z.boolean().optional(),
     draft: z.string(),
     runs: z.array(runSchema),
     selectedRunId: z.string().nullable(),

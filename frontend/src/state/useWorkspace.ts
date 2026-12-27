@@ -17,12 +17,11 @@ import { applyReceipt } from '../data/executionRecovery'
 import { mergeReportEvents } from '../data/reportEvents'
 import type { ActivityLog } from '../data/activityEvents'
 import {
-  readWorkspace,
-  writeWorkspace,
+  createWorkspacePersistence,
   storageFailure,
   WORKSPACE_STORAGE_KEY,
 } from '../data/workspaceStorage'
-import type { StorageFailure } from '../data/workspaceStorage'
+import type { StorageFailure, WorkspacePersistence } from '../data/workspaceStorage'
 
 export const STORAGE_KEY = WORKSPACE_STORAGE_KEY
 type Action =
@@ -34,6 +33,8 @@ type Action =
   | { type: 'send'; taskId?: string }
   | { type: 'new'; source?: 'mock' | 'live'; workflow?: WorkflowRevision }
   | { type: 'switch'; id: string }
+  | { type: 'delete-thread'; id: string }
+  | { type: 'rename-thread'; id: string; title: string }
   | { type: 'graph'; open: boolean }
   | { type: 'inspect'; node: string; runId?: string }
   | { type: 'inspector'; open: boolean }
@@ -74,9 +75,9 @@ function newWorkspace(): Workspace {
   }
 }
 
-function restore(): Workspace {
+function restore(persistence: WorkspacePersistence): Workspace {
   try {
-    const restored = readWorkspace()
+    const restored = persistence.read()
     if (!restored) return newWorkspace()
     const result = workspaceSchema.safeParse(restored)
     if (result.success) {
@@ -87,6 +88,7 @@ function restore(): Workspace {
         const runs = t.source === 'live' ? (t.live?.researches ?? []) : t.runs
         if (!runs.some((r) => r.id === t.selectedRunId)) t.selectedRunId = runs.at(-1)?.id ?? null
       })
+      persistence.adopt(saved)
       return saved
     }
   } catch {
@@ -148,6 +150,28 @@ function reducer(state: Workspace, action: Action): Workspace {
         threads: empty ? state.threads : [next, ...state.threads],
       }
     }
+    case 'rename-thread': {
+      const target = state.threads.find((t) => t.id === action.id)
+      const title = action.title.trim()
+      if (!target || !title || (target.title === title && target.titleEdited)) return state
+      return update({ ...target, title, titleEdited: true })
+    }
+    case 'delete-thread': {
+      const threads = state.threads.filter((t) => t.id !== action.id)
+      if (threads.length === state.threads.length) return state
+      if (action.id !== state.activeThreadId) return { ...state, threads }
+      const next = threads[0] ?? emptyThread('live')
+      return {
+        ...state,
+        threads: threads.length ? threads : [next],
+        activeThreadId: next.id,
+        selectedNode:
+          next.source === 'live'
+            ? currentLiveNode(next.live?.researches.find((r) => r.id === next.selectedRunId))
+            : currentNode(next.runs.find((r) => r.id === next.selectedRunId)),
+        inspectorTab: 'overview',
+      }
+    }
     case 'switch': {
       const next = state.threads.find((t) => t.id === action.id)
       return next
@@ -169,7 +193,7 @@ function reducer(state: Workspace, action: Action): Workspace {
       return update(
         {
           ...thread,
-          title: thread.runs.length ? thread.title : prompt.slice(0, 28),
+          title: thread.runs.length || thread.titleEdited ? thread.title : prompt.slice(0, 28),
           draft: '',
           runs: [...thread.runs, run],
           selectedRunId: run.id,
@@ -434,9 +458,10 @@ function reducer(state: Workspace, action: Action): Workspace {
       return update(
         {
           ...target,
-          title: !target.live.researches.length
-            ? action.research.prompt.slice(0, 28)
-            : target.title,
+          title:
+            !target.live.researches.length && !target.titleEdited
+              ? action.research.prompt.slice(0, 28)
+              : target.title,
           draft: action.clearDraft === target.draft ? '' : target.draft,
           selectedRunId: action.submission ? action.research.id : target.selectedRunId,
           live: {
@@ -476,13 +501,14 @@ function reducer(state: Workspace, action: Action): Workspace {
 }
 
 export function useWorkspace() {
-  const [savedState, setSavedState] = useState(restore)
+  const [persistence] = useState(createWorkspacePersistence)
+  const [savedState, setSavedState] = useState(() => restore(persistence))
   const savedRef = useRef(savedState)
   const [storageFailureReason, setStorageFailureReason] = useState<StorageFailure | null>(null)
   const persistedRef = useRef<Workspace | null>(null)
   const persist = (workspace: Workspace): boolean => {
     try {
-      writeWorkspace(workspace)
+      persistence.write(workspace)
       persistedRef.current = workspace
       setStorageFailureReason(null)
       return true
@@ -503,6 +529,15 @@ export function useWorkspace() {
   const demo = useDemo(savedState)
   const state = demo.state ?? savedState
   const dispatch = (action: Action) => {
+    if (action.type === 'delete-thread') {
+      if (demo.active || demo.loadingRecording) demo.exit()
+      return savedDispatch(action, true)
+    }
+    if (action.type === 'rename-thread') {
+      const renamed = savedDispatch(action, true)
+      if (renamed && (demo.active || demo.loadingRecording)) demo.exit()
+      return renamed
+    }
     if (demo.loadingRecording && (action.type === 'new' || action.type === 'switch')) demo.exit()
     if (!demo.active && action.type === 'send') {
       const active = savedRef.current.threads.find((t) => t.id === savedRef.current.activeThreadId)!

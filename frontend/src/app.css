@@ -130,6 +130,100 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+#atlas-conversation-workspace .cw-thread-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  z-index: 100;
+  width: 160px;
+  max-width: calc(100vw - 16px);
+  padding: 5px;
+  border: 1px solid var(--cw-menu-outline);
+  border-radius: 10px;
+  background: var(--cw-menu-bg);
+  color: var(--cw-text);
+  box-shadow: 0 8px 24px var(--cw-menu-shadow);
+}
+#atlas-conversation-workspace .cw-thread-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+#atlas-conversation-workspace .cw-thread-delete {
+  color: light-dark(#b42318, #ff9b91);
+}
+#atlas-conversation-workspace .cw-thread-menu-item:hover,
+#atlas-conversation-workspace .cw-thread-menu-item:focus-visible {
+  background: var(--cw-menu-hover);
+}
+#atlas-conversation-workspace .cw-rename-dialog {
+  width: min(400px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  padding: 24px;
+  overflow: auto;
+  border: 1px solid var(--cw-menu-outline);
+  border-radius: 16px;
+  background: var(--cw-solid);
+  color: var(--cw-text);
+  box-shadow: 0 12px 40px var(--cw-menu-shadow);
+}
+#atlas-conversation-workspace .cw-rename-dialog::backdrop {
+  background: #0005;
+}
+#atlas-conversation-workspace .cw-rename-dialog h2 {
+  margin: 0 0 20px;
+  font-size: 18px;
+}
+#atlas-conversation-workspace .cw-rename-dialog label {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--cw-muted);
+}
+#atlas-conversation-workspace .cw-rename-dialog input {
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--cw-menu-outline);
+  border-radius: 8px;
+  background: var(--cw-input);
+  color: inherit;
+  font: inherit;
+}
+#atlas-conversation-workspace .cw-rename-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+#atlas-conversation-workspace .cw-rename-actions button {
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 8px;
+  background: var(--cw-menu-hover);
+  font-size: 13px;
+  cursor: pointer;
+}
+#atlas-conversation-workspace .cw-rename-actions button[type='submit'] {
+  background: var(--cw-accent);
+  color: white;
+}
+#atlas-conversation-workspace .cw-rename-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+#atlas-conversation-workspace .cw-rename-error {
+  margin: 10px 0 0;
+  font-size: 12px;
+  color: light-dark(#b42318, #ff9b91);
+}
 #atlas-conversation-workspace .cw-message-pair > .cw-agent-message {
   margin-top: 26px;
 }
@@ -856,6 +950,7 @@ button {
 @media (pointer: coarse) {
   #atlas-conversation-workspace .cw-graph-toggle,
   #atlas-conversation-workspace .cw-thread,
+  #atlas-conversation-workspace .cw-thread-menu-item,
   #atlas-conversation-workspace .cw-new-chat,
   #atlas-conversation-workspace .cw-open-graph,
   #atlas-conversation-workspace .cw-skill-remove,

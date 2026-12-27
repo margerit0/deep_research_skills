@@ -1,6 +1,12 @@
 import { test, expect } from '@playwright/test'
 import LZString from 'lz-string'
-import { readWorkspace, writeWorkspace, WORKSPACE_STORAGE_KEY } from '../src/data/workspaceStorage'
+import {
+  createWorkspacePersistence,
+  readWorkspace,
+  writeWorkspace,
+  WORKSPACE_STORAGE_KEY,
+} from '../src/data/workspaceStorage'
+import { workspaceSchema } from '../src/data/schema'
 import type { Workspace } from '../src/data/schema'
 import { fakeConfig, fakeLangGraph } from './langgraph-fixture'
 
@@ -237,7 +243,7 @@ test('legacy JSON near browser capacity migrates before a new draft or submissio
     .poll(() =>
       page.evaluate(() => JSON.parse(localStorage.getItem('atlas-workspace:v1')!).storageFormat),
     )
-    .toBe('lz-utf16-v1')
+    .toBe('thread-chunks-v1')
   await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('已恢复保存的草稿')
   await expect(page.getByRole('button', { name: '发送消息' })).toBeEnabled()
   await page.reload()
@@ -245,6 +251,148 @@ test('legacy JSON near browser capacity migrates before a new draft or submissio
     '已恢复保存的草稿',
   )
   expect(fake.submissions).toHaveLength(0)
+})
+
+test('immutable history reuses research encoding for navigation, drafts and deletion', () => {
+  let value: string | null = null
+  const adapter = {
+    getItem: () => value,
+    setItem: (_key: string, next: string) => {
+      value = next
+    },
+  }
+  const persistence = createWorkspacePersistence(adapter)
+  let workspace = history()
+  workspace.threads[1].live!.researches[0].notes = ['完整证据中文🙂。'.repeat(30000)]
+  workspace.threads.push({ ...workspace.threads[1], id: 'other-history' })
+  const original = LZString.compressToUTF16
+  const compressed: string[] = []
+  LZString.compressToUTF16 = (text) => {
+    compressed.push(text)
+    return original(text)
+  }
+  try {
+    persistence.write(workspace)
+    expect(JSON.parse(value!).storageFormat).toBe('thread-chunks-v1')
+    expect(compressed).toHaveLength(2)
+    compressed.length = 0
+    workspace = { ...workspace, activeThreadId: workspace.threads[1].id }
+    persistence.write(workspace)
+    workspace = {
+      ...workspace,
+      threads: workspace.threads.map((t, i) =>
+        i === 1 ? { ...t, draft: '新草稿', selectedRunId: null } : t,
+      ),
+    }
+    persistence.write(workspace)
+    expect(compressed).toEqual([])
+    workspace = {
+      ...workspace,
+      threads: workspace.threads.map((t, i) =>
+        i === 1
+          ? {
+              ...t,
+              live: {
+                ...t.live!,
+                researches: t.live!.researches.map((r) => ({
+                  ...r,
+                  notes: [...r.notes, '新增完整成果'],
+                })),
+              },
+            }
+          : t,
+      ),
+    }
+    persistence.write(workspace)
+    expect(compressed).toHaveLength(1)
+    compressed.length = 0
+    workspace = { ...workspace, threads: workspace.threads.filter((t) => t.id !== 'other-history') }
+    persistence.write(workspace)
+    expect(compressed).toEqual([])
+    expect(readWorkspace(adapter)).toEqual(workspace)
+  } finally {
+    LZString.compressToUTF16 = original
+  }
+})
+
+test('reloading validated chunks reuses encoding and preserves execution identities', () => {
+  let value: string | null = null
+  const adapter = {
+    getItem: () => value,
+    setItem: (_key: string, next: string) => {
+      value = next
+    },
+  }
+  const workspace = history()
+  workspace.threads[1].live!.researches[0].notes = ['完整历史中文🙂。'.repeat(30000)]
+  const validated = workspaceSchema.parse(workspace)
+  createWorkspacePersistence(adapter).write(validated)
+  const next = createWorkspacePersistence(adapter)
+  const restored = workspaceSchema.parse(next.read())
+  next.adopt(restored)
+  const original = LZString.compressToUTF16
+  let compressed = 0
+  LZString.compressToUTF16 = (text) => {
+    compressed++
+    return original(text)
+  }
+  try {
+    next.write({ ...restored, activeThreadId: restored.threads[1].id })
+    expect(compressed).toBe(0)
+    const saved = readWorkspace(adapter) as Workspace
+    expect(saved.threads).toEqual(validated.threads)
+  } finally {
+    LZString.compressToUTF16 = original
+  }
+})
+
+test('chunk quota failure falls back to full compression and a failed replacement retains history', () => {
+  let value: string | null = null
+  let blocked = false
+  const adapter = {
+    getItem: () => value,
+    setItem: (_key: string, next: string) => {
+      if (blocked || JSON.parse(next).storageFormat === 'thread-chunks-v1')
+        throw new DOMException('Full', 'QuotaExceededError')
+      value = next
+    },
+  }
+  const workspace = history()
+  workspace.threads[1].live!.researches[0].notes = ['无损历史中文🙂。'.repeat(30000)]
+  const persistence = createWorkspacePersistence(adapter)
+  persistence.write(workspace)
+  expect(JSON.parse(value!).storageFormat).toBe('lz-utf16-v1')
+  expect(readWorkspace(adapter)).toEqual(workspace)
+  const previous = value
+  blocked = true
+  expect(() => persistence.write({ ...workspace, threads: workspace.threads.slice(1) })).toThrow()
+  expect(value).toBe(previous)
+})
+
+test('malformed per-thread chunks are rejected', () => {
+  for (const body of [
+    { encoding: 'unknown', data: '{}' },
+    { encoding: 'lz-utf16', data: 17 },
+    { encoding: 'json', data: '{broken' },
+  ]) {
+    expect(() =>
+      readWorkspace({
+        getItem: () =>
+          JSON.stringify({
+            storageFormat: 'thread-chunks-v1',
+            workspace: {
+              threads: [
+                {
+                  id: 'bad',
+                  draft: { encoding: 'json', data: '' },
+                  body,
+                },
+              ],
+            },
+          }),
+      }),
+    ).toThrow()
+  }
 })
 
 test('retrying unavailable storage retains the draft and never sends until an explicit submission', async ({
