@@ -148,8 +148,10 @@ const reportReviewResultSchema = z.union([
       .object({
         http_status: z.number().int().min(100).max(599).nullish(),
         budget_kind: z
-          .enum(['step_attempts', 'total_requests', 'logical_steps', 'format_retries'])
+          .enum(['step_attempts', 'total_requests', 'logical_steps', 'format_retries', 'review_seconds'])
           .optional(),
+        timeout: z.enum(['idle', 'no_text', 'attempt', 'round']).optional(),
+        reason: z.enum(['reasoning_loop', 'timeout', 'connection', 'incomplete']).optional().catch(undefined),
         limit: z.number().int().nonnegative().optional(),
         used: z.number().int().nonnegative().optional(),
         review_requests: z.number().int().nonnegative().optional(),

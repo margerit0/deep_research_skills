@@ -1,4 +1,5 @@
 """Source-grounded review with bounded, evidence-backed revisions."""
+import asyncio
 import hashlib
 import json
 import re
@@ -10,9 +11,11 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from openai import APIError, LengthFinishReasonError
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from deep_research.model_transport import (
-    IncompleteModelStream, ainvoke_with_stream_retry, streaming_options,
-)
+from deep_research import review_stream
+from deep_research.activity_events import safe_reason
+from deep_research.model_transport import retryable_model_read
+from deep_research.review_stream import ReviewCall, ReviewProgress, ReviewTimeout
+from deep_research.review_batches import BATCH_SIZE, plan_batches, run_batches
 from deep_research.review_diagnostics import safe_provider_error, safe_validation_errors
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.report_coverage import TaskCoverage, coverage_candidates, verified_coverage
@@ -124,16 +127,24 @@ class ConditionCoverage(BaseModel):
     not_applicable_reason: str = Field(default="", max_length=500)
 
 
-class GroundedReviewDecision(ReviewDecision):
-    # Rejections need issues, not a complete proof of support. A passing result
-    # must cover every supplied claim; that is checked against this candidate.
-    support: list[ClaimSupport] = Field(default_factory=list, max_length=80)
-    condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
-    task_coverage: list[TaskCoverage] = Field(default_factory=list, max_length=32)
+class LocatedDecision(ReviewDecision):
     evidence_gaps: list[EvidenceGap] = Field(default_factory=list, max_length=12)
     issue_claim_ids: list[Annotated[int, Field(ge=0, le=80)]] = Field(
         default_factory=list, max_length=12, description="与 issues 逐项对应，可局部修改时填断言编号，全局问题填 0。",
     )
+
+
+class ConsistencyDecision(LocatedDecision):
+    condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
+    task_coverage: list[TaskCoverage] = Field(default_factory=list, max_length=32)
+
+
+class GroundedReviewDecision(ConsistencyDecision):
+    support: list[ClaimSupport] = Field(default_factory=list, max_length=80)
+
+
+class BatchDecision(LocatedDecision):
+    support: list[ClaimSupport] = Field(default_factory=list, max_length=BATCH_SIZE)
 
 
 class SupplementCorrection(BaseModel):
@@ -144,6 +155,10 @@ class SupplementCorrection(BaseModel):
 
 
 class SupplementReviewDecision(GroundedReviewDecision):
+    supplemental_correction: SupplementCorrection | None
+
+
+class SupplementBatchDecision(BatchDecision):
     supplemental_correction: SupplementCorrection | None
 
 
@@ -182,6 +197,7 @@ class ReportReviewContext:
         self.transport_retries = 0
         self.format_retries = 0
         self.source_signature = None
+        self.condition_step = None
         self.conditions = None
         self.previous_conditions = None
         self.prerequisite_count = 0
@@ -191,10 +207,34 @@ class ReportReviewContext:
         self.verified_excerpts = {}
         self.saved_step = None
         self.pending_step = None
+        self.elapsed = 0.0
+        self.started = None
+        self.progress = ReviewProgress()
+        self.batch_allowance = 0
 
-    def save_step(self):
-        if self.pending_step is not None:
-            self.saved_step(*self.pending_step)
+    @property
+    def read_limit(self):
+        return MAX_REVIEW_MODEL_READS + self.batch_allowance
+
+    @property
+    def request_limit(self):
+        return MAX_REVIEW_REQUESTS + self.batch_allowance
+
+    def save_step(self, call=None, *, checked=()):
+        if call is None:
+            call = self.pending_step
+            self.pending_step = None
+        if call is None:
+            return
+        if call.pending is not None:
+            self.saved_step(*call.pending)
+            call.pending = None
+        self.progress.checked.update(checked)
+        call.emit("finished", outcome="cached" if call.cached else None)
+
+    def discard_step(self):
+        if self.pending_step:
+            self.pending_step.emit("failed", reason="validation")
             self.pending_step = None
 
     def exhausted(self, kind, limit, used, review_step):
@@ -206,11 +246,11 @@ class ReportReviewContext:
         used = self.step_attempts.get(step, 0)
         if used >= MAX_REVIEW_STEP_ATTEMPTS:
             raise self.exhausted("step_attempts", MAX_REVIEW_STEP_ATTEMPTS, used, review_step)
-        if self.requests >= MAX_REVIEW_REQUESTS:
-            raise self.exhausted("total_requests", MAX_REVIEW_REQUESTS, self.requests, review_step)
-        if step not in self.step_attempts and self.reads >= MAX_REVIEW_MODEL_READS:
-            raise self.exhausted("logical_steps", MAX_REVIEW_MODEL_READS, self.reads, review_step)
-        return min(MAX_REVIEW_STEP_ATTEMPTS - used, MAX_REVIEW_REQUESTS - self.requests)
+        if self.requests >= self.request_limit:
+            raise self.exhausted("total_requests", self.request_limit, self.requests, review_step)
+        if step not in self.step_attempts and self.reads >= self.read_limit:
+            raise self.exhausted("logical_steps", self.read_limit, self.reads, review_step)
+        return min(MAX_REVIEW_STEP_ATTEMPTS - used, self.request_limit - self.requests)
 
     def consume_request(self, step, review_step, *, repair=False, retry=False):
         self.remaining_attempts(step, review_step)
@@ -229,7 +269,7 @@ class ReportReviewContext:
             "review_requests": self.requests,
             "step_attempts": self.step_attempts.get(step, 0),
             "step_attempt_limit": MAX_REVIEW_STEP_ATTEMPTS,
-            "review_request_limit": MAX_REVIEW_REQUESTS,
+            "review_request_limit": self.request_limit,
         }
 
 
@@ -260,10 +300,12 @@ def needs_label_recheck(report, review):
     return bool(ids) and set(ids) <= inline_labels(report, report_claims(report)).keys()
 
 
-def indexed_evidence_context(evidence):
+def indexed_evidence_context(evidence, selected=None):
     """Let the reviewer select actual lines without retyping source prose."""
     blocks = []
     for index, item in enumerate(evidence["sources"], 1):
+        if selected is not None and index not in selected:
+            continue
         lines = item["text"].splitlines()
         metadata = {key: value for key, value in item.items()
                     if key not in {"text", "start", "end", "body_characters"}}
@@ -446,18 +488,32 @@ class ReportReviewRequestError(ValueError):
         super().__init__("Report review SDK read failed; no decision is available")
 
 
-async def read_review_json(model, schema, prompt, content, context, *, repair_missing_correction=False):
+async def read_review_json(model, schema, prompt, content, context, *, repair_missing_correction=False, call=None,
+                           evidence_identity=None):
     prompt = build_json_fallback_prompt(schema, prompt, disable_thinking=False)
-    key = hashlib.sha256(json.dumps([schema.__name__, prompt, content], ensure_ascii=False).encode()).hexdigest()
+    inputs = [schema.__name__, prompt, content]
+    if evidence_identity:
+        inputs.append(evidence_identity)
+    key = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    independent = call is None
+    if independent:
+        context.pending_step = None
+        call = ReviewCall(context.progress, (
+            "source_conditions" if schema is ConditionSelection
+            else "consistency_review" if schema is ConsistencyDecision
+            else "excerpt_review" if schema is ExcerptReview else "claim_review"
+        ))
+    call.cache_key = key
+    review_step = call.step
     if context.saved_step:
         if (saved := context.saved_step(key)) is not None:
+            call.cached = True
+            call.attempt = 1
+            if independent:
+                context.pending_step = call
             return schema.model_validate(saved), json.dumps(saved, ensure_ascii=False), "stop"
-    reviewer = model.bind(response_format={"type": "json_object"}) if streaming_options(model) else model
+    reviewer = review_stream.review_model(model)
     started = time.monotonic()
-    review_step = (
-        "source_conditions" if schema is ConditionSelection
-        else "excerpt_review" if schema is ExcerptReview else "claim_review"
-    )
 
     async def read(system_prompt, *, repair=False):
         allowance = context.remaining_attempts(key, review_step)
@@ -471,18 +527,21 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
             first_read = False
 
         try:
-            response = await ainvoke_with_stream_retry(reviewer, [
+            raw, finish_reason = await review_stream.read_with_retry(reviewer, [
                 SystemMessage(content=system_prompt), HumanMessage(content=content),
-            ], before_attempt=count_attempt, max_attempts=allowance, operation="report_review")
+            ], call, allowance, count_attempt)
         except LengthFinishReasonError as exc:
             visible = "".join(message_text(choice.message.content) for choice in exc.completion.choices)
             raise ReportReviewFormatError(visible, "length", ["incomplete_response"]) from None
-        except (APIError, httpx.TransportError, IncompleteModelStream) as exc:
+        except (APIError, httpx.HTTPError, ConnectionError, TimeoutError, ValueError) as exc:
+            if isinstance(exc, ValueError) and not retryable_model_read(exc):
+                raise
             error = ReportReviewRequestError(exc, time.monotonic() - started)
             error.diagnostics.update(context.request_diagnostics(key, review_step))
+            error.diagnostics["reason"] = safe_reason(exc)
+            if isinstance(exc, ReviewTimeout):
+                error.diagnostics["timeout"] = exc.kind
             raise error from None
-        raw = message_text(response.content)
-        finish_reason = response.response_metadata.get("finish_reason")
         if finish_reason and finish_reason != "stop":
             raise ReportReviewFormatError(raw, finish_reason, ["incomplete_response"])
         payload = re.sub(r"^```(?:json)?\s*|\s*```$", "", raw.strip())
@@ -515,13 +574,16 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
             )
         else:
             raise
+        call.emit("failed", reason="validation")
         decision, raw, finish_reason = await read(instruction + "\n\n" + prompt, repair=True)
     if context.saved_step and finish_reason == "stop":
-        context.pending_step = (key, decision.model_dump(mode="json"))
+        call.pending = (key, decision.model_dump(mode="json"))
+    if independent:
+        context.pending_step = call
     return decision, raw, finish_reason
 
 
-async def review_source_excerpts(model, claims, support, evidence, context, result):
+async def review_source_excerpts(model, claims, support, evidence, context, result, *, call=None):
     """Judge only the resolved excerpts that would be saved as public proof."""
     public = [
         {
@@ -551,11 +613,14 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
         "仅当摘录确实支持断言时，才可将次要标注问题写入 warning、未要求的扩展细节写入 suggestion。"
         "不强求概览详述所有操作或版本史。只返回 JSON，不输出推理。"
         + evidence_fidelity_instructions
-    ), "<Claim source excerpts>\n" + json.dumps(public, ensure_ascii=False) + "\n</Claim source excerpts>", context)
-    if sorted(check.claim_id for check in decision.checks) != [claim["claim_id"] for claim in public]:
+    ), "<Claim source excerpts>\n" + json.dumps(public, ensure_ascii=False) + "\n</Claim source excerpts>",
+        context, call=call, evidence_identity=support)
+    expected = [claim["claim_id"] for claim in public]
+    if sorted(check.claim_id for check in decision.checks) != expected:
         raise ReportReviewFormatError(raw, finish, ["incomplete_excerpt_review"])
-    context.save_step()
-    context.excerpts_reviewed = True
+    context.save_step(call, checked=expected)
+    if call is None:
+        context.excerpts_reviewed = True
     rejected = {}
     for check in sorted(decision.checks, key=lambda check: check.claim_id):
         issue = check.issue.strip()
@@ -654,12 +719,27 @@ async def select_source_conditions(model, state, evidence, context):
     if context.source_signature not in {None, signature}:
         raise ValueError("Report review context does not belong to these sources and requirements")
     context.source_signature = signature
-    if context.conditions is None and context.previous_conditions:
-        saved = restore_source_conditions(context.previous_conditions, evidence)
+    key = "source_selection_v1:" + signature
+    if context.conditions is None:
+        prior = context.saved_step(key) if context.saved_step else None
+        saved = restore_source_conditions(prior or context.previous_conditions, evidence)
         if saved:
             context.conditions = [*saved.prerequisites, *saved.conditions]
             context.prerequisite_count = len(saved.prerequisites)
             context.prerequisites_absent_reason = saved.prerequisites_absent_reason
+            source = prior or context.previous_conditions
+            context.condition_step = (key, {k: source[k] for k in (
+                "source_conditions", "source_prerequisites_absent_reason"
+            ) if k in source})
+    if context.conditions is not None:
+        # A new draft has a different journal namespace. Carry the validated
+        # selection into it so a later retry can start at the same step.
+        if context.saved_step and context.condition_step:
+            if context.saved_step(context.condition_step[0]) is None:
+                context.saved_step(*context.condition_step)
+        call = ReviewCall(context.progress, "source_conditions")
+        call.cached, call.attempt = True, 1
+        context.save_step(call)
     if context.conditions is None:
         selection, raw, finish = await read_review_json(model, ConditionSelection, (
             "只依据原始研究要求与实际来源，独立选择会改变比较结论或试用建议的必要条件。"
@@ -703,6 +783,8 @@ async def select_source_conditions(model, state, evidence, context):
         context.conditions = conditions
         context.prerequisite_count = len(selection.prerequisites)
         context.prerequisites_absent_reason = selection.prerequisites_absent_reason
+        if finish == "stop":
+            context.condition_step = (context.pending_step.cache_key, selection.model_dump(mode="json"))
         context.save_step()
     return context.conditions
 
@@ -753,8 +835,34 @@ def _check_citation_labels(report, claims, result):
 
 async def review_report(model, state, report, *, supplement=None):
     """Check a draft, searching retained originals once before a missing-proof rejection."""
-    evidence = report_evidence(state, report)
     context = state.get("_report_review_context") or ReportReviewContext()
+    limit = review_stream.ROUND_SECONDS
+    started = time.monotonic()
+    context.started = started - context.elapsed
+    timer = asyncio.timeout(max(0, limit - context.elapsed))
+    try:
+        async with timer:
+            if context.elapsed >= limit:
+                raise context.exhausted("review_seconds", limit, limit, "round")
+            return await _review_with_archive(model, state, report, supplement, context)
+    except TimeoutError:
+        if not timer.expired():
+            raise
+        for call in context.progress.active:
+            call.timeout_kind = "round"
+        context.progress.close("timeout")
+        raise context.exhausted("review_seconds", limit, limit, "round") from None
+    except asyncio.CancelledError:
+        context.progress.close("cancelled")
+        raise
+    finally:
+        context.elapsed += time.monotonic() - started
+        context.progress.close("validation")
+        context.pending_step = None
+
+
+async def _review_with_archive(model, state, report, supplement, context):
+    evidence = report_evidence(state, report)
     result = await _audit_candidate(model, state, report, evidence, context, supplement)
     if result["passed"] or not evidence["sources"] or result.get("supplemental_correction"):
         return result
@@ -792,7 +900,7 @@ async def review_report(model, state, report, *, supplement=None):
     budget = 1 + int(not context.excerpts_reviewed)
     if not ranges:
         status = "no_additional_context"
-    elif context.reads + budget > MAX_REVIEW_MODEL_READS or context.requests + budget > MAX_REVIEW_REQUESTS:
+    elif context.reads + budget > context.read_limit or context.requests + budget > context.request_limit:
         status = "budget_exhausted"
     else:
         # Re-evaluate every claim and all original conditions. A matching
@@ -801,6 +909,125 @@ async def review_report(model, state, report, *, supplement=None):
         status = "rechecked"
     result["archive_check"] = {"status": status, "ranges": ranges}
     return result
+
+
+def _merge_notes(decisions, key):
+    return list(dict.fromkeys(note for decision in decisions for note in getattr(decision, key)))[:12]
+
+
+async def _audit_groups(model, context, groups, report, evidence, task_replies, supplemental_ids,
+                        claim_prompt, final_prompt, condition_locations, substantive, reused):
+    """Check provenance and actual excerpts independently, then audit cross-batch meaning."""
+    count = len(groups)
+    schema = SupplementBatchDecision if supplemental_ids else BatchDecision
+    candidate = "\n<Candidate report>\n" + report + "\n</Candidate report>"
+
+    async def check(index, claims, selected):
+        ids = {row["claim_id"] for row in claims}
+        call = ReviewCall(context.progress, "claim_review", index, count)
+        decision, raw, finish = await read_review_json(
+            model, schema, claim_prompt + (
+                "\n本次只核验本批 Claims to check 里的断言，保留原编号。整稿仅供理解上下文。"
+                "遗漏、全文矛盾、条件和任务覆盖由最后一步单独检查。不得为本批以外的断言提供依据或修正。"
+            ), indexed_evidence_context(evidence, selected) + candidate + "\n<Claims to check>\n"
+            + json.dumps(claims, ensure_ascii=False) + "\n</Claims to check>", context,
+            repair_missing_correction=bool(supplemental_ids), call=call,
+        )
+        if decision.passed != (not decision.issues):
+            raise ReportReviewFormatError(raw, finish, ["inconsistent_decision"])
+        if any(decision.passed or gap.claim_id not in ids or gap.source_id not in selected
+               for gap in decision.evidence_gaps):
+            raise ReportReviewFormatError(raw, finish, ["invalid_evidence_gap"])
+        if correction := getattr(decision, "supplemental_correction", None):
+            if (decision.passed or correction.claim_id not in ids or not correction.correction.strip()
+                    or correction.source.source_id not in supplemental_ids):
+                raise ReportReviewFormatError(raw, finish, ["invalid_supplemental_correction"])
+            source_anchor(correction.source, evidence, raw, finish)
+        if not decision.passed:
+            if len(decision.issue_claim_ids) != len(decision.issues) or not set(decision.issue_claim_ids) <= ids | {0}:
+                decision.issue_claim_ids = [0] * len(decision.issues)
+            context.save_step(call)
+            return decision, [], {}
+
+        if any(p.source_id not in selected for item in decision.support for p in item.evidence):
+            raise ReportReviewFormatError(raw, finish, ["invalid_source_range"])
+        proof = anchored_support(decision, claims, evidence, raw, finish, task_replies=task_replies)
+        for claim, item in zip(claims, proof):
+            if not item["evidence"] and not item.get("task_replies"):
+                decision.issues.append(f"断言 {item['claim_id']} 缺少网页原文或已受理的用户补答支持。")
+            elif item.get("task_replies") and (
+                    item["evidence"] or re.search(r"\[\d{1,3}\]", claim["text"]) or extract_urls(claim["text"])):
+                decision.issues.append(f"断言 {item['claim_id']} 同时关联用户补答和网页，请分开表述。")
+        if decision.issues:
+            decision.passed = False
+            decision.issue_claim_ids = [0] * len(decision.issues)
+            call.emit("failed", reason="validation")
+            return decision, [], {}
+
+        context.save_step(call, checked=[item["claim_id"] for item in proof if item.get("task_replies")])
+        rejected = release_decision_excerpt_issues(claims, proof, evidence, complete=True)
+        notes = {"warnings": decision.warnings, "suggestions": decision.suggestions}
+        rejected.update(await review_source_excerpts(
+            model, claims, proof, evidence, context, notes,
+            call=ReviewCall(context.progress, "excerpt_review", index, count),
+        ))
+        if rejected:
+            decision.passed = False
+            decision.issues = list(rejected.values())
+            decision.issue_claim_ids = list(rejected)
+        return decision, proof, rejected
+
+    results = await run_batches(groups, check)
+    decisions = [d for d, _, _ in results]
+    proof = sorted((item for _, rows, _ in results for item in rows), key=lambda r: r["claim_id"])
+    rejected = {cid for _, _, errors in results for cid in errors}
+    if any(not d.passed for d in decisions):
+        issues = [issue for d in decisions for issue in d.issues]
+        positions = [cid for d in decisions for cid in d.issue_claim_ids]
+        correction = next((d.supplemental_correction for d in decisions
+                           if getattr(d, "supplemental_correction", None)), None)
+        fields = dict(passed=False, issues=issues[:12], issue_claim_ids=positions if len(issues) <= 12 else [0] * 12,
+                      warnings=_merge_notes(decisions, "warnings"), suggestions=_merge_notes(decisions, "suggestions"),
+                      evidence_gaps=[gap for d in decisions for gap in d.evidence_gaps][:12])
+        decision = (SupplementReviewDecision(**fields, supplemental_correction=correction) if correction
+                    else GroundedReviewDecision(**fields))
+        extra = {}
+        if rejected:
+            extra["rejected_source_support"] = [item for item in proof if item["claim_id"] in rejected]
+        if proof:
+            extra["verified_claim_support"] = [item for item in proof if item["claim_id"] not in rejected
+                                               and item["evidence"]]
+        return decision, "", "stop", [], extra
+
+    # The final reader receives the actual claim -> source bindings. It must not
+    # replace the independent evidence checks or invent another set of anchors.
+    source_ids = {(s["url"], s["body_sha256"]): i for i, s in enumerate(evidence["sources"], 1)}
+    verified = {
+        item["claim_id"]: [source_ids[a["url"], a["body_sha256"]] for a in item["evidence"]]
+        for item in [*proof, *reused.values()]
+    }
+    if set(verified) != {c["claim_id"] for c in substantive}:
+        raise ReportReviewFormatError("", "stop", ["incomplete_claim_support"])
+    used = {n for ids in verified.values() for n in ids}
+    source_urls = {i: item["url"] for i, item in enumerate(evidence["sources"], 1) if i in used}
+    decision, raw, finish = await read_review_json(
+        model, ConsistencyDecision, final_prompt + (
+            "\n分批断言与实际引用已复核。最终检查全文自洽、跨段矛盾、遗漏、用户问题、条件及任务覆盖。"
+            "Verified sources 是断言编号到已核验 Source 编号的映射，空列表表示用户补答。"
+            "Source URLs 按同一编号列出实际出处。不得扩大各项依据或以任务标题新增要求。"
+            "无需重复输出 support。问题按原编号定位，全文问题填 0。"
+        ), candidate + "\n<Claims to check>\n" + json.dumps(substantive, ensure_ascii=False)
+        + "\n</Claims to check>\n<Source decision conditions>\n" + json.dumps(condition_locations, ensure_ascii=False)
+        + "\n</Source decision conditions>\n<Verified sources>\n" + json.dumps(verified)
+        + "\n</Verified sources>\n<Source URLs>\n" + json.dumps(source_urls, ensure_ascii=False)
+        + "\n</Source URLs>", context, evidence_identity=[proof, reused],
+    )
+    decision.warnings = _merge_notes([decision, *decisions], "warnings")
+    decision.suggestions = _merge_notes([decision, *decisions], "suggestions")
+    combined = GroundedReviewDecision(**decision.model_dump(), support=[
+        item for d in decisions for item in d.support
+    ])
+    return combined, raw, finish, proof, {}
 
 
 async def _audit_candidate(model, state, report, evidence, context, supplement):
@@ -831,11 +1058,17 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
     if notes and not substantive:
         return {"passed": False, "issues": ["报告只有范围声明，尚未回答用户问题。"], "issue_claim_ids": [0]}
     pending = [claim for claim in substantive if claim["claim_id"] not in reused]
+    context.progress = ReviewProgress(len(substantive), started=context.started)
+    context.progress.checked.update(reused)
     schema = GroundedReviewDecision if grounded else ReviewDecision
     supplemental_ids = [
         index for index, item in enumerate(evidence["sources"], 1)
         if supplement and (item["url"], item["body_sha256"]) == (supplement["url"], supplement["body_sha256"])
     ]
+    groups = []
+    if len(pending) > BATCH_SIZE:
+        groups = plan_batches(pending, _numbered_sources(report), evidence["sources"], supplemental_ids)
+        context.batch_allowance = max(context.batch_allowance, 2 * len(groups))
     conditions = await select_source_conditions(model, state, independent, context) if public_grounded else []
     # Line numbers in the independent selection need not match the candidate's view.
     condition_records = [{
@@ -917,6 +1150,17 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
                 "\n下列写作摘录未能完整纳入本次审核。若对应断言缺少可见依据，仍须拒绝并标明"
                 "‘审核摘录不足’，不得仅据缺失推定整页原文不支持。\n" + json.dumps(omitted, ensure_ascii=False)
             )
+    claim_prompt = prompt
+    if groups:
+        prompt = (
+            "你负责最终整稿核验。根据用户原始范围、已逐条复核的断言与出处、独立条件及其实际摘录，"
+            "检查跨段矛盾和重要遗漏、建议与前提是否一致、结论是否回答用户问题。"
+            "分批检查已经逐项核对原文，本步不重复附上所有页面，不因未重复提供页面而判定缺证。"
+            "若发现实质冲突仍须拒绝。用户补答与公开事实各按自己的依据判断。"
+            "不估算字数，不重写稿件。只输出符合 schema 的 JSON。"
+            + evidence_fidelity_instructions + report_requirements_context(state) + REVIEW_LEVELS
+        )
+    if public_grounded:
         prompt += (
             "\n另逐一核对 Source decision conditions，这些是未看候选稿时从原文独立选出的条件。"
             "每项相邻的 source_excerpt 是程序从实际原文提取的内容；概括若漏了触发条件或例外，以原文为准。"
@@ -969,7 +1213,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             f" {sorted(reused)}。support 仅填写 Claims to check 列出的编号，保留原编号。"
             "如改动与未变内容冲突仍须拒绝。condition_coverage 和 task_coverage 按全部原编号核对。"
         )
-    if context.excerpts_reviewed:
+    if context.excerpts_reviewed and not groups:
         prompt += (
             "\n前稿已执行独立摘录核查。本稿逐条先摘录再核验。"
             "每项网页 evidence 必须同时给出完整逐字 quote 和对应行范围。"
@@ -979,9 +1223,10 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             "提案的预计时间和链接标题不能证明已生效的状态或其性质。"
             "只有保留在 quote 中的内容可以作为实质依据。不得添加没有证据的限定或结论。"
         )
+    final_prompt = prompt
     if supplemental_ids:
         schema = SupplementReviewDecision
-        prompt += (
+        supplement_prompt = (
             f"\n本次补充证据的 Source 编号为 {supplemental_ids}。必须输出 supplemental_correction 字段。"
             "仅当这段新原文直接纠正原稿中一条实质错误，"
             "或直接填补原稿明确写出的证据缺口时，将 passed 设为 false，在 issues 记录原因，"
@@ -991,23 +1236,32 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             "\"source\":{\"source_id\":1,\"start_line\":2,\"end_line\":3}}。示例编号及行号不能用作证据。"
             "原稿本来正确、新原文无关或仍不足以给出明确修正时，supplemental_correction 填 null。"
         )
+        prompt += supplement_prompt
+        claim_prompt += supplement_prompt
     # Reuse the shared JSON instructions without adding fallback model calls or
     # forced tools, which conflict with some providers' thinking modes.
-    review_input = (
-        indexed_evidence_context(evidence)
-        + "\n<Candidate report>\n" + report + "\n</Candidate report>"
-        + ("\n<Claims to check>\n" + json.dumps(pending, ensure_ascii=False)
-           + "\n</Claims to check>\n<Source decision conditions>\n"
-           + json.dumps(condition_locations, ensure_ascii=False)
-           + "\n</Source decision conditions>" if grounded else "")
-    )
-    decision, raw, finish_reason = await read_review_json(
-        model, schema, prompt, review_input, context, repair_missing_correction=bool(supplemental_ids),
-    )
+    extra = {}
+    if groups:
+        decision, raw, finish_reason, batch_proof, extra = await _audit_groups(
+            model, context, groups, report, evidence, task_replies, supplemental_ids,
+            claim_prompt, final_prompt, condition_locations, substantive, reused,
+        )
+    else:
+        review_input = (
+            indexed_evidence_context(evidence)
+            + "\n<Candidate report>\n" + report + "\n</Candidate report>"
+            + ("\n<Claims to check>\n" + json.dumps(pending, ensure_ascii=False)
+               + "\n</Claims to check>\n<Source decision conditions>\n"
+               + json.dumps(condition_locations, ensure_ascii=False)
+               + "\n</Source decision conditions>" if grounded else "")
+        )
+        decision, raw, finish_reason = await read_review_json(
+            model, schema, prompt, review_input, context, repair_missing_correction=bool(supplemental_ids),
+        )
     excerpt_read = int(public_grounded and not context.excerpts_reviewed)
-    if (pending and decision.passed and not decision.issues and not decision.support
-            and context.reads < MAX_REVIEW_MODEL_READS - excerpt_read):
-        context.pending_step = None
+    if (not groups and pending and decision.passed and not decision.issues and not decision.support
+            and context.reads < context.read_limit - excerpt_read):
+        context.discard_step()
         decision, raw, finish_reason = await read_review_json(
             model, schema,
             "上一次仅声明通过，未提供任何 support。重新审核同一候选稿。"
@@ -1021,6 +1275,11 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         if decision.passed or gap.source_id > len(evidence["sources"]) or gap.claim_id > len(claims):
             raise ReportReviewFormatError(raw, finish_reason, ["invalid_evidence_gap"])
     result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction", "task_coverage"})
+    result.update(extra)
+    if groups:
+        result["review_batches"] = len(groups)
+        if batch_proof and not decision.passed:
+            result["verified_claim_support"] = [item for item in batch_proof if item["evidence"]]
     if repair:
         result["repaired_claim_ids"] = list(repair.spans)
         result["reused_claim_ids"] = sorted(reused)
@@ -1058,14 +1317,18 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             decision = decision.model_copy(update={"support": [
                 row for row in decision.support if row.claim_id not in notes
             ]})
-        fresh = anchored_support(
-            decision, pending, evidence, raw, finish_reason, task_replies=task_replies,
-        ) if pending or decision.support else []
+        if groups:
+            fresh = batch_proof
+        elif pending or decision.support:
+            fresh = anchored_support(decision, pending, evidence, raw, finish_reason, task_replies=task_replies)
+        else:
+            fresh = []
         support = sorted([*fresh, *reused.values(), *notes.values()], key=lambda item: item["claim_id"])
         unsupported = [
             str(item["claim_id"]) for item in fresh if not item["evidence"] and not item.get("task_replies")
         ]
         if unsupported:
+            context.discard_step()
             result["passed"] = False
             result["issues"].append(
                 f"断言 {'、'.join(unsupported)} 缺少网页原文或已受理的用户补答支持。"
@@ -1080,6 +1343,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             )
         ]
         if mixed:
+            context.discard_step()
             result["issues"].append(
                 f"断言 {'、'.join(mixed)} 同时关联用户补答和网页。"
                 "用户独有事实须单独成句并注明来自用户补答，去掉该句的网页编号和链接；"
@@ -1088,7 +1352,11 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         if public_grounded and not mixed:
             result["condition_coverage"] = checked_condition_coverage(decision, conditions, substantive, raw, finish_reason)
         if length_issue is None:
-            if context.excerpts_reviewed:
+            if groups:
+                # Both the resolved passages and the independent excerpt review
+                # were checked by each batch before the consistency decision.
+                context.save_step()
+            elif context.excerpts_reviewed:
                 result["issues"].extend(bind_revised_excerpts(
                     decision, fresh, evidence, context.rejected_excerpts,
                     verified_excerpts={} if repair else context.verified_excerpts,
@@ -1096,7 +1364,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
                 result["issues"].extend(release_decision_excerpt_issues(claims, support, evidence).values())
             else:
                 release_issues = release_decision_excerpt_issues(pending, fresh, evidence, complete=True)
-                context.save_step()
+                context.save_step(checked=[item["claim_id"] for item in fresh if item.get("task_replies")])
                 rejected = await review_source_excerpts(model, pending, fresh, evidence, context, result)
                 for claim_id, issue in release_issues.items():
                     rejected.setdefault(claim_id, issue)
@@ -1151,7 +1419,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         result.pop("task_coverage", None)
         result.pop("source_support", None)
         result["issues"] = result["issues"][:12]
-    context.save_step()
+    context.save_step(checked=[c["claim_id"] for c in pending] if decision.passed else ())
     return result
 
 

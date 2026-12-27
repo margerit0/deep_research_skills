@@ -154,6 +154,25 @@ test('rejected report shows its issues and preserves them on reload without anot
 })
 
 const unavailable: { name: string; review: ReportReviewResult; reason: string }[] = [
+  {
+    name: 'review deadline',
+    review: { ...budget, diagnostics: { budget_kind: 'review_seconds', limit: 480, used: 480 } },
+    reason: '本轮审核达到 8 分钟上限',
+  },
+  {
+    name: 'reasoning loop',
+    review: {
+      ...budget,
+      error_type: 'ReportReviewRequestError',
+      diagnostics: { reason: 'reasoning_loop' },
+    },
+    reason: '检测到重复推理',
+  },
+  {
+    name: 'stalled review',
+    review: { ...budget, error_type: 'ReportReviewRequestError', diagnostics: { timeout: 'idle' } },
+    reason: '连续 60 秒未收到有效数据',
+  },
   { name: 'legacy budget error', review: budget, reason: '本次审核额度已用尽' },
   {
     name: 'diagnosed budget error',

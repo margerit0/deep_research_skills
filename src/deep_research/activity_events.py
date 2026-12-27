@@ -62,8 +62,10 @@ class ActivityRecorder:
                 event["outcome"] = outcome
             if type(source_count) is int and source_count >= 0:
                 event["source_count"] = source_count
-            if call.operation == "report_generation" and phase in {"reasoning", "writing"}:
+            if call.operation in {"report_generation", "report_review"} and phase in {"reasoning", "writing"}:
                 event["phase"] = phase
+            if call.operation == "report_review" and hasattr(call, "snapshot"):
+                event["review"] = call.snapshot()
             if reason in {"timeout", "connection", "validation", "unavailable", "cancelled",
                           "auth", "quota", "rate_limit", "server", "incomplete", "invalid_request", "capacity",
                           "reasoning_loop"}:

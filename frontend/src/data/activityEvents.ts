@@ -2,6 +2,21 @@ import { z } from 'zod'
 import type { LiveResearch } from './liveSchema'
 import type { NodeDetail, NodeEvent } from './schema'
 
+const reviewProgressSchema = z
+  .strictObject({
+    id: z.uuid(),
+    step: z.enum(['source_conditions', 'claim_review', 'excerpt_review', 'consistency_review']),
+    batch: z.number().int().min(1).max(10),
+    batches: z.number().int().min(1).max(10),
+    checked: z.number().int().nonnegative().max(80),
+    total: z.number().int().nonnegative().max(80),
+    elapsed_ms: z.number().int().nonnegative(),
+    characters: z.number().int().nonnegative(),
+    last_data_at: z.iso.datetime({ offset: true }).optional(),
+    timeout: z.enum(['idle', 'no_text', 'attempt', 'round']).optional(),
+  })
+  .refine((r) => r.checked <= r.total && r.batch <= r.batches)
+
 export const activityEventSchema = z
   .strictObject({
     version: z.literal(1),
@@ -36,6 +51,7 @@ export const activityEventSchema = z
     http_status: z.number().int().min(400).max(599).optional(),
     source_count: z.number().int().nonnegative().optional(),
     phase: z.enum(['reasoning', 'writing']).optional(),
+    review: reviewProgressSchema.optional(),
     outcome: z.enum(['original', 'cached', 'fallback', 'summarized', 'saved', 'paused']).optional(),
     reason: z
       .enum([
@@ -56,6 +72,7 @@ export const activityEventSchema = z
       .optional(),
   })
   .refine((e) => e.attempt <= e.max_attempts && (e.kind !== 'retry_wait' || e.attempt > 1))
+  .refine((e) => !e.review || (e.operation === 'report_review' && e.category === 'model'))
 export type ActivityEvent = z.infer<typeof activityEventSchema>
 export const activityLogSchema = z.object({
   runId: z.string().min(1),
@@ -97,13 +114,48 @@ export const reasons = {
   capacity: '摘要队列已满',
 }
 
+const reviewLabels = {
+  source_conditions: '来源条件提取',
+  claim_review: '报告断言核验',
+  excerpt_review: '引用证据复核',
+  consistency_review: '全文一致性与任务覆盖',
+}
+
+export const reviewTimeouts = {
+  idle: '连续 60 秒未收到有效数据',
+  no_text: '连续 180 秒没有有效正文',
+  attempt: '单次审核达到 5 分钟上限',
+  round: '本轮审核达到 8 分钟上限',
+}
+
+export function activityTitle(event: ActivityEvent) {
+  const r = event.review
+  if (!r) return operations[event.operation]
+  return reviewLabels[r.step] + (r.batches > 1 ? ` · 第 ${r.batch}/${r.batches} 批` : '')
+}
+
+export function activityReason(event: ActivityEvent) {
+  return event.review?.timeout
+    ? reviewTimeouts[event.review.timeout]
+    : event.reason && reasons[event.reason]
+}
+
 export function activityCaption(event: ActivityEvent) {
   if (event.operation === 'task_progress')
     return `${event.outcome === 'paused' ? '覆盖缺口 · 等待恢复' : '检索进度'} · 已保存 ${event.source_count ?? 0} 个来源`
   if (event.outcome === 'original') return '直接采用网页原文'
-  if (event.outcome === 'cached') return '复用网页摘要'
+  if (event.outcome === 'cached')
+    return event.review ? `${activityTitle(event)} · 已复用` : '复用网页摘要'
   if (event.outcome === 'fallback') return '摘要未完成 · 已回退原文'
-  const operation = operations[event.operation]
+  const operation = activityTitle(event)
+  if (event.review && event.kind === 'running') {
+    const state = !event.phase
+      ? '等待数据'
+      : event.phase === 'reasoning'
+        ? '已收到数据，等待正文'
+        : '正在接收审核结果'
+    return `${operation} · ${state} · 第 ${event.attempt} 次请求`
+  }
   if (event.kind === 'running' && event.phase)
     return `${event.phase === 'reasoning' ? '正在接收模型流，等待正文' : '正在输出报告正文'} · 第 ${event.attempt} 次请求`
   const retry = event.attempt > 1 ? ` · 第 ${event.attempt - 1} 轮重试` : ''
@@ -172,7 +224,7 @@ export function nodeActivity(
     for (const e of events) {
       timeline.push([
         new Date(e.at).toLocaleTimeString('zh-CN', { hour12: false }),
-        e.kind === 'running' && !e.phase
+        e.kind === 'running' && !e.phase && !e.review
           ? `${operations[e.operation]}开始调用 · 第 ${e.attempt} 次请求`
           : activityCaption(e),
         [
@@ -184,7 +236,9 @@ export function nodeActivity(
             ? ''
             : `最多 ${e.max_attempts} 次应用层请求`,
           e.http_status ? `HTTP ${e.http_status}` : '',
-          e.reason ? reasons[e.reason] : '',
+          activityReason(e),
+          e.review && e.review.total ? `已核验 ${e.review.checked}/${e.review.total} 条断言` : '',
+          e.review?.characters ? `有效输出 ${e.review.characters} 字符` : '',
         ]
           .filter(Boolean)
           .join(' · '),

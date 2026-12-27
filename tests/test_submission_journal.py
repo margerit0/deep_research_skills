@@ -244,6 +244,29 @@ def test_partial_research_can_fill_saved_excerpt_then_request_new_evidence(journ
     assert report_review_boundary(record, attempt, snapshot, [{"status": "pending"}]) is None
 
 
+@pytest.mark.parametrize("failure", ["ReportReviewBudgetError", "ReportReviewRequestError", "ReportReviewFormatError"])
+def test_interrupted_review_requires_settled_tasks_and_material_with_partial_supervisor(journal, monkeypatch, failure):
+    record = reserve(journal)
+    attempt = record["attempts"][0]
+    review = {"status": "unavailable", "error_type": failure,
+              "diagnostics": {"validation_error_types": ["incomplete_excerpt_review"]}}
+    values = {
+        "active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
+        "research_status": "partial", "research_phase": "writing", "supervisor_status": "partial",
+        "report_reviews": [review], "notes": ["Verified notes"],
+        "source_evidence": [{"body_kind": "raw_content", "text": "Archived source."}],
+    }
+    snapshot = SimpleNamespace(values=values, next=(), config={"configurable": {"checkpoint_id": "checkpoint"}},
+                               metadata={"run_id": attempt["run_id"]})
+    monkeypatch.setattr(submission_api, "load_report_candidate", lambda *_: "saved")
+    tasks = [{"status": "failed"}, {"status": "completed"}]
+    assert report_review_boundary(record, attempt, snapshot, tasks)["reason"] == "retry_report_review"
+    assert report_review_boundary(record, attempt, snapshot, tasks + [{"status": "pending"}]) is None
+    assert report_review_boundary(record, attempt, snapshot, tasks[:1]) is None
+    values["source_evidence"] = []
+    assert report_review_boundary(record, attempt, snapshot, tasks) is None
+
+
 @pytest.mark.parametrize("legacy", [True, False])
 @pytest.mark.parametrize("issue", [
     None, "candidate_missing", "candidate_unfinished", "hash_changed", "configuration_changed",

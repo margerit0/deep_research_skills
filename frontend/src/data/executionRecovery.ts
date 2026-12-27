@@ -76,6 +76,15 @@ export function applyReceipt(
   return next
 }
 
+export function interruptedReview(receipt: SubmissionReceipt) {
+  return (
+    receipt.status === 'interrupted' &&
+    receipt.recovery.allowed &&
+    receipt.recovery.node === 'final_report_generation' &&
+    [...receipt.attempts].reverse().find((a) => a.kind !== 'resume')?.kind === 'review'
+  )
+}
+
 export function executionMessage(receipt: SubmissionReceipt): string {
   if (
     [
@@ -100,6 +109,8 @@ export function executionMessage(receipt: SubmissionReceipt): string {
   if (receipt.recovery.allowed && receipt.recovery.reason === 'retry_report_generation')
     return '报告生成失败，研究笔记和来源已保存。可单独重试报告。'
   if (receipt.status !== 'interrupted') return ''
+  if (interruptedReview(receipt))
+    return '报告审核已中断。继续后会复用可验证的审核步骤，剩余步骤可能产生模型费用，已完成的检索不会重跑。'
   if (receipt.recovery.allowed) {
     if (receipt.recovery.node === 'supervisor_subgraph') {
       return receipt.recovery.reason === 'continue_without_unknown_tasks'

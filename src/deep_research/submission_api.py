@@ -346,12 +346,24 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         task["status"] == "completed" for task in tasks
     )
     review = reviews[-1]
+    unavailable = review.get("status") == "unavailable" and (
+        review.get("error_type") in {"ReportReviewRequestError", "ReportReviewBudgetError"}
+        or (
+            review.get("error_type") == "ReportReviewFormatError"
+            and (review.get("diagnostics") or {}).get("validation_error_types")
+            in (["incomplete_claim_support"], ["json_invalid"], ["incomplete_excerpt_review"],
+                ["incomplete_condition_coverage"], ["incomplete_response"])
+        )
+    )
+    has_material = (
+        any(item.get("body_kind") == "raw_content" and item.get("text", "").strip()
+            for item in values.get("source_evidence", []))
+        and not recovery_input_error(record, values, "final_report_generation")
+    )
     revision = (
         review.get("status") == "completed" and review.get("passed") is False
         and bool(review.get("issues")) and not review.get("required_supplemental_correction")
-        and any(item.get("body_kind") == "raw_content" and item.get("text", "").strip()
-                for item in values.get("source_evidence", []))
-        and not recovery_input_error(record, values, "final_report_generation")
+        and has_material
     )
     # A failed delegation can leave a usable report and later successful follow-ups.
     if not research_completed and not (
@@ -359,19 +371,11 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         and tasks
         and all(task["status"] in {"completed", "failed"} for task in tasks)
         and (has_compression_fallback(values) or (
-            (revision or review.get("revision_of_report_sha256"))
+            (revision or (unavailable and has_material) or review.get("revision_of_report_sha256"))
             and any(task["status"] == "completed" for task in tasks)
         ))
     ):
         return None
-    unavailable = review.get("status") == "unavailable" and (
-        review.get("error_type") in {"ReportReviewRequestError", "ReportReviewBudgetError"}
-        or (
-            review.get("error_type") == "ReportReviewFormatError"
-            and (review.get("diagnostics") or {}).get("validation_error_types")
-            in (["incomplete_claim_support"], ["json_invalid"])
-        )
-    )
     rejected = (
         review.get("rejected_source_support")
         if review.get("status") == "completed" and review.get("passed") is False

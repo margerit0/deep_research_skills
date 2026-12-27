@@ -71,6 +71,12 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 写作活动的 `phase=reasoning` 表示已收到推理，还在等待正文，`phase=writing` 表示开始输出正文。`report_review` 表示候选稿审核。`reasoning_loop` 是确认精确循环并关闭流的诊断，不包含推理文本。四分钟无有效正文、单次达到八分钟或写作累计达到十二分钟时停止相应读取，审核时间单独计算。
 
+审核模型活动可附带 `review` 对象。其 `id` 区分每次候选稿核验，`step` 取 `source_conditions`、`claim_review`、`excerpt_review` 或 `consistency_review`。`batch/batches` 从 1 开始，`checked/total` 是当前稿已完成核验和待核验的实质断言计数，`elapsed_ms` 是整轮累计审核毫秒数。外层 `elapsed_ms` 仍是当前步骤耗时。`characters` 只统计当前请求的有效正文，`last_data_at` 是最近有效增量时间。`timeout` 可取 `idle`、`no_text`、`attempt`、`round`。不传响应文本、推理或原始异常。
+
+同一 `call_id` 可多次更新 `running`，按序号取最新值，不叠加计数。审核的 `phase=reasoning` 表示有数据但尚无正文，`phase=writing` 表示正在接收核验结果。`finished` 配合 `outcome=cached` 表示复用了已校验步骤，实际新增请求为零。只有本次执行归属匹配、连续、未封存且状态确认的活动记录可显示计时。核验计数不能作为发布证明。
+
+当回执为 `interrupted` 且允许恢复报告节点时，从后往前跳过 `resume`，最近一条命令为 `review` 时显示「继续审核报告」。恢复仍使用原检查点和原受理身份，只有用户点击后才发起请求。
+
 事件公共字段为 `version: 1`、事件 `id`、`thread_id`、`research_id`、`turn_id`、`run_id`、`attempt_id`、`writing_attempt_id`、单调 `sequence`、UTC `at`、UTF-8 字节 `offset`。原生 metadata 中没有受理 attempt 的旧 run 使用 run ID 作为该身份。四种类型：
 
 - `started`：真正开始一次写作，offset 为 0，独立写作 UUID；同 run 中重写也更换 UUID。
@@ -182,7 +188,9 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 审核完成记录沿用 `issues` 表示阻断问题，另可带 `warnings`（一般问题）和 `suggestions`（优化建议），各最多 12 条。后两项不单独引发 `partial`。仅当断言、来源、适用条件及引用均通过核验才可发布。一般问题在常规写作原有总额度内最多尝试一次非必要改进。改进失败时，终态可指向较早的已通过版本。工作台按 `report_writing_attempt_id` 和正文哈希核对提示，保留独立研究缺口，不把失败改进的意见显示在已发布稿上。旧问题不重新分级。
 
-缺证复核使用当前已采用的 URL 和原始正文哈希。审核可记录 `evidence_gaps`（断言编号与送审材料编号）和 `archive_check`。后者包含 `ranges`（原始字符位置、URL 和正文哈希）及 `status`，取值为 `rechecked`、`no_additional_context` 或 `budget_exhausted`。同一稿件仅在新增有效上下文且额度允许时再次完整核验一次，仍受五步和十二次请求的总限制。
+缺证复核使用当前已采用的 URL 和原始正文哈希。审核可记录 `evidence_gaps`（断言编号与送审材料编号）和 `archive_check`。后者包含 `ranges`（原始字符位置、URL 和正文哈希）及 `status`，取值为 `rechecked`、`no_additional_context` 或 `budget_exhausted`。同一稿件仅在新增有效上下文且额度允许时再次完整核验一次。小稿限五步和十二次请求。分批审核记录 `review_batches`，按整轮最大批数 B 各增加 2B，最多 10 批，每次最多并行两批。
+
+审核连接最多 15 秒，无有效数据 60 秒、无正文 180 秒、单次 300 秒时关闭流。累计审核 480 秒耗尽时返回 `ReportReviewBudgetError` 和 `diagnostics.budget_kind=review_seconds`。请求故障可附带 `diagnostics.reason` 和 `diagnostics.timeout`。Chat 的 `finish_reason=stop` 和 Responses 的 `status=completed` 均须通过步骤校验才能持久化。重审按稿件、受理归属、配置及步骤输入复用。部分委派失败时，审核中断或返回不完整的断言、摘录、条件覆盖或响应，仍需任务全部结束、至少一项成功、原材料及候选稿可验证或符合既有恢复条件才提供重审。
 
 局部修订沿用 `revise_report` 及原有生成和审核额度。新审核可在 `issue_claim_ids` 按 `issues` 的顺序提供断言编号，0 表示全局问题。旧稿明确以 Claim 或「断言」及编号开头的严重意见也可定位。全部严重意见可安全定位时，只替换对应语句并保留来源表、引用编号及其他正文，非阻断意见不会触发额外改写。正文流只发送校验合并后的完整 Markdown，不发送修改指令。无法合入时保留原稿，显式修订的 `revision_failure` 仅用于提示。
 

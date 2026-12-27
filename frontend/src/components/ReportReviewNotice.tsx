@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
 import type { LiveResearch, ReportReview } from '../data/liveSchema'
 import { reportDigest } from '../data/reportDigest'
+import { reasons, reviewTimeouts } from '../data/activityEvents'
+import { ReviewProgress } from './ReviewProgress'
 import './reportReviewNotice.css'
 
 export function hasUnpublishedReview(research: LiveResearch) {
@@ -80,6 +82,7 @@ function PublishedFeedback({ report, review }: { report: string; review: ReportR
 }
 
 export function ReportReviewNotice({ research }: { research: LiveResearch }) {
+  if (research.status === 'running') return <ReviewProgress research={research} />
   const published = research.reportReview
   if (
     research.report &&
@@ -102,16 +105,23 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
   const review = research.reportReviewResult
   if (!review || !hasUnpublishedReview(research)) return null
   const unavailable = review.status === 'unavailable'
+  const detail = review.status === 'unavailable' ? review.diagnostics : undefined
   const reason =
     review.status === 'completed'
       ? '候选报告仍有事实或证据问题，尚未发布。'
-      : review.error_type === 'ReportReviewBudgetError'
-        ? '本次审核额度已用尽，尚未获得完整审核结果。'
-        : review.error_type === 'ReportReviewFormatError'
-          ? '审核结果格式无效，本次未能完成审核。'
-          : review.diagnostics?.http_status === 504
-            ? '审核请求遇到网关超时（504），本次未能完成审核。'
-            : '审核请求暂时失败，本次未能完成审核。'
+      : detail?.budget_kind === 'review_seconds'
+        ? '本轮审核达到 8 分钟上限，已停止审核。'
+        : detail?.timeout
+          ? `${reviewTimeouts[detail.timeout]}，本次未能完成审核。`
+          : detail?.reason && detail.reason !== 'timeout'
+            ? `${reasons[detail.reason]}，本次未能完成审核。`
+            : review.error_type === 'ReportReviewBudgetError'
+              ? '本次审核额度已用尽，尚未获得完整审核结果。'
+              : review.error_type === 'ReportReviewFormatError'
+                ? '审核结果格式无效，本次未能完成审核。'
+                : review.diagnostics?.http_status === 504
+                  ? '审核请求遇到网关超时（504），本次未能完成审核。'
+                  : '审核请求暂时失败，本次未能完成审核。'
   return (
     <section
       className="cw-report-review-notice"
@@ -140,7 +150,7 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
       {unavailable && research.execution?.recovery.allowed && (
         <p>
           {research.execution.recovery.reason === 'retry_report_review'
-            ? '可使用“重试审核”继续核验已保存的报告。'
+            ? '可使用“重试审核”继续核验已保存的报告，已保存且输入一致的步骤会自动复用。'
             : '可通过当前恢复入口继续处理。'}
         </p>
       )}

@@ -268,6 +268,14 @@ test('explicit revision reuses the accepted turn without a new submission', asyn
   expect(fake.recoveries[0].body).toMatchObject({ parent_run_id: fake.runs[0].run_id })
   expect(fake.recoveries[0].body).not.toHaveProperty('report_source_url')
   expect(fake.posts).toHaveLength(1)
+  await expect.poll(() => fake.runs.length).toBe(2)
+  fake.interrupt()
+  await refresh(page)
+  await expect(note(page)).toContainText('报告审核已中断')
+  await expect(page.getByRole('button', { name: '继续审核报告', exact: true })).toBeEnabled()
+  await page.reload()
+  await expect(page.getByRole('button', { name: '继续审核报告', exact: true })).toBeEnabled()
+  expect(fake.recoveries).toHaveLength(1)
 })
 
 test('scoping outbox reuses the saved start across a lost response and reload', async ({

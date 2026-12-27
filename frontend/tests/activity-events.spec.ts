@@ -140,6 +140,107 @@ test('live graph shows actual model retry and retains history after terminal sta
   }
 })
 
+test('report review shows independent live steps and restores the same counters on refresh', async ({
+  page,
+}) => {
+  const fake = await fakeLangGraph(page)
+  fake.config.research_events_version = 1
+  fake.config.activity_events_version = 1
+  fake.config.activity_event_replay_version = 1
+  let events: ActivityEvent[] = []
+  let sealed = false
+  await page.route(
+    /\/api\/atlas\/threads\/[^/]+\/runs\/[^/]+\/activity-events\?/,
+    async (route) => {
+      const run = fake.runs[0]
+      const after = Number(new URL(route.request().url()).searchParams.get('after'))
+      await route.fulfill({
+        json: {
+          version: 1,
+          thread_id: run.thread_id,
+          run_id: run.run_id,
+          research_id: run.metadata.atlas_research_id,
+          turn_id: run.metadata.atlas_turn_id,
+          status: events.length ? 'ready' : 'missing',
+          journal_id: 'e15018c0-718f-42b3-943f-5483f7e82f6c',
+          events: events.filter((e) => e.sequence > after),
+          next_sequence: events.length,
+          last_sequence: events.length,
+          has_more: false,
+          sealed,
+          gap: false,
+          reset: false,
+          unconfirmed_before_sequence: 0,
+        },
+      })
+    },
+  )
+  await page.goto('/')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('报告审核进度')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.runs.length).toBe(1)
+  const run = fake.runs[0]
+  const at = new Date().toISOString()
+  const common = { at, node_id: 'final_report_generation', operation: 'report_review' as const }
+  const review = {
+    id: crypto.randomUUID(),
+    step: 'excerpt_review' as const,
+    batch: 2,
+    batches: 3,
+    checked: 6,
+    total: 17,
+    elapsed_ms: 97000,
+    characters: 0,
+  }
+  events = [
+    event(run, 1, {
+      ...common,
+      kind: 'finished',
+      outcome: 'cached',
+      review: { ...review, step: 'source_conditions', batch: 1, batches: 1, checked: 0 },
+    }),
+    event(run, 2, {
+      ...common,
+      call_id: crypto.randomUUID(),
+      phase: 'writing',
+      elapsed_ms: 8123,
+      review: { ...review, characters: 3246, last_data_at: at },
+    }),
+    event(run, 3, {
+      ...common,
+      call_id: crypto.randomUUID(),
+      phase: 'reasoning',
+      review: { ...review, step: 'claim_review', batch: 3, last_data_at: at },
+    }),
+  ]
+  expect(
+    activityEventSchema.safeParse({ ...events[1], review: { ...review, checked: 18 } }).success,
+  ).toBe(false)
+  expect(
+    activityEventSchema.safeParse({ ...events[1], review: { ...review, reasoning: 'secret' } })
+      .success,
+  ).toBe(false)
+  fake.change({ research_status: 'running', research_phase: 'writing' }, 'running')
+  const refresh = page.getByRole('button', { name: '刷新状态', exact: true })
+  await refresh.click()
+  const progress = page.getByTestId('review-progress')
+  await expect(progress).toContainText('已核验断言 6/17')
+  await expect(progress).toContainText('来源条件提取 · 已复用')
+  await expect(progress).toContainText('引用证据复核 · 第 2/3 批')
+  await expect(progress).toContainText('报告断言核验 · 第 3/3 批')
+  await expect(progress).toContainText('已收到数据，等待正文')
+  await expect(progress).toContainText('有效输出 3,246 字符')
+  await expect(progress).toContainText('最近数据')
+  await page.reload()
+  await expect(progress).toContainText('已核验断言 6/17')
+  await expect(progress.getByRole('listitem')).toHaveCount(3)
+  sealed = true
+  fake.change({ research_status: 'partial', research_phase: 'writing' }, 'success')
+  await refresh.click()
+  await expect(progress).toHaveCount(0)
+  expect(fake.runs).toHaveLength(1)
+})
+
 test('schema and graph reject impossible counts and unconfirmed activity while preserving history', () => {
   const server: ServerRun = {
     thread_id: 'thread',

@@ -40,7 +40,7 @@ from deep_research.source_evidence import (
     WRITER_LIMIT, has_compression_fallback, merge_source_evidence, writer_evidence_context,
 )
 from deep_research.report_review import (
-    MAX_REVIEW_MODEL_READS, MAX_REVIEW_REQUESTS, ReportReviewBudgetError, ReportReviewContext,
+    ReportReviewBudgetError, ReportReviewContext,
     ReportReviewFormatError, ReportReviewRequestError, can_complete_release_excerpts, decision_claim_checks, review_report,
     needs_label_recheck, review_record, revision_messages,
 )
@@ -448,16 +448,16 @@ async def final_report_generation(state: AgentState):
                     raise ValueError("Report cites a source that was not consumed")
                 if (decision.get("warnings") and not report_state.get("_claim_repair") and len(reviews) < 3
                         and not any(item.get("passed") for item in reviews[:-1])
-                        and review_context.requests < MAX_REVIEW_REQUESTS
-                        and review_context.reads < MAX_REVIEW_MODEL_READS):
+                        and review_context.requests < review_context.request_limit
+                        and review_context.reads < review_context.read_limit):
                     return OptionalRevision(revision_messages(writing_messages, candidate, decision, state))
                 return None
             if len(reviews) > 1:
                 previous = reviews[-2]
                 if (len(reviews) >= 3 or previous["report_sha256"] == reviews[-1]["report_sha256"]
                         or len(set(decision["issues"])) >= len(set(previous["issues"]))
-                        or review_context.requests >= MAX_REVIEW_REQUESTS
-                        or review_context.reads >= MAX_REVIEW_MODEL_READS):
+                        or review_context.requests >= review_context.request_limit
+                        or review_context.reads >= review_context.read_limit):
                     raise ValueError("Report revision stopped without progress or remaining budget")
             repair = plan_claim_revision(report_state, candidate, reviews[-1])
             if repair:

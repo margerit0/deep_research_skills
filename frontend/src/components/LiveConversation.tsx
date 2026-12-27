@@ -11,7 +11,7 @@ import {
   safeHttpUrl,
   roleLabels,
 } from '../data/live'
-import { executionMessage } from '../data/executionRecovery'
+import { executionMessage, interruptedReview } from '../data/executionRecovery'
 import { taskStatusCaption } from '../data/researchEvents'
 import { Composer } from './Composer'
 import { ScopeCard } from './ScopeCard'
@@ -409,7 +409,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                                     : run.execution.recovery.reason === 'retry_report_generation'
                                       ? '重试生成报告'
                                       : run.execution.recovery.node === 'final_report_generation'
-                                        ? '继续生成报告'
+                                        ? interruptedReview(run.execution)
+                                          ? '继续审核报告'
+                                          : '继续生成报告'
                                         : run.execution.recovery.reason ===
                                             'continue_without_unknown_tasks'
                                           ? '跳过回执未知的任务并继续'

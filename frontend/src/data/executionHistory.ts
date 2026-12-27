@@ -1,4 +1,4 @@
-import { operations, reasons, type ActivityEvent } from './activityEvents'
+import { activityReason, activityTitle, reasons, type ActivityEvent } from './activityEvents'
 import type { ResearchEvent } from './liveSchema'
 import type { NodeDetail, NodeEvent } from './schema'
 
@@ -267,6 +267,7 @@ function callStep(calls: Call[], running: boolean): HistoryStep {
   const attempts = waiting ? last.attempt - 1 : last.attempt
   const details = calls.flatMap(({ event: e }) => {
     if (e.reason === 'capacity') return [reasons.capacity]
+    if (e.review && e.outcome === 'cached') return ['复用已校验结果，未再次调用模型']
     if (e.kind === 'running' && e !== last) return []
     const action =
       e.kind === 'retry_wait'
@@ -280,11 +281,13 @@ function callStep(calls: Call[], running: boolean): HistoryStep {
       join(
         action,
         e.http_status !== undefined && 'HTTP ' + e.http_status,
-        e.reason && reasons[e.reason],
+        activityReason(e),
+        e.review?.characters ? `有效输出 ${e.review.characters} 字符` : '',
+        e.review?.total ? `已核验 ${e.review.checked}/${e.review.total} 条断言` : '',
       ),
     ]
   })
-  const title = operations[last.operation]
+  const title = activityTitle(last)
   const result = {
     unknown: '结果未确认',
     failed: '调用失败',
@@ -301,8 +304,8 @@ function callStep(calls: Call[], running: boolean): HistoryStep {
     state,
     details,
     summary: join(
-      result,
-      `${attempts} 次请求`,
+      last.review && last.outcome === 'cached' ? '已复用' : result,
+      `${last.review && last.outcome === 'cached' ? 0 : attempts} 次请求`,
       last.attempt > 1 && `第 ${last.attempt - 1} 轮重试`,
     ),
     duration: maybeDuration(last.elapsed_ms),
