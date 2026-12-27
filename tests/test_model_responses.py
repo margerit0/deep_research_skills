@@ -154,7 +154,7 @@ def compression_stream(summary, text="valid note", *, text_first=False):
     return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=body)
 
 
-@pytest.mark.parametrize("period", [513, 904, 2048])
+@pytest.mark.parametrize("period", [513, 904, 2048, 3734])
 def test_deepseek_compression_retries_same_input_after_loop(monkeypatch, period):
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
     monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
@@ -223,6 +223,68 @@ def test_compression_loop_windows_are_independent():
     with pytest.raises(IncompleteModelStream):
         feed(first, "1234" * 1024)
     feed(second, "5678" * 1024)
+
+
+@pytest.mark.parametrize("period", [3734, 65536])
+def test_long_period_guard_with_irregular_prefix(period):
+    from deep_research.model_transport import CompressionLoopGuard, IncompleteModelStream
+
+    guard = CompressionLoopGuard()
+    guard._observe("".join(str(n) for n in range(12000)))
+    with pytest.raises(IncompleteModelStream):
+        guard._observe(("a" * (period - 1) + "b") * 6)
+
+
+@pytest.mark.parametrize("mode", ["loop", "empty", "no_text", "after_text", "cancel"])
+def test_async_compression_closes_streams_and_retries_only_recoverable_reads(monkeypatch, mode):
+    from deep_research import model_transport as transport
+
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setattr(transport, "wait_exponential_jitter", lambda **_: lambda _: 0)
+    if mode == "no_text":
+        monkeypatch.setattr(transport, "COMPRESSION_FIRST_TEXT", 0.15)
+    if mode == "after_text":
+        monkeypatch.setattr(transport, "COMPRESSION_ATTEMPT", 0.15)
+    requests, closed = [], []
+
+    class StalledStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            if mode == "cancel":
+                raise asyncio.CancelledError
+            if mode == "after_text":
+                yield compression_stream("", "partial").content.split(b"\n\n")[0] + b"\n\n"
+            while True:
+                await asyncio.sleep(0.01)
+                yield b": heartbeat\n\n"
+
+        async def aclose(self):
+            closed.append(True)
+
+    def handle(request):
+        requests.append(json.loads(request.content))
+        if len(requests) > 1:
+            return compression_stream("valid")
+        if mode == "empty":
+            return compression_stream("thought", "   ")
+        if mode == "loop":
+            return compression_stream(("a" * 3733 + "b") * 6, "discard")
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=StalledStream())
+
+    async def run():
+        async with AsyncResponsesClient(transport=httpx.MockTransport(handle)) as client:
+            model = configured(None, http_async_client=client)
+            async with asyncio.timeout(5):
+                return await transport.ainvoke_compression(model, "same evidence")
+
+    if mode == "cancel":
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(run())
+        assert len(requests) == 1
+    else:
+        assert extract_message_text(asyncio.run(run())) == "valid note"
+        assert len(requests) == 2 and requests[0] == requests[1]
+    if mode in {"no_text", "after_text", "cancel"}:
+        assert closed == [True]
 
 
 def completion_body(text="ok", tools=None):

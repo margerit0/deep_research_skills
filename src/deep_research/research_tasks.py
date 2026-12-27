@@ -40,10 +40,10 @@ def capture_progress(tasks, task_id, job_id, saved):
         _progress.reset(token)
 
 
-def save_search_progress(sources, evidence, searches, tool_ids):
+def save_search_progress(sources, evidence, searches, tool_ids, search_count):
     if persist := _progress.get():
         persist(dict(sources=sources, source_evidence=evidence,
-                     successful_searches=searches, search_call_ids=tool_ids))
+                     successful_searches=searches, search_call_ids=tool_ids, search_count=search_count))
 
 
 class PausedRead(Exception):
@@ -69,6 +69,8 @@ class PausedRead(Exception):
             "recovery": stage, "failure_reason": safe_reason(cause),
             "history": messages_to_dict(history),
             "loaded_required_skills": state.get("loaded_required_skills", []),
+            "search_count": state.get("search_count", len(state.get("successful_searches", {}))),
+            "compression_batches": state.get("compression_batches", {}),
             "constraints": constraints_for(state),
         }
 

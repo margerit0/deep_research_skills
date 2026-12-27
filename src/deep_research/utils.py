@@ -192,7 +192,9 @@ def deduplicate_search_results(search_results: List[dict]) -> dict:
 
     for response in search_results:
         for result in response['results']:
-            url = result['url']
+            url = result.get("url")
+            if not isinstance(url, str) or not url:
+                continue
             if url not in unique_results:
                 unique_results[url] = result
 
@@ -237,7 +239,9 @@ def format_search_output(summarized_results: dict) -> str:
         if result.get("retrieval") == "specified_url":
             formatted_output += "RETRIEVAL: specified_url\n"
         formatted_output += "\n"
-        formatted_output += f"SUMMARY:\n{result['content']}\n\n"
+        # A quoted search receipt inside a page must not create another source.
+        content = re.sub(r"(?m)^--- SOURCE (?=\d+: )", " --- SOURCE ", result["content"])
+        formatted_output += f"SUMMARY:\n{content}\n\n"
         formatted_output += "-" * 80 + "\n"
 
     return formatted_output
@@ -269,8 +273,11 @@ def tavily_search(
     keywords = re.sub(r"\b(?:AND|OR|NOT)\b", " ", keywords)
     if not any(char.isalnum() for char in keywords):
         raise InvalidTavilyQuery("请在查询中加入待核实事实的关键词，并保留原有 site: 限定。")
+    from deep_research.research_budget import remaining_pages, seen_pages, select_pages
+
     if reused := reused_specified_sources(max_results):
-        return format_search_output(process_search_results(deduplicate_search_results(reused)))
+        pages = select_pages(deduplicate_search_results(reused), query, max_results)
+        return format_search_output(process_search_results(pages))
 
     # 对单条查询执行搜索
     search_results = tavily_search_multiple(
@@ -281,11 +288,14 @@ def tavily_search(
     )
 
     # 按 URL 对结果去重，避免重复处理相同内容
-    unique_results = deduplicate_search_results(filter_search_results(search_results))
+    unique_results = select_pages(
+        deduplicate_search_results(filter_search_results(search_results)), query, max_results,
+    )
     if has_source_restriction():
         unique_results.update(deduplicate_search_results(retrieve_specified_sources(
-            max_results - len(unique_results), excluded_urls=unique_results,
+            remaining_pages(max_results) - len(unique_results), excluded_urls=set(unique_results) | seen_pages(),
         )))
+        unique_results = select_pages(unique_results, query, max_results)
 
     # 对结果进行摘要处理
     summarized_results = process_search_results(unique_results)

@@ -7,19 +7,25 @@ streaming a RunnableRetry directly would bypass that retry boundary.
 
 import asyncio
 import logging
+from contextlib import aclosing
 
 import httpx
 from langchain_core.callbacks import BaseCallbackHandler
+from langchain_core.messages import AIMessage
 from langchain_core.runnables.base import RunnableBindingBase
 from langchain_core.runnables.config import ensure_config, merge_configs
 from langchain_openai import ChatOpenAI
 from openai import APIConnectionError, APIError, APIStatusError
 from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 from deep_research.activity_events import CallStatus, observe_runnable_retry, safe_reason
+from deep_research.workflow_contract import message_text
 
 
 GROK_MODEL_ATTEMPTS = 4
 RESEARCH_READ_ATTEMPTS = 4
+COMPRESSION_FIRST_TEXT = 300
+COMPRESSION_ATTEMPT = 480
+COMPRESSION_TOTAL = 720
 TRANSIENT_STREAM_ERROR_CODES = {"timeout", "request_timeout", "overloaded", "server_error", "internal_server_error"}
 
 
@@ -39,43 +45,73 @@ class CompressionLoopGuard(BaseCallbackHandler):
     """Observe only pre-text summary deltas, with a separate window per attempt."""
 
     raise_error = True
-    WINDOW = 8192
-    MAX_PERIOD = WINDOW // 4
+    run_inline = True
+    WINDOWS = (8192, 16384, 32768, 65536, 131072, 262144)
     CHECK_INTERVAL = 512
 
-    def __init__(self):
+    def __init__(self, *, detect_loops=True, on_text=None):
+        self.detect_loops = detect_loops
+        self.on_text = on_text
         self.tail = ""
-        self.since_check = 0
+        self.pending = []
+        self.pending_size = 0
+        self.total = 0
         self.has_text = False
+
+    def _started(self):
+        self.has_text = True
+        self.tail = ""
+        self.pending.clear()
+        if self.on_text:
+            self.on_text()
 
     def on_llm_new_token(self, token, *, chunk=None, **kwargs):
         if self.has_text or chunk is None:
             return
-        blocks = chunk.message.content
+        self.observe_content(chunk.message.content)
+
+    def observe_content(self, blocks):
+        if self.has_text:
+            return
+        if isinstance(blocks, str) and blocks.strip():
+            self._started()
         if not isinstance(blocks, list):
             return
         for block in blocks:
             if not isinstance(block, dict):
                 continue
-            if block.get("type") == "text" and block.get("text"):
-                self.has_text = True
-                self.tail = ""
+            if block.get("type") == "text" and (block.get("text") or "").strip():
+                self._started()
                 return
-            if block.get("type") == "reasoning":
+            if self.detect_loops and block.get("type") == "reasoning":
                 for part in block.get("summary") or []:
                     if isinstance(part, dict) and isinstance(part.get("text"), str):
                         self._observe(part["text"])
 
     def _observe(self, text):
-        self.tail = (self.tail + text)[-self.WINDOW:]
-        self.since_check += len(text)
-        if len(self.tail) < self.WINDOW or self.since_check < self.CHECK_INTERVAL:
-            return
-        self.since_check = 0
-        # Find a candidate period, then verify every character in the overlap.
-        period = self.tail.find(self.tail[:self.MAX_PERIOD], 1, 2 * self.MAX_PERIOD)
-        if period > 0 and self.tail[period:] == self.tail[:-period]:
-            raise IncompleteModelStream("Repeated reasoning without compression text")
+        # Batch small deltas, and never skip an entire window in a large delta.
+        offset = 0
+        while offset < len(text):
+            size = min(len(text) - offset, self.CHECK_INTERVAL - self.pending_size)
+            self.pending.append(text[offset:offset + size])
+            self.pending_size += size
+            offset += size
+            if self.pending_size < self.CHECK_INTERVAL:
+                return
+            self.total += self.pending_size
+            self.tail = (self.tail + "".join(self.pending))[-self.WINDOWS[-1]:]
+            self.pending.clear()
+            self.pending_size = 0
+            for width in self.WINDOWS:
+                if width > len(self.tail):
+                    break
+                if self.total % (width // 16):
+                    continue
+                window = self.tail[-width:]
+                limit = width // 4
+                period = window.find(window[:limit], 1, 2 * limit)
+                if period > 0 and window[period:] == window[:-period]:
+                    raise IncompleteModelStream("Repeated reasoning without compression text")
 
 
 def is_grok_model(model):
@@ -182,10 +218,45 @@ def invoke_with_stream_retry(model, messages, *, compression=False):
                     if guard:
                         config = merge_configs(ensure_config(), {"callbacks": [CompressionLoopGuard()]})
                         request = {**options, "config": config}
-                    return complete_research_message(model, model.invoke(messages, **request))
+                    response = complete_research_message(model, model.invoke(messages, **request))
+                    if compression and not message_text(response.content):
+                        raise IncompleteModelStream("Missing compression text")
+                    return response
             return Retrying(**research_retry_options(status.maximum), before_sleep=status.before_sleep)(read)
         return retry_grok_read(model, lambda: model.invoke(messages, **options))
     return retry_grok_read(model, lambda: complete_grok_message(model, model.invoke(messages, **options)))
+
+
+async def ainvoke_compression(model, messages):
+    """Time the actual streamed request, including quiet or heartbeat-only streams."""
+    status = CallStatus("model", RESEARCH_READ_ATTEMPTS)
+    detect = is_responses_model(model) and is_deepseek_flash_name(model.model_name)
+    loop = asyncio.get_running_loop()
+
+    async def read():
+        with status.reading():
+            start = loop.time()
+            end = start + COMPRESSION_ATTEMPT
+            async with asyncio.timeout_at(min(end, start + COMPRESSION_FIRST_TEXT)) as timer:
+                guard = CompressionLoopGuard(detect_loops=detect, on_text=lambda: timer.reschedule(end))
+                parts, metadata = [], {}
+                async with aclosing(model.astream(messages)) as stream:
+                    async for chunk in stream:
+                        guard.observe_content(chunk.content)
+                        metadata.update(chunk.response_metadata)
+                        if chunk.invalid_tool_calls or chunk.tool_call_chunks:
+                            raise IncompleteModelStream("Unexpected compression tool call")
+                        if chunk.text:
+                            parts.append(chunk.text)
+                response = AIMessage(content="".join(parts), response_metadata=metadata)
+                complete_research_message(model, response)
+                if not message_text(response.content):
+                    raise IncompleteModelStream("Missing compression text")
+                return response
+
+    return await AsyncRetrying(
+        **research_retry_options(status.maximum), before_sleep=status.before_sleep,
+    )(read)
 
 
 async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max_attempts=None):

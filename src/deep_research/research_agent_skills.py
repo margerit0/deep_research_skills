@@ -8,6 +8,7 @@ skills 存放在 ``skills/*.md`` 中，由 ``skills_loader`` 在 import 时扫�
 避免引入 MCP 的子进程 / 异步开销。
 """
 
+import asyncio
 import json
 import logging
 
@@ -20,19 +21,25 @@ from langchain_core.messages import (
     ToolMessage,
 )
 from langchain_core.tools import tool
+from langchain_core.runnables import RunnableLambda
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command
 
 from deep_research.model_config import get_chat_model, get_agent_rate_limiter
-from deep_research.model_transport import invoke_with_stream_retry, is_compatible_model
+from deep_research.compression import batch_id, batches
+from deep_research.model_transport import (
+    COMPRESSION_TOTAL, IncompleteModelStream, ainvoke_compression, invoke_with_stream_retry, is_compatible_model,
+)
 from deep_research.run_configuration import selected_model
 from deep_research.research_events import emit_research_event
+from deep_research.research_budget import (
+    MAX_QUERIES, after_tools, budget_prompt, page_selection, query_count, stage,
+)
 from deep_research.research_tasks import pause_transient_read, save_search_progress
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, requirements_context, source_scope,
 )
 from deep_research.prompts import (
-    compress_research_human_message,
     compress_research_system_prompt,
     research_agent_prompt_with_skills,
 )
@@ -181,7 +188,7 @@ def prepare_requirements(state: ResearcherState) -> Command:
                     "以下是方法论，不是研究证据；其中默认查询、来源和停止策略服从用户要求。\n"
                     + "\n\n".join(bodies), name="loaded_methodology",
         )]
-    return Command(goto="compress_research" if state.get("resume_compression") else "llm_call", update=update)
+    return Command(goto="compress_research" if state.get("resume_compression") else after_tools(state), update=update)
 
 
 DECISION_SEARCH_CHARS = 24000
@@ -218,7 +225,7 @@ def llm_call(state: ResearcherState):
                     content=research_agent_prompt_with_skills.format(
                         date=get_today_str(),
                         skills_index=format_skills_index(),
-                    ) + requirements_context(state)
+                    ) + requirements_context(state) + budget_prompt(state)
                     + "\n先核对已有来源是否覆盖子任务。只针对具体证据缺口或相互矛盾的事实继续搜索，"
                     "不换词重复已解决的问题。证据足够时立即结束检索，说明仍无法核实的限制。"
                 )
@@ -255,6 +262,9 @@ def tool_node(state: ResearcherState):
     tool_outputs = []
     evidence = []
     constraints = constraints_for(state)
+    confirmed = allowed_sources(merge_sources(state.get("sources", [])), constraints)
+    limit, _ = stage(len(confirmed))
+    count = query_count(state)
     for tc in tool_calls:
         name = tc["name"]
         if name == request_user_input.name:
@@ -270,39 +280,52 @@ def tool_node(state: ResearcherState):
         key = _search_key(tc["args"]) if name == "tavily_search" else None
         if key in reusable:
             observation = reusable[key]
+        elif key is not None and (count >= MAX_QUERIES or len(confirmed) >= limit):
+            tool_outputs.append(ToolMessage(
+                name=name, tool_call_id=tc["id"], status="error",
+                content="本阶段检索额度已用完，未执行该查询。请核对现有证据和剩余缺口。",
+            ))
+            continue
         else:
             try:
                 with capture_source_evidence() as captured:
-                    observation = _invoke_tool(name, tc["args"], constraints)
+                    if key is not None:
+                        count += 1
+                        args = dict(tc["args"])
+                        if "max_results" in args:
+                            args["max_results"] = min(3, max(1, int(args["max_results"])))
+                        with page_selection(confirmed, limit - len(confirmed), state.get("user_requirements", "")):
+                            observation = _invoke_tool(name, args, constraints)
+                    else:
+                        observation = _invoke_tool(name, tc["args"], constraints)
             except InvalidTavilyQuery as exc:
                 tool_outputs.append(ToolMessage(content=str(exc), name=name, tool_call_id=tc["id"], status="error"))
                 continue
             evidence.extend(captured)
-            if key is not None and extract_search_sources(message_text(observation)):
+            returned = extract_search_sources(message_text(observation)) if key is not None else []
+            if returned:
                 reusable[key] = observation
                 receipt_key = json.dumps(tc["args"], sort_keys=True)
                 search_results[receipt_key] = observation
                 tool_ids[receipt_key] = tc["id"]
-                confirmed = allowed_sources(merge_sources(
-                    state.get("sources", []),
-                    *[extract_search_sources(message_text(value)) for value in search_results.values()],
-                ), constraints)
+                confirmed = allowed_sources(merge_sources(confirmed, returned), constraints)
                 save_search_progress(confirmed, merge_source_evidence(
                     state.get("source_evidence", []), evidence, sources=confirmed,
-                ), dict(search_results), dict(tool_ids))
+                ), dict(search_results), dict(tool_ids), count)
         tool_outputs.append(ToolMessage(content=observation, name=name, tool_call_id=tc["id"]))
-    sources = merge_sources(state.get("sources", []), *[
-        extract_search_sources(message_text(message.content))
-        for message in tool_outputs if message.name == "tavily_search"
-    ])
-    sources = allowed_sources(sources, constraints)
-    return {"researcher_messages": tool_outputs, "sources": sources, "successful_searches": search_results,
+    return {"researcher_messages": tool_outputs, "sources": confirmed, "successful_searches": search_results,
+            "search_count": count,
             "search_call_ids": tool_ids,
             "source_evidence": merge_source_evidence(
-                state.get("source_evidence", []), evidence, sources=sources)}
+                state.get("source_evidence", []), evidence, sources=confirmed)}
 
 
 def compress_research(state: ResearcherState) -> dict:
+    """Standalone synchronous graph entry."""
+    return asyncio.run(acompress_research(state))
+
+
+async def acompress_research(state: ResearcherState) -> dict:
     """将研究发现压缩为一份简明的总结。
 
     raw_notes 保留 AIMessage 与检索 ToolMessage 供追溯；压缩模型本身只读
@@ -310,7 +333,7 @@ def compress_research(state: ResearcherState) -> dict:
     传给最终写作。压缩失败时保留搜索材料与错误，任务结果保持未完成。
     """
     researcher_messages = state.get("researcher_messages", [])
-    sources = merge_sources(*[
+    sources = merge_sources(state.get("sources", []), *[
         extract_search_sources(message_text(m.content))
         for m in researcher_messages
         if isinstance(m, ToolMessage) and m.name == "tavily_search"
@@ -341,24 +364,34 @@ def compress_research(state: ResearcherState) -> dict:
     unique_results = dict.fromkeys(
         message_text(message.content) for message in researcher_messages
         if isinstance(message, ToolMessage) and message.name in RESEARCH_TOOL_WHITELIST and message.status != "error"
+        and _NO_RESULTS_SENTINEL not in message_text(message.content)
     )
-    messages = (
-        [SystemMessage(content=system_message)]
-        + [HumanMessage(content="研究子任务：" + state.get("research_topic", ""))]
-        + [HumanMessage(content=body) for body in unique_results]
-        + [HumanMessage(content=compress_research_human_message)]
-    )
+    saved = dict(state.get("compression_batches", {}))
+    notes = []
     emit_research_event("compression_started")
     try:
         selected = selected_model("COMPRESSION", compress_model, retry=True)
-        response = invoke_with_stream_retry(selected, messages, compression=True)
+        compatible = is_compatible_model(selected)
+        async with asyncio.timeout(COMPRESSION_TOTAL if compatible else None):
+            for messages in batches(system_message, state.get("research_topic", ""), unique_results):
+                key = batch_id(messages)
+                if key not in saved:
+                    if compatible:
+                        response = await ainvoke_compression(selected, messages)
+                    else:
+                        response = await asyncio.to_thread(invoke_with_stream_retry, selected, messages, compression=True)
+                    note = message_text(response.content)
+                    if not is_research_note(note):
+                        raise IncompleteModelStream("Invalid compression note")
+                    saved[key] = note
+                notes.append(saved[key])
     except Exception as exc:
         log_node_failure(logger, "compress_research", exc)
         if not state.get("accept_partial"):
-            pause_transient_read(state, "compression", exc)
+            pause_transient_read({**state, "compression_batches": saved}, "compression", exc)
         compressed = ""
     else:
-        compressed = message_text(response.content)
+        compressed = "\n\n".join(notes)
 
     errors = list(state.get("research_errors", []))
     if is_research_note(compressed):
@@ -395,7 +428,7 @@ agent_builder_skills = StateGraph(ResearcherState, output_schema=ResearcherOutpu
 agent_builder_skills.add_node("prepare_requirements", prepare_requirements)
 agent_builder_skills.add_node("llm_call", llm_call)
 agent_builder_skills.add_node("tool_node", tool_node)
-agent_builder_skills.add_node("compress_research", compress_research)
+agent_builder_skills.add_node("compress_research", RunnableLambda(compress_research, afunc=acompress_research))
 
 agent_builder_skills.add_edge(START, "prepare_requirements")
 agent_builder_skills.add_conditional_edges(
@@ -406,7 +439,7 @@ agent_builder_skills.add_conditional_edges(
         "compress_research": "compress_research",
     },
 )
-agent_builder_skills.add_edge("tool_node", "llm_call")
+agent_builder_skills.add_conditional_edges("tool_node", after_tools, ["llm_call", "compress_research"])
 agent_builder_skills.add_edge("compress_research", END)
 
 researcher_agent_skills = agent_builder_skills.compile()

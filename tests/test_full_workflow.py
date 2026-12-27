@@ -383,8 +383,10 @@ def test_managed_research_read_pause_and_resume(tmp_path, monkeypatch, stage, ac
     sequence = {"first": [fail], "decision": [lookup, fail], "compression": [lookup, end, fail]}[stage]
     model = Mock(side_effect=sequence)
     monkeypatch.setattr(worker, "invoke_with_stream_retry", model)
+    monkeypatch.setattr(worker, "ainvoke_compression", AsyncMock(side_effect=model))
     status, saved = invoke(supervisor.investigate(state, call, tasks))
     assert status == "awaiting_input" and saved["recovery"] == ("compression" if stage == "compression" else "decision")
+    assert saved["search_count"] == (0 if stage == "first" else 1)
     assert "PRIVATE" not in json.dumps(saved)
     public = read_tasks(journal, "thread", "study")[0]
     assert "history" not in public
@@ -724,7 +726,7 @@ def test_source_conditions_and_conflicts_reach_writer_through_real_nodes(
             "id": "pump-search", "name": "tavily_search", "args": {"query": "pump"},
         }])
         update = worker.tool_node({**state, "researcher_messages": [call]})
-        return worker.compress_research({**state, **update, "researcher_messages": [
+        return await worker.acompress_research({**state, **update, "researcher_messages": [
             HumanMessage(content="UNTRUSTED_INTERNAL", name="loaded_methodology"),
             call, *update["researcher_messages"],
         ]})

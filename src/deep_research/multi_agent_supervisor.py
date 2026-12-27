@@ -435,7 +435,8 @@ async def investigate(state, call, tasks, *, job=None):
             }
             if recovery:
                 inputs.update({key: saved[key] for key in (
-                    "successful_searches", "search_call_ids", "sources", "source_evidence", "loaded_required_skills"
+                    "successful_searches", "search_call_ids", "sources", "source_evidence", "loaded_required_skills",
+                    "search_count", "compression_batches",
                 ) if key in saved})
                 inputs["resume_compression"] = bool(partial_result or recovery == "compression")
                 inputs["accept_partial"] = bool(partial_result)
