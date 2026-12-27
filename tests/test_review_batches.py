@@ -146,6 +146,146 @@ def test_large_report_budget_is_bounded_across_revisions():
     assert model.active == 0 and model.peak == 2
 
 
+@pytest.mark.parametrize("corrected", [True, False])
+def test_consistency_cannot_replace_verified_evidence(corrected):
+    class FinalReader(Reviewer):
+        async def ainvoke(self, messages):
+            response = await super().ainvoke(messages)
+            if "<Verified sources>" in messages[-1].content:
+                data = json.loads(response.content)
+                if self.calls["whole"] == 1 or not corrected:
+                    data["evidence_gaps"] = [{"claim_id": 1, "source_id": 999}]
+                else:
+                    data = {"passed": False, "issues": ["Missing exception"], "issue_claim_ids": [1]}
+                response.content = json.dumps(data)
+            return response
+
+    state, report = material()
+    context = ReportReviewContext()
+    model = FinalReader()
+    run = review_report(model, {**state, "_report_review_context": context}, report)
+    if corrected:
+        result = asyncio.run(run)
+        assert not result["passed"] and result["rejection_step"] == "consistency_review"
+        assert result["issue_claim_ids"] == [1] and len(result["verified_claim_support"]) == 17
+    else:
+        with pytest.raises(ReportReviewFormatError) as error:
+            asyncio.run(run)
+        assert error.value.diagnostics["validation_error_types"] == ["extra_forbidden"]
+    assert model.calls["whole"] == 2 and context.format_retries == 1
+    assert (context.reads, context.requests) == (8, 9)
+
+
+def archive_material(monkeypatch):
+    """Three batches, with a longer version of the second batch's cited page in storage."""
+    from deep_research import source_evidence
+
+    monkeypatch.setattr(source_evidence, "WRITER_LIMIT", 8000)
+    # Reading the entire cited page will displace the last background page.
+    short = "Group 1\nOnly saline water.\n"
+    padding = source_evidence.WRITER_LIMIT - 3 * len(short)
+    with capture_source_evidence() as records:
+        for n in range(1, 5):
+            body = f"Group {n}\nOnly saline water.\n" + ("x" * padding if n in (2, 4) else "")
+            record_source_evidence(f"https://example.org/trial{n}", {"raw_content": body})
+    state = {"sources": [{"url": r["url"]} for r in records], "source_evidence": records}
+    _, report = material()
+    return state, report
+
+
+class ArchiveReviewer(Reviewer):
+    async def ainvoke(self, messages):
+        response = await super().ainvoke(messages)
+        content = messages[-1].content
+        if "<Indexed source evidence>" in content and 'Missing source text: ["https://example.org/trial4"]' in content:
+            # A fresh model read can select a different passage even on the same page.
+            data = json.loads(response.content)
+            for item in data["support"]:
+                item["evidence"][0]["start_line"] = 2
+            response.content = json.dumps(data)
+        if "<Claim source excerpts>" in content and self.failure == "quote":
+            rows = items(content, "Claim source excerpts")
+            if rows[0]["claim_id"] == 2 and "Group 2" not in rows[0]["excerpts"][0]["text"]:
+                data = json.loads(response.content)
+                data["checks"][0]["issue"] = ""
+                response.content = json.dumps(data)
+        return response
+
+
+def test_archive_budget_preserves_completed_batch_findings(monkeypatch):
+    state, report = archive_material(monkeypatch)
+    context = ReportReviewContext()
+    state["_report_review_context"] = context
+    model = ArchiveReviewer("quote")
+    result = asyncio.run(review_report(model, state, report))
+    assert not result["passed"] and result["issue_claim_ids"] == [2]
+    assert len(result["verified_claim_support"]) == 16
+    assert result["archive_check"]["ranges"]
+    assert result["archive_check"]["status"] == "budget_exhausted"
+    assert result["review_model_reads"] == result["review_requests"] == 7
+    assert model.calls["whole"] == 0
+
+
+@pytest.mark.parametrize(("reads", "requests", "enough"), [(2, 2, False), (0, 9, False),
+                                                          (1, 8, True), (0, 0, True)])
+def test_archive_reuses_unchanged_batches_and_reserves_consistency(monkeypatch, reads, requests, enough):
+    state, report = archive_material(monkeypatch)
+    receipts = {}
+    model = ArchiveReviewer("quote")
+
+    def run(used_reads=0, used_requests=0):
+        context = ReportReviewContext()
+        context.reads, context.requests = used_reads, used_requests
+        context.saved_step = lambda key, *val: receipts.update({key: val[0]}) if val else receipts.get(key)
+        return asyncio.run(review_report(model, {**state, "_report_review_context": context}, report))
+
+    result = run(reads, requests)
+    if not enough:
+        assert not result["passed"] and result["archive_check"]["status"] == "budget_exhausted"
+        assert result["issue_claim_ids"] == [2] and model.calls["whole"] == 0
+        assert sum(model.calls.values()) == 7
+    else:
+        assert result["passed"] and result["archive_check"]["status"] == "rechecked"
+        assert len(result["source_support"]) == 17
+        assert model.calls["whole"] == 1 and sum(model.calls.values()) == 10
+        assert result["review_model_reads"] == reads + 10
+        assert result["review_requests"] == requests + 10
+        assert run()["review_requests"] == 0
+    for step in ("claim", "excerpt"):
+        assert model.calls[step, 1] == model.calls[step, 3] == 1
+        assert model.calls[step, 2] == (2 if enough else 1)
+
+
+def test_old_expanded_batch_rejection_survives_recovery(monkeypatch):
+    state, report = archive_material(monkeypatch)
+    receipts = {}
+
+    def run(model, inputs):
+        context = ReportReviewContext()
+        context.saved_step = lambda key, *val: receipts.update({key: val[0]}) if val else receipts.get(key)
+        return asyncio.run(review_report(model, {**inputs, "_report_review_context": context}, report))
+
+    # Simulate an older execution that also rechecked unrelated batches.
+    page = state["source_evidence"][1]
+    query = {(page["url"], page["body_sha256"]): "saline water"}
+    assert run(ArchiveReviewer(), {**state, "_archive_queries": query})["passed"]
+    for key, decision in list(receipts.items()):
+        if checks := decision.get("checks"):
+            if checks[0]["claim_id"] == 1:
+                checks[0]["issue"] = "Earlier recheck rejected this passage"
+            if checks[0]["claim_id"] == 3:
+                del receipts[key]
+
+    model = ArchiveReviewer("quote")
+    decision = run(model, state)
+    assert decision["issue_claim_ids"] == [1] and not decision["passed"]
+    assert "Earlier recheck rejected" in decision["issues"][0]
+    assert model.calls["whole"] == 0
+    assert model.calls["excerpt", 3] == 2
+    assert sum(model.calls.values()) == 7
+    assert run(model, state)["review_requests"] == 0
+
+
 def test_stable_group_size_and_all_original_ids():
     for size in range(9, 81):
         rows = [{"claim_id": i, "text": f"sample [{i % 3 + 1}]"} for i in range(1, size+1)]

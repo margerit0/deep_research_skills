@@ -384,6 +384,39 @@ def test_unconsumed_source_or_invalid_range_fails_with_safe_diagnostics(start, e
     assert "PRIVATE_CANDIDATE" not in str(caught.value) + json.dumps(caught.value.diagnostics)
 
 
+@pytest.mark.parametrize("corrected", [True, False])
+def test_completed_out_of_bounds_selection_gets_one_bounded_correction(corrected):
+    def decision(end):
+        return AIMessage(content=json.dumps({
+            "passed": True, "issues": [],
+            "support": [{"claim_id": 1, "evidence": [passage(1, end)]}],
+            "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
+        }), response_metadata={"finish_reason": "stop"})
+
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(selection_payload())), decision(4), decision(2 if corrected else 4),
+        excerpt_checks(1),
+    ]))
+    context = ReportReviewContext()
+    saved = {}
+    context.saved_step = lambda key, *val: saved.update({key: val[0]}) if val else saved.get(key)
+    run = review_report(model, {**review_state(), "_report_review_context": context}, "Measured gain.")
+    if corrected:
+        result = asyncio.run(run)
+        assert result["passed"] and context.requests == 4 and context.reads == 3
+        assert result["source_support"][0]["evidence"][0]["end"] == len("Measured gain was 3%\nonly in saline water.\n")
+    else:
+        with pytest.raises(ReportReviewFormatError) as error:
+            asyncio.run(run)
+        assert error.value.diagnostics["visible_line_count"] == 3
+        assert context.requests == 3 and context.reads == 2
+    assert context.format_retries == 1
+    assert all(p["end_line"] <= 3 for row in saved.values() for x in row.get("support", []) for p in x["evidence"])
+    initial, retry = (call.args[0] for call in model.ainvoke.await_args_list[1:3])
+    assert initial[-1].content == retry[-1].content
+    assert "Source 1" in retry[0].content and "3 行" in retry[0].content
+
+
 def test_condition_and_claim_anchors_use_their_own_source_views(monkeypatch):
     state = review_state()
     url = "https://z.test/results"

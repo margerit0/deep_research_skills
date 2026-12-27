@@ -1031,6 +1031,41 @@ def test_budget_recovery_audits_saved_revised_draft_without_generation(harness, 
     full.review_report.assert_awaited_once()
 
 
+@pytest.mark.parametrize("damage", [None, "same_run", "wrong_turn", "missing", "unrelated_edit", "prior_hash", "config"])
+def test_restore_local_repair_only_from_matching_history(harness, monkeypatch, damage):
+    from tests.test_report_repair import DRAFT, UPDATED, material, refusal
+    from deep_research.report_review import review_record
+
+    prior = refusal(verified_claim_support=[{"claim_id": 1}])
+    interrupted = review_record(UPDATED, "revision", {
+        "status": "unavailable", "revision_of_report_sha256": prior["report_sha256"],
+    })
+    state = {**material(), "active_research_id": "r", "active_turn_id": "turn",
+             "report_reviews": [prior, interrupted, interrupted], "effective_config": {"id": 1}}
+    record = {"research_id": "r", "configuration": {"id": 2 if damage == "config" else 1},
+              "attempts": [{"run_id": "old", "attempt_id": "writing"},
+                           {"run_id": "revision", "attempt_id": "failed", "parent_run_id": "old"}]}
+
+    class Journal:
+        def get(self, thread, turn):
+            return record if (thread, turn) == ("thread", "turn") else None
+
+    monkeypatch.setattr(full, "get_submission_journal", Journal)
+    monkeypatch.setattr(full, "load_report_candidate", lambda identity, _attempt, _review:
+                        DRAFT if identity.run_id == "old" and damage != "missing" else None)
+    if damage == "wrong_turn":
+        state["active_turn_id"] = "another"
+    if damage == "prior_hash":
+        prior["report_sha256"] = "0" * 64
+    candidate = UPDATED.replace("第一项", "其他") if damage == "unrelated_edit" else UPDATED
+    parent = {"run_id": "old"} if damage == "same_run" else {"run_id": "revision", "parent_run_id": "old"}
+    restored = full.restore_claim_revision(state, "thread", parent, candidate)
+    if damage in (None, "same_run"):
+        assert list(restored[0].spans) == [2] and restored[1] == prior
+    else:
+        assert restored is None
+
+
 @pytest.mark.parametrize("accepted,loop", [(True, False), (False, False), (True, True)])
 def test_explicit_revision_reuses_saved_draft_and_audits_new_text(harness, monkeypatch, accepted, loop):
     from deep_research.report_review import review_record
@@ -1150,6 +1185,152 @@ def test_explicit_local_repair_replay_and_failure_keep_original(harness, monkeyp
             assert replayed["final_report"] == UPDATED
     assert harness.writer.await_count == (2 if mode == "loop" else 1)
     harness.researcher.assert_not_awaited()
+
+
+@pytest.mark.parametrize("mode", ["original", "consistency", "wrong_source", "tampered", "second_write_failed"])
+def test_explicit_revision_completes_two_local_audits_without_replaying_writes(harness, monkeypatch, mode):
+    from deep_research.report_review import review_record, review_report
+    from tests.test_report_repair import edits
+    from tests.test_review_batches import Reviewer, material
+
+    state, draft = material()
+    initial = invoke(review_report(Reviewer(), state, draft))
+    previous = review_record(draft, "old", {
+        "status": "completed", "passed": False, "issues": ["First issue", "Second issue"],
+        "issue_claim_ids": [1, 4], "source_conditions": initial["source_conditions"],
+        "verified_claim_support": [p for p in initial["source_support"] if p["claim_id"] not in (1, 4)],
+    })
+    state.update(active_research_id="r", research_status="partial", research_phase="writing",
+                 supervisor_status="partial", report_reviews=[previous], notes=["Saved notes"],
+                 research_errors=[{"code": "researcher_failed", "node": "supervisor_subgraph",
+                                   "task_id": "failed", "follow_up_task_ids": ["later"]}],
+                 research_events=[
+                     {"task_id": task, "turn_id": "turn", "research_id": "r", "round": n,
+                      "topic": "Saline water", "kind": kind}
+                     for n, task, outcome in [(1, "failed", "failed"), (2, "later", "completed")]
+                     for kind in ("delegated", outcome)
+                 ])
+    state["source_evidence"][1]["task_uses"] = [{"consumer_turn_id": "turn", "consumer_task_id": "later"}]
+    saved = {}
+
+    def store(_state, candidate):
+        def step(key, value=None):
+            if value is None:
+                return saved.get((candidate, key))
+            if (candidate, key) in saved:
+                return False
+            saved[candidate, key] = value
+            return True
+        return step
+
+    reviewer = Reviewer()
+    writes = []
+    second = 2 if mode in ("consistency", "wrong_source") else 4
+
+    async def answer(messages):
+        content = messages[-1].content
+        if content.startswith('{"targets"'):
+            targets = [row["claim_id"] for row in json.loads(content)["targets"]]
+            writes.append(targets)
+            if len(writes) == 2 and mode == "second_write_failed":
+                return AIMessage(content="{}")
+            return AIMessage(content=edits(*[
+                (cid, f"Saline water only, edit {len(writes)} for sample {cid}[{(cid - 1) % 3 + 1}].")
+                for cid in targets
+            ]))
+        response = await reviewer.ainvoke(messages)
+        data = json.loads(response.content)
+        if "<Verified sources>" in content:
+            assert '"later": [2, 5, 8, 11, 14, 17]' in messages[0].content
+            if len(writes) == 1:
+                data = {"passed": False, "issues": ["Omitted a condition"], "issue_claim_ids": [2]}
+            else:
+                data["task_coverage"] = [{"task_id": "failed", "follow_up_task_id": "later",
+                                          "claim_ids": [3 if mode == "wrong_source" else 5]}]
+        if "checks" in data and len(writes) == 1 and second == 4:
+            data["checks"][-1]["issue"] = "One issue remains"
+        response.content = json.dumps(data)
+        return response
+
+    monkeypatch.setattr(full, "report_review_step_store", store)
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: draft)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.side_effect = review_report
+    harness.writer.side_effect = answer
+    args = state, "thread", {"run_id": "old", "attempt_id": "start"}, {"run_id": "recover"}
+    result = invoke(full.retry_report_review(*args))
+    assert writes == [[1, 4], [second]]
+    first = result["report_reviews"][1]
+    assert first["revision_of_report_sha256"] == previous["report_sha256"]
+    assert first["repaired_claim_ids"] == [1, 4] and first["issue_claim_ids"] == [second]
+    if mode == "second_write_failed":
+        assert not result.get("final_report") and result["research_status"] == "partial"
+        assert first["revision_failure"]["error_type"] == "InvalidClaimRepair"
+        assert result["report_reviews"][-1] == first
+        return
+    last = result["report_reviews"][-1]
+    assert last["revision_of_report_sha256"] == first["report_sha256"]
+    assert last["repaired_claim_ids"] == [second] and len(last["reused_claim_ids"]) == 16
+    assert last["passed"] and len(last["source_support"]) == 17
+    assert last["review_model_reads"] == (6 if second == 2 else 5)
+    assert result["research_status"] == ("partial" if mode == "wrong_source" else "succeeded")
+    assert bool(result["research_errors"]) == (mode == "wrong_source")
+    assert result["report_writing_attempt_id"] == last["writing_attempt_id"] != first["writing_attempt_id"]
+    if mode == "tampered":
+        receipt = next(v for (_, key), v in saved.items() if key.endswith(":remaining:finished"))
+        receipt["parent_sha256"] = "0" * 64
+    calls = harness.writer.await_count
+    replay = invoke(full.retry_report_review(*args))
+    assert harness.writer.await_count == calls
+    harness.researcher.assert_not_awaited()
+    if mode == "tampered":
+        assert not replay.get("final_report")
+        assert replay["report_reviews"][-1]["revision_failure"]["reason"] == "report_revision_changed"
+    else:
+        assert replay["final_report"] == result["final_report"]
+
+
+@pytest.mark.parametrize("stop", [
+    "unchanged", "new_target", "global", "unverified", "reads", "requests", "time", "loop",
+])
+def test_explicit_revision_stops_before_unjustified_second_write(harness, monkeypatch, stop):
+    from deep_research.review_stream import ROUND_SECONDS
+    from tests.test_report_repair import URL, edits, material, refusal
+
+    draft = "第一项 [1]。 第二项 [1]。 第三项 [1]。\n### 来源\n[1] " + URL
+    previous = refusal(draft, issues=["First issue", "Second issue"], issue_claim_ids=[1, 2])
+    state = {**material(), "active_research_id": "r", "active_turn_id": "t",
+             "report_reviews": [previous], "notes": ["Saved notes"]}
+    saved = {}
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: (
+        lambda k, v=None: saved.setdefault(k, v) if v is not None else saved.get(k)
+    ))
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: draft)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    output = AIMessage(content=edits((1, "改正第一项 [1]。"), (2, "改正第二项 [1]。")))
+    harness.writer.side_effect = [full.RepeatedModelReasoning("loop"), output] if stop == "loop" else [output]
+
+    async def audit(_writer, current, candidate, **kwargs):
+        context = current["_report_review_context"]
+        if stop == "reads":
+            context.reads = context.read_limit - 2
+        if stop == "requests":
+            context.requests = context.request_limit - 2
+        if stop == "time":
+            context.elapsed = ROUND_SECONDS
+        ids = {"unchanged": [1, 2], "global": [0], "new_target": [3], "unverified": [3]}.get(stop, [2])
+        return {"passed": False, "issues": [f"Missing {i}" for i in ids], "issue_claim_ids": ids,
+                "review_batches": 1, "reused_claim_ids": [] if stop == "unverified" else [3],
+                **({"rejection_step": "consistency_review"} if stop == "unverified" else {})}
+
+    full.review_report.side_effect = audit
+    result = invoke(full.retry_report_review(state, "thread", {"run_id": "old", "attempt_id": "start"},
+                                            {"run_id": "recovery"}))
+    assert result["research_status"] == "partial" and not result.get("final_report")
+    assert len(result["report_reviews"]) == 2 and "revision_failure" not in result["report_reviews"][-1]
+    assert harness.writer.await_count == (2 if stop == "loop" else 1)
+    assert not any(":remaining:" in key for key in saved)
+    full.review_report.assert_awaited_once()
 
 
 def test_continue_scope_repair_reuses_legacy_review_and_requires_full_audit(harness, monkeypatch):

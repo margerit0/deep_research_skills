@@ -215,3 +215,28 @@ def plan_claim_revision(state, candidate, review):
     messages = [SystemMessage(content=prompt), HumanMessage(content=json.dumps(data, ensure_ascii=False))]
     ranges = [{k: row[k] for k in ("url", "body_sha256", "start", "end")} for row in selected]
     return ClaimRevision(candidate, spans, messages, review.get("verified_claim_support", []), ranges)
+
+
+def plan_remaining_revision(state, candidate, review, previous, repair):
+    """Spend the last write only on a smaller, fully located set of defects."""
+    if (review["report_sha256"] == previous["report_sha256"]
+            or len(set(review["issues"])) >= len(set(previous["issues"]))):
+        return None
+    context = state["_report_review_context"]
+    batches = review.get("review_batches", 0)
+    required = 2 * batches + 1 if batches else 1 + int(not context.excerpts_reviewed)
+    if not context.can_review(required):
+        return None
+    remaining = plan_claim_revision(state, candidate, review)
+    if not remaining:
+        return None
+    if remaining.spans.keys() < repair.spans.keys():
+        return remaining
+    # A rejected batch stopped the earlier audit before it could check the
+    # whole report. A newly discovered omission must be explicitly located
+    # by the consistency reader on a claim with fully revalidated evidence.
+    if (review.get("rejection_step") == "consistency_review" and len(review["issues"]) == 1
+            and review.get("issue_claim_ids") == list(remaining.spans)
+            and remaining.spans.keys() <= set(review.get("reused_claim_ids", []))):
+        return remaining
+    return None

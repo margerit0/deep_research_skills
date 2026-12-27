@@ -134,12 +134,17 @@ class LocatedDecision(ReviewDecision):
     )
 
 
-class ConsistencyDecision(LocatedDecision):
+class ConsistencyDecision(ReviewDecision):
+    """The final reader judges the verified report, not new evidence locations."""
+
+    issue_claim_ids: list[Annotated[int, Field(ge=0, le=80)]] = Field(default_factory=list, max_length=12)
     condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
     task_coverage: list[TaskCoverage] = Field(default_factory=list, max_length=32)
 
 
-class GroundedReviewDecision(ConsistencyDecision):
+class GroundedReviewDecision(LocatedDecision):
+    condition_coverage: list[ConditionCoverage] = Field(default_factory=list, max_length=8)
+    task_coverage: list[TaskCoverage] = Field(default_factory=list, max_length=32)
     support: list[ClaimSupport] = Field(default_factory=list, max_length=80)
 
 
@@ -219,6 +224,10 @@ class ReportReviewContext:
     @property
     def request_limit(self):
         return MAX_REVIEW_REQUESTS + self.batch_allowance
+
+    def can_review(self, steps):
+        return (self.reads + steps <= self.read_limit and self.requests + steps <= self.request_limit
+                and self.elapsed < review_stream.ROUND_SECONDS)
 
     def save_step(self, call=None, *, checked=()):
         if call is None:
@@ -488,13 +497,31 @@ class ReportReviewRequestError(ValueError):
         super().__init__("Report review SDK read failed; no decision is available")
 
 
-async def read_review_json(model, schema, prompt, content, context, *, repair_missing_correction=False, call=None,
-                           evidence_identity=None):
+def _review_input(schema, prompt, content, evidence_identity=None):
     prompt = build_json_fallback_prompt(schema, prompt, disable_thinking=False)
     inputs = [schema.__name__, prompt, content]
     if evidence_identity:
         inputs.append(evidence_identity)
     key = hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+    return prompt, key
+
+
+def out_of_bounds_review(diagnostics):
+    """Recognize a bad line selection within a known source, including saved reviews."""
+    if diagnostics.get("validation_error_types") != ["invalid_source_range"]:
+        return False
+    values = [diagnostics.get(k) for k in (
+        "source_id", "source_count", "start_line", "end_line", "visible_line_count",
+    )]
+    if not all(type(n) is int and n > 0 for n in values):
+        return False
+    source, count, start, end, lines = values
+    return source <= count and not start <= end <= lines
+
+
+async def read_review_json(model, schema, prompt, content, context, *, repair_missing_correction=False, call=None,
+                           evidence_identity=None, claim_evidence=None):
+    prompt, key = _review_input(schema, prompt, content, evidence_identity)
     independent = call is None
     if independent:
         context.pending_step = None
@@ -552,6 +579,12 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
             raise ReportReviewFormatError(raw, finish_reason, sorted({
                 error["type"] for error in errors
             }), validation=safe_validation_errors(schema, errors)) from None
+        # Check while this logical step still owns the format retry. Never
+        # clamp the range, cache invalid positions, or infer a nearby quote.
+        if claim_evidence and finish_reason == "stop" and decision.passed and not decision.issues:
+            for item in decision.support:
+                for passage in item.evidence:
+                    source_anchor(passage, claim_evidence, raw, finish_reason)
         return decision, raw, finish_reason
 
     try:
@@ -562,10 +595,22 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
         ]
         if context.format_retries:
             raise
-        if exc.diagnostics["validation_error_types"] == ["json_invalid"]:
+        if schema is ConsistencyDecision and exc.diagnostics["validation_error_types"] == ["extra_forbidden"]:
+            instruction = (
+                "上次包含不属于整稿复核的字段。只输出 passed、issues、warnings、suggestions、"
+                "issue_claim_ids、condition_coverage、task_coverage。实质问题保留在 issues，勿另给定位表。"
+            )
+        elif exc.diagnostics["validation_error_types"] == ["json_invalid"]:
             instruction = (
                 "上一次输出无法解析为 JSON。重新核对相同输入，只返回一个符合 schema 的完整 JSON 对象。"
                 "检查引号、转义、逗号和闭合括号。简明填写各项，不省略必要依据，不附加解释。"
+            )
+        elif out_of_bounds_review(exc.diagnostics):
+            info = exc.diagnostics
+            instruction = (
+                f"上一次所选的 Source {info['source_id']} 行号超界。此来源只有第 1 至 "
+                f"{info['visible_line_count']} 行。重新定位所有断言，只使用各自 Source 下实际标出的行号。"
+                "禁止将越界行改成末行凑数。找不到依据时拒绝并指出缺口。返回完整决定。"
             )
         elif repair_missing_correction and missing_correction:
             instruction = (
@@ -863,7 +908,27 @@ async def review_report(model, state, report, *, supplement=None):
 
 async def _review_with_archive(model, state, report, supplement, context):
     evidence = report_evidence(state, report)
-    result = await _audit_candidate(model, state, report, evidence, context, supplement)
+    if repair := state.get("_claim_repair"):
+        # A previous archive lookup may have supplied an earlier or later
+        # passage on an unchanged page. Bring it back under the same text
+        # budget before deciding which claims actually need a new review.
+        claims = report_claims(report)
+        queries = {}
+        for cid, proof in repair.reusable(report, claims, {"sources": state.get("source_evidence", [])}).items():
+            for anchor in proof["evidence"]:
+                try:
+                    source_excerpt(anchor, evidence)
+                except ValueError:
+                    key = anchor["url"], anchor["body_sha256"]
+                    queries[key] = queries.get(key, "") + " " + claims[cid - 1]["text"]
+        if queries:
+            protected = (supplement["url"], supplement["body_sha256"]) if supplement else None
+            evidence = report_evidence({**state, "_archive_queries": queries, "_protected_source": protected}, report)
+    # Local to this draft. Only fully checked batches can keep their original
+    # input when an archive lookup displaces unrelated background pages.
+    checked_batches = {}
+    result = await _audit_candidate(model, state, report, evidence, context, supplement,
+                                    checked_batches=checked_batches)
     if result["passed"] or not evidence["sources"] or result.get("supplemental_correction"):
         return result
 
@@ -897,16 +962,16 @@ async def _review_with_archive(model, state, report, supplement, context):
         key = item["url"], item["body_sha256"]
         if key in queries and (item["start"] < previous[key]["start"] or item["end"] > previous[key]["end"]):
             ranges.append({k: item[k] for k in ("url", "body_sha256", "start", "end")})
-    budget = 1 + int(not context.excerpts_reviewed)
     if not ranges:
         status = "no_additional_context"
-    elif context.reads + budget > context.read_limit or context.requests + budget > context.request_limit:
-        status = "budget_exhausted"
     else:
-        # Re-evaluate every claim and all original conditions. A matching
-        # keyword alone is never sufficient evidence to override a rejection.
-        result = await _audit_candidate(model, state, report, expanded, context, supplement)
-        status = "rechecked"
+        # A recheck is optional. Never replace a completed rejection and its
+        # repair targets with an unavailable decision for lack of steps.
+        rechecked = await _audit_candidate(model, state, report, expanded, context, supplement,
+                                           checked_batches=checked_batches, rechecking=True)
+        status = "rechecked" if rechecked is not None else "budget_exhausted"
+        if rechecked is not None:
+            result = rechecked
     result["archive_check"] = {"status": status, "ranges": ranges}
     return result
 
@@ -916,22 +981,60 @@ def _merge_notes(decisions, key):
 
 
 async def _audit_groups(model, context, groups, report, evidence, task_replies, supplemental_ids,
-                        claim_prompt, final_prompt, condition_locations, substantive, reused):
+                        claim_prompt, final_prompt, condition_locations, substantive, reused,
+                        checked_batches, rechecking, follow_ups):
     """Check provenance and actual excerpts independently, then audit cross-batch meaning."""
     count = len(groups)
     schema = SupplementBatchDecision if supplemental_ids else BatchDecision
     candidate = "\n<Candidate report>\n" + report + "\n</Candidate report>"
 
+    prompt = claim_prompt + (
+        "\n本次只核验本批 Claims to check 里的断言，保留原编号。整稿仅供理解上下文。"
+        "遗漏、全文矛盾、条件和任务覆盖由最后一步单独检查。不得为本批以外的断言提供依据或修正。"
+    )
+
+    def batch_input(claims, selected):
+        # Compare the actual windows, including source IDs and absolute offsets.
+        # The report and task replies are fixed for this one archive lookup.
+        return (prompt, claims, supplemental_ids,
+                [(i, evidence["sources"][i - 1]) for i in sorted(selected)])
+
+    def content(view, claims, selected):
+        return (indexed_evidence_context(view, selected) + candidate + "\n<Claims to check>\n"
+                + json.dumps(claims, ensure_ascii=False) + "\n</Claims to check>")
+
+    views = {}
+    if rechecking:
+        # Each changed batch may need both a claim and an excerpt read.
+        # Reserve the final consistency read even if the first audit failed
+        # before reaching it. The source selection has already been checked.
+        required = 2 * count + 1
+        for index, (claims, selected) in enumerate(groups, 1):
+            if index not in checked_batches:
+                continue
+            original, previous, claim_key, excerpt_key = checked_batches[index]
+            if original != batch_input(claims, selected):
+                continue
+            if previous["missing_source_text"] != evidence["missing_source_text"]:
+                # Older runs may already have reviewed the expanded view.
+                # Keep those findings, including rejections, on recovery.
+                _, key = _review_input(schema, prompt, content(evidence, claims, selected))
+                if context.saved_step(key) is not None:
+                    required -= 1  # The corresponding excerpt may still be missing.
+                    continue
+            if context.saved_step(claim_key) is not None and (
+                    not excerpt_key or context.saved_step(excerpt_key) is not None):
+                views[index] = previous
+                required -= 2
+        if not context.can_review(required):
+            return None
+
     async def check(index, claims, selected):
         ids = {row["claim_id"] for row in claims}
         call = ReviewCall(context.progress, "claim_review", index, count)
         decision, raw, finish = await read_review_json(
-            model, schema, claim_prompt + (
-                "\n本次只核验本批 Claims to check 里的断言，保留原编号。整稿仅供理解上下文。"
-                "遗漏、全文矛盾、条件和任务覆盖由最后一步单独检查。不得为本批以外的断言提供依据或修正。"
-            ), indexed_evidence_context(evidence, selected) + candidate + "\n<Claims to check>\n"
-            + json.dumps(claims, ensure_ascii=False) + "\n</Claims to check>", context,
-            repair_missing_correction=bool(supplemental_ids), call=call,
+            model, schema, prompt, content(views.get(index, evidence), claims, selected), context,
+            repair_missing_correction=bool(supplemental_ids), call=call, claim_evidence=evidence,
         )
         if decision.passed != (not decision.issues):
             raise ReportReviewFormatError(raw, finish, ["inconsistent_decision"])
@@ -967,14 +1070,17 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         context.save_step(call, checked=[item["claim_id"] for item in proof if item.get("task_replies")])
         rejected = release_decision_excerpt_issues(claims, proof, evidence, complete=True)
         notes = {"warnings": decision.warnings, "suggestions": decision.suggestions}
+        excerpt_call = ReviewCall(context.progress, "excerpt_review", index, count)
         rejected.update(await review_source_excerpts(
             model, claims, proof, evidence, context, notes,
-            call=ReviewCall(context.progress, "excerpt_review", index, count),
+            call=excerpt_call,
         ))
         if rejected:
             decision.passed = False
             decision.issues = list(rejected.values())
             decision.issue_claim_ids = list(rejected)
+        elif not rechecking and context.saved_step:
+            checked_batches[index] = batch_input(claims, selected), evidence, call.cache_key, excerpt_call.cache_key
         return decision, proof, rejected
 
     results = await run_batches(groups, check)
@@ -1010,12 +1116,24 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         raise ReportReviewFormatError("", "stop", ["incomplete_claim_support"])
     used = {n for ids in verified.values() for n in ids}
     source_urls = {i: item["url"] for i, item in enumerate(evidence["sources"], 1) if i in used}
+    if follow_ups:
+        eligible = {}
+        for cid, sources in sorted(verified.items()):
+            for task in sorted({task for n in sources for task in follow_ups.get(n, [])}):
+                eligible.setdefault(task, []).append(cid)
+        final_prompt += (
+            "\n各 follow_up_task_id 实际参与取证且已通过核验的断言编号如下。"
+            "逐项检查原失败范围。确认补齐时，task_coverage 的 claim_ids 仅从该任务下选取有代表性的编号，"
+            "包括复用的断言。列表只证明来源归属，不能单独证明覆盖。\n" + json.dumps(eligible)
+        )
     decision, raw, finish = await read_review_json(
         model, ConsistencyDecision, final_prompt + (
             "\n分批断言与实际引用已复核。最终检查全文自洽、跨段矛盾、遗漏、用户问题、条件及任务覆盖。"
             "Verified sources 是断言编号到已核验 Source 编号的映射，空列表表示用户补答。"
             "Source URLs 按同一编号列出实际出处。不得扩大各项依据或以任务标题新增要求。"
-            "无需重复输出 support。问题按原编号定位，全文问题填 0。"
+            "各断言的摘录已独立逐项核查，本步仅判断整稿是否满足原始用户问题和条件，不重新选择来源行。"
+            "若整稿存在严重问题，写入 issues，issue_claim_ids 按断言原编号一一定位，全文问题填 0。"
+            "只输出 schema 定义的字段。不要输出 support 或 evidence_gaps。"
         ), candidate + "\n<Claims to check>\n" + json.dumps(substantive, ensure_ascii=False)
         + "\n</Claims to check>\n<Source decision conditions>\n" + json.dumps(condition_locations, ensure_ascii=False)
         + "\n</Source decision conditions>\n<Verified sources>\n" + json.dumps(verified)
@@ -1030,7 +1148,7 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
     return combined, raw, finish, proof, {}
 
 
-async def _audit_candidate(model, state, report, evidence, context, supplement):
+async def _audit_candidate(model, state, report, evidence, context, supplement, *, checked_batches, rechecking=False):
     independent = report_evidence(state)
     task_replies = state.get("_report_task_replies", [])
     public_grounded = bool(state.get("source_evidence"))
@@ -1044,9 +1162,11 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         claims[target - 1]["text"] = original[label - 1]["text"] + " " + original[target - 1]["text"]
     repair = state.get("_claim_repair")
     reused = repair.reusable(report, claims, evidence) if repair else {}
-    for label, target in links.items():
+    for label in links:
         reused.pop(label, None)
-        reused.pop(target, None)
+    # ClaimRevision.reusable checks the combined heading + text hash and
+    # every original anchor. Keep that exact proof immutable in the prior review.
+    reused = {cid: dict(item) for cid, item in reused.items()}
     notes = {row["claim_id"]: {
         "claim_id": row["claim_id"], "claim_sha256": hashlib.sha256(row["text"].encode()).hexdigest(),
         "scope_note": True, "evidence": [],
@@ -1066,9 +1186,15 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         if supplement and (item["url"], item["body_sha256"]) == (supplement["url"], supplement["body_sha256"])
     ]
     groups = []
-    if len(pending) > BATCH_SIZE:
+    if len(pending) > BATCH_SIZE or (pending and reused and len(substantive) > BATCH_SIZE):
         groups = plan_batches(pending, _numbered_sources(report), evidence["sources"], supplemental_ids)
+        # A long draft with a single outstanding batch still has a separate
+        # consistency step. Use the maximum across drafts, never their sum.
         context.batch_allowance = max(context.batch_allowance, 2 * len(groups))
+    elif rechecking:
+        budget = 1 + int(not context.excerpts_reviewed)
+        if not context.can_review(budget):
+            return None
     conditions = await select_source_conditions(model, state, independent, context) if public_grounded else []
     # Line numbers in the independent selection need not match the candidate's view.
     condition_records = [{
@@ -1176,6 +1302,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             "有适用而未覆盖的条件必须拒绝，并指出缺少什么及依据的来源位置。"
         )
     candidates = coverage_candidates(state) if public_grounded else []
+    by_source = {}
     if candidates:
         eligible_ids = {pair["follow_up_task_id"] for pair in candidates}
         consumers = {(item["url"], item["body_sha256"]): sorted({
@@ -1210,9 +1337,11 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         prompt += (
             f"\n本次只修订断言 {sorted(repair.spans)}。请优先核对改动是否解决原问题，并检查整稿是否自洽、"
             "是否满足用户要求、引用和适用条件。已由程序复核且未变的断言编号为"
-            f" {sorted(reused)}。support 仅填写 Claims to check 列出的编号，保留原编号。"
+            f" {sorted(reused)}。"
             "如改动与未变内容冲突仍须拒绝。condition_coverage 和 task_coverage 按全部原编号核对。"
         )
+        if not groups:
+            prompt += "support 仅填写 Claims to check 列出的编号，保留原编号。"
     if context.excerpts_reviewed and not groups:
         prompt += (
             "\n前稿已执行独立摘录核查。本稿逐条先摘录再核验。"
@@ -1242,10 +1371,14 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
     # forced tools, which conflict with some providers' thinking modes.
     extra = {}
     if groups:
-        decision, raw, finish_reason, batch_proof, extra = await _audit_groups(
+        batch_result = await _audit_groups(
             model, context, groups, report, evidence, task_replies, supplemental_ids,
             claim_prompt, final_prompt, condition_locations, substantive, reused,
+            checked_batches, rechecking, by_source,
         )
+        if batch_result is None:
+            return None
+        decision, raw, finish_reason, batch_proof, extra = batch_result
     else:
         review_input = (
             indexed_evidence_context(evidence)
@@ -1257,6 +1390,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
         )
         decision, raw, finish_reason = await read_review_json(
             model, schema, prompt, review_input, context, repair_missing_correction=bool(supplemental_ids),
+            claim_evidence=evidence if grounded else None,
         )
     excerpt_read = int(public_grounded and not context.excerpts_reviewed)
     if (not groups and pending and decision.passed and not decision.issues and not decision.support
@@ -1267,7 +1401,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
             "上一次仅声明通过，未提供任何 support。重新审核同一候选稿。"
             "通过时逐个填齐 claim_id 的依据和适用条件的覆盖。"
             "存在无依据的断言时，返回 passed=false 并在 issues 中指出。\n\n"
-            + prompt, review_input, context,
+            + prompt, review_input, context, claim_evidence=evidence,
         )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
@@ -1278,8 +1412,17 @@ async def _audit_candidate(model, state, report, evidence, context, supplement):
     result.update(extra)
     if groups:
         result["review_batches"] = len(groups)
-        if batch_proof and not decision.passed:
-            result["verified_claim_support"] = [item for item in batch_proof if item["evidence"]]
+        if not decision.passed:
+            if batch_proof:
+                # Only a completed consistency check can flag a new, previously
+                # verified claim for a subsequent local edit.
+                result["rejection_step"] = "consistency_review"
+            # A later local repair still needs the proof chain for all
+            # unaffected claims, including those verified on an earlier draft.
+            verified = [*reused.values(), *result.get("verified_claim_support", []),
+                        *(item for item in batch_proof if item["evidence"])]
+            if verified:
+                result["verified_claim_support"] = sorted(verified, key=lambda item: item["claim_id"])
     if repair:
         result["repaired_claim_ids"] = list(repair.spans)
         result["reused_claim_ids"] = sorted(reused)

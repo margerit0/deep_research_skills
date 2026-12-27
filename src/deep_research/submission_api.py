@@ -18,7 +18,7 @@ from deep_research.atlas_runtime import (
 )
 from deep_research.event_journal import INSTANCE_ID, EventIdentity, get_event_journal
 from deep_research.research_tasks import can_recover, read_tasks
-from deep_research.report_review import can_complete_release_excerpts, needs_label_recheck
+from deep_research.report_review import can_complete_release_excerpts, needs_label_recheck, out_of_bounds_review
 from deep_research.report_streaming import load_report_candidate
 from deep_research.source_evidence import (
     allowed_report_source_url,
@@ -346,13 +346,15 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         task["status"] == "completed" for task in tasks
     )
     review = reviews[-1]
+    diagnostics = review.get("diagnostics") or {}
     unavailable = review.get("status") == "unavailable" and (
         review.get("error_type") in {"ReportReviewRequestError", "ReportReviewBudgetError"}
         or (
             review.get("error_type") == "ReportReviewFormatError"
-            and (review.get("diagnostics") or {}).get("validation_error_types")
-            in (["incomplete_claim_support"], ["json_invalid"], ["incomplete_excerpt_review"],
-                ["incomplete_condition_coverage"], ["incomplete_response"])
+            and (diagnostics.get("validation_error_types")
+                 in (["incomplete_claim_support"], ["json_invalid"], ["incomplete_excerpt_review"],
+                     ["incomplete_condition_coverage"], ["incomplete_response"])
+                 or out_of_bounds_review(diagnostics))
         )
     )
     has_material = (
@@ -381,7 +383,6 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         if review.get("status") == "completed" and review.get("passed") is False
         else None
     )
-    diagnostics = review.get("diagnostics") or {}
     legacy_truncation = (
         review.get("status") == "unavailable"
         and review.get("error_type") == "ReportReviewFormatError"

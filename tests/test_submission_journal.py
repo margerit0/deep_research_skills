@@ -160,7 +160,7 @@ def test_semantic_review_recovery_requires_missing_proof_and_configured_origin(j
     None, "no_tasks", "awaiting_input", "receipt_unknown", "snippet", "invalid_source_range",
     "candidate_missing", "configuration_changed",
 ])
-@pytest.mark.parametrize("failure", ["incomplete_claim_support", "json_invalid"])
+@pytest.mark.parametrize("failure", ["incomplete_claim_support", "json_invalid", "visible_range"])
 def test_partial_research_can_retry_incomplete_review_with_saved_sources(journal, monkeypatch, issue, failure):
     record = reserve(journal)
     attempt = record["attempts"][0]
@@ -174,6 +174,11 @@ def test_partial_research_can_retry_incomplete_review_with_saved_sources(journal
             "invalid_source_range" if issue == "invalid_source_range" else failure
         ]},
     }
+    if failure == "visible_range" and issue != "invalid_source_range":
+        review["diagnostics"] = {
+            "validation_error_types": ["invalid_source_range"], "source_count": 21,
+            "source_id": 3, "start_line": 72, "end_line": 72, "visible_line_count": 71,
+        }
     snapshot = SimpleNamespace(
         values={
             "active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
