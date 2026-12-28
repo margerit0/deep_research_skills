@@ -444,7 +444,14 @@ def allowed_sources(sources, constraints):
     return [source for source in sources if scope.permits(source.get("url", ""))]
 
 
-def report_citations_within_sources(report, sources) -> bool:
-    """Validate URLs against actually consumed sources, never a model's URL list."""
+def report_citations_within_sources(report, sources, *, source_evidence=()) -> bool:
+    """Validate source URLs; documented installation arguments are report data."""
     accepted = {normalized_url(source["url"]) for source in sources}
-    return all(normalized_url(url) in accepted for url in extract_urls(report))
+    if all(normalized_url(url) in accepted for url in extract_urls(report)):
+        return True
+    if not source_evidence:
+        return False
+    from deep_research.report_citations import without_documented_install_commands
+
+    visible = without_documented_install_commands(report, sources, source_evidence)
+    return all(normalized_url(url) in accepted for url in extract_urls(visible))

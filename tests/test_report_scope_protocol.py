@@ -722,7 +722,7 @@ def test_b10_known_and_unfamiliar_scopes_fit_the_same_existing_two_reads_per_bat
     assert result["passed"] and result["review_batches"] == 10
     assert model.calls == Counter(selection=1, claim=10, excerpt=10, whole=1)
     assert result["review_requests"] == result["review_model_reads"] == 22
-    assert result["review_budget"]["seconds"] == 1200
+    assert result["review_budget"]["seconds"] == 1800
     assert "revision_allocation" not in result["review_budget"]
     assert len(result["source_support"]) == 77
     assert result["source_support"][0]["scope_note"] and not result["source_support"][0]["evidence"]

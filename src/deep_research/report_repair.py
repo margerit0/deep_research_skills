@@ -297,7 +297,8 @@ def plan_claim_revision(state, candidate, review):
 
 def can_allocate_revision_budget(state, candidate, review, repair=None):
     """Only a completed, attributable draft can open the shared revision pool."""
-    full_input = (report_citations_within_sources(candidate, state.get("sources", []))
+    full_input = (report_citations_within_sources(
+                      candidate, state.get("sources", []), source_evidence=state.get("source_evidence", []))
                   and set(_LABEL.findall(report_body(candidate))) <= _numbered_sources(candidate).keys())
     return bool(review.get("status") == "completed" and review.get("passed") is False
                 and review.get("issues") and review.get("report_sha256") == _sha(candidate)

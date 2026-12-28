@@ -49,7 +49,7 @@ from deep_research.source_evidence import (
 from deep_research.report_review import (
     ReportReviewBudgetError, ReportReviewContext,
     ReportReviewFormatError, ReportReviewRequestError, can_complete_release_excerpts, decision_claim_checks, review_report,
-    needs_label_recheck, review_record, revision_messages,
+    needs_label_recheck, needs_programmatic_recheck, review_record, revision_messages,
 )
 from deep_research.research_requirements import (
     allowed_sources, constraints_for, report_citations_within_sources,
@@ -463,7 +463,8 @@ async def final_report_generation(state: AgentState):
                 raise
             reviews.append(review_record(candidate, writing_attempt_id, {"status": "completed", **decision}))
             if decision["passed"]:
-                if not report_citations_within_sources(candidate, state.get("sources", [])):
+                if not report_citations_within_sources(
+                        candidate, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
                     raise ValueError("Report cites a source that was not consumed")
                 if (decision.get("warnings") and not report_state.get("_claim_repair") and len(reviews) < 3
                         and not any(item.get("passed") for item in reviews[:-1])
@@ -487,7 +488,8 @@ async def final_report_generation(state: AgentState):
             review=check_report if state.get("source_evidence") or task_replies else None,
             writing_step=report_writing_step_store(state),
         )
-        if not report_citations_within_sources(report, state.get("sources", [])):
+        if not report_citations_within_sources(
+                report, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
             raise ValueError("Report cites a source that was not consumed")
     except Exception as exc:
         generation_failed = isinstance(exc, ReportGenerationError)
@@ -632,6 +634,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
         or (previous.get("scope_review_version") != SCOPE_REVIEW_VERSION
             and any(claim.kind == "scope_candidate" for claim in parse_claims(candidate)))
         or scope_candidates_to_recheck(candidate, previous)
+        or needs_programmatic_recheck(candidate, state, previous)
     ))
     if manual or recheck_labels:
         # Same accepted checkpoint, user scope, model revision and source archive.
@@ -777,7 +780,8 @@ async def retry_report_review(state, thread_id, parent, attempt):
             recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
             failure_target = "revision_review"
             decision = await audit(candidate, correction=correction)
-        if decision["passed"] and report_citations_within_sources(candidate, state.get("sources", [])):
+        if decision["passed"] and report_citations_within_sources(
+                candidate, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
             errors = [
                 error for error in state.get("research_errors", [])
                 if error.get("code") not in {"report_failed", "report_generation_failed"}

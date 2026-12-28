@@ -62,6 +62,9 @@ MAX_DRAFTS = 3
 MAX_REVIEW_MODEL_READS = 5
 MAX_REVIEW_STEP_ATTEMPTS = 3
 MAX_REVIEW_REQUESTS = 12
+LONG_REVIEW_FACTOR = 1.5
+MAX_LONG_REVIEW_SECONDS = 1800.0
+REPORT_SOURCE_ISSUE = "报告包含未采用的网址。请改用实际取得且支持相应断言的来源，或删除无据内容。"
 
 ReviewNote = Annotated[str, Field(min_length=1, max_length=1000)]
 
@@ -321,12 +324,13 @@ class ReportReviewContext:
     @property
     def initial_seconds(self):
         # Scale the round, never an individual request or a retry.
-        return min(self.hard_seconds,
-                   review_stream.ROUND_SECONDS * min(2.5, 1 + max(0, self.batches - 1) / 5))
+        factor = LONG_REVIEW_FACTOR if self.batches else 1
+        tier = review_stream.ROUND_SECONDS * min(2.5, 1 + max(0, self.batches - 1) / 5)
+        return min(self.hard_seconds, tier * factor)
 
     @property
     def hard_seconds(self):
-        return min(1200.0, review_stream.ROUND_SECONDS * 2.5)
+        return min(MAX_LONG_REVIEW_SECONDS, review_stream.ROUND_SECONDS * 2.5 * LONG_REVIEW_FACTOR)
 
     @property
     def seconds(self):
@@ -455,6 +459,39 @@ class ReportReviewContext:
         }
 
 
+
+
+def _issue_positions(result, count):
+    """Only retain a complete, typed binding to the current claim partition."""
+    issues = result.get("issues", [])
+    positions = result.get("issue_claim_ids", [])
+    if (not isinstance(positions, list) or len(positions) != len(issues)
+            or any(type(number) is not int or not 0 <= number <= count for number in positions)):
+        return [0] * len(issues)
+    return list(positions)
+
+
+def _prepend_programmatic_issue(result, issue, count):
+    positions = _issue_positions(result, count)
+    result["issues"] = [issue, *result["issues"]]
+    result["issue_claim_ids"] = [0, *positions]
+    result["passed"] = False
+
+
+def needs_programmatic_recheck(report, state, review):
+    """Reaudit a stale program refusal without mutating its historical receipt."""
+    issues = review.get("issues", [])
+    if REPORT_SOURCE_ISSUE not in issues:
+        return False
+    positions = review.get("issue_claim_ids", [])
+    count = len(report_claims(report))
+    if (not isinstance(positions, list) or len(positions) != len(issues)
+            or any(type(number) is not int or not 0 <= number <= count for number in positions)
+            or positions[issues.index(REPORT_SOURCE_ISSUE)] != 0):
+        return True
+    return report_citations_within_sources(
+        report, state.get("sources", []), source_evidence=state.get("source_evidence", []),
+    )
 
 
 def needs_label_recheck(report, review):
@@ -2438,6 +2475,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                 f"断言 {'、'.join(unsupported)} 缺少网页原文或已受理的用户补答支持。"
                 "请使用可核对的依据改写，或删去无依据的断言并明确仍缺少的信息。"
             )
+            result["issue_claim_ids"] = [int(unsupported[0])] if len(unsupported) == 1 else [0]
     if grounded and result["passed"]:
         mixed = [
             str(item["claim_id"])
@@ -2511,32 +2549,20 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         result["review_transport_retries"] = context.transport_retries
         if context.format_retries:
             result["review_format_retries"] = context.format_retries
-    length_locations = False
     if length_issue:
-        result["passed"] = False
-        positions = result.get("issue_claim_ids", [])
-        if (len(positions) == len(result["issues"])
-                and all(type(number) is int and 0 <= number <= len(claims) for number in positions)):
-            result["issue_claim_ids"] = [0, *positions]
-            length_locations = True
-        result["issues"].insert(0, length_issue)
+        _prepend_programmatic_issue(result, length_issue, len(claims))
     if result["passed"]:
         _check_citation_labels(report, claims, result)
-    if grounded and not report_citations_within_sources(report, state.get("sources", [])):
-        result["passed"] = False
-        result["issues"].insert(0, "报告包含未采用的网址。请改用实际取得且支持相应断言的来源，或删除无据内容。")
+    if grounded and not report_citations_within_sources(
+            report, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
+        _prepend_programmatic_issue(result, REPORT_SOURCE_ISSUE, len(claims))
     if not result["passed"]:
-        if result["issues"] != decision.issues and not result.get("rejected_source_support") and not length_locations:
-            # Programmatic failures such as an unconsumed URL or missing
-            # proof can require deletion or bibliography changes.
-            result["issue_claim_ids"] = [0] * len(result["issues"])
-            if grounded and decision.passed and len(result["issues"]) == 1 and len(unsupported) == 1:
-                result["issue_claim_ids"] = [int(unsupported[0])]
-        if len(result["issues"]) > 12:
-            result["issue_claim_ids"] = result.get("issue_claim_ids", [])[:12]
+        positions = _issue_positions(result, len(claims))
+        findings = list(zip(result["issues"], positions))[:12]
+        result["issues"] = [issue for issue, _ in findings]
+        result["issue_claim_ids"] = [number for _, number in findings]
         result.pop("task_coverage", None)
         result.pop("source_support", None)
-        result["issues"] = result["issues"][:12]
     context.save_step(checked=[c["claim_id"] for c in pending] if decision.passed else ())
     return result
 

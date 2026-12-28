@@ -57,7 +57,7 @@ def test_git_time_exhaustion_stops_before_another_local_write():
     assert not can_verify_revision(state, draft, review, repair)
     assert reservation(review) == {"pending_batches": 1, "estimated_seconds": 90.0, "remaining_seconds": 47.39}
     context = state["_report_review_context"]
-    assert (context.seconds, context.drafts, context.reads, context.requests) == (672, 2, 20, 21)
+    assert (context.seconds, context.drafts, context.reads, context.requests) == (1008, 2, 20, 21)
 
 
 @pytest.mark.parametrize("layout,allowed,pending", [("separate", True, 1), ("shared", False, 3)])
@@ -260,8 +260,8 @@ def test_prospective_time_check_does_not_allocate_before_plan_validation(monkeyp
     before = context.reads, context.requests, context.drafts, len(calls)
     assert not can_verify_revision(state, draft, review, repair)
     assert can_verify_revision(state, draft, review, repair, prospective=True)
-    assert reservation(review)["projected_seconds"] == 1200
-    assert context.seconds == 672 and context.revision_allocation is None
+    assert reservation(review)["projected_seconds"] == 1800
+    assert context.seconds == 1008 and context.revision_allocation is None
     assert (context.reads, context.requests, context.drafts, len(calls)) == before
 
 
@@ -272,14 +272,14 @@ def test_verified_local_write_opens_one_shared_hard_pool(monkeypatch):
     before = context.reads, context.requests, context.drafts, len(calls)
     repair = next_revision(state, draft, review)
     assert list(repair.spans) == [1]
-    assert context.revision_allocation == {"initial_seconds": 672, "seconds": 1200, "draft": 3}
+    assert context.revision_allocation == {"initial_seconds": 1008, "seconds": 1800, "draft": 3}
     assert review["review_budget"]["revision_allocation"] == context.revision_allocation
-    assert context.seconds == 1200 and context.elapsed == pytest.approx(624.61)
+    assert context.seconds == 1800 and context.elapsed == pytest.approx(960.61)
     assert (context.reads, context.requests, context.drafts, len(calls)) == before
     allocation = dict(context.revision_allocation)
     clock[0] += 1000  # Writing time cannot replenish the shared audit clock.
     assert next_revision(state, draft, review).spans == repair.spans
-    assert context.revision_allocation == allocation and context.elapsed == pytest.approx(624.61)
+    assert context.revision_allocation == allocation and context.elapsed == pytest.approx(960.61)
 
 
 def remaining_case(monkeypatch, *, target=2, progress=True):
@@ -300,10 +300,10 @@ def remaining_case(monkeypatch, *, target=2, progress=True):
 def test_last_revision_can_plan_before_committing_the_larger_pool(monkeypatch):
     state, draft, review, previous = remaining_case(monkeypatch)
     context = state["_report_review_context"]
-    assert context.seconds == 672
+    assert context.seconds == 1008
     repair = next_revision(state, draft, review, previous=previous)
     assert list(repair.spans) == [2]
-    assert context.seconds == 1200 and context.revision_allocation["draft"] == 3
+    assert context.seconds == 1800 and context.revision_allocation["draft"] == 3
 
 
 @pytest.mark.parametrize("mode", ["no_progress", "new_target"])
@@ -315,7 +315,7 @@ def test_invalid_remaining_plan_cannot_commit_a_prospective_pool(monkeypatch, mo
     context = state["_report_review_context"]
     with pytest.raises(full.RevisionStopped):
         next_revision(state, draft, review, previous=previous)
-    assert context.seconds == 672 and context.revision_allocation is None
+    assert context.seconds == 1008 and context.revision_allocation is None
 
 
 @pytest.mark.parametrize("mode", ["unavailable", "tampered_hash", "approved", "bad_reference"])
@@ -336,10 +336,10 @@ def test_invalid_first_plan_cannot_allocate_a_pool(monkeypatch, mode):
     context = state["_report_review_context"]
     with pytest.raises(full.RevisionStopped):
         next_revision(state, draft, review)
-    assert context.seconds == 672 and context.revision_allocation is None
+    assert context.seconds == 1008 and context.revision_allocation is None
 
 
-@pytest.mark.parametrize("count,batches,initial", [(23, 3, 672), (30, 4, 768)])
+@pytest.mark.parametrize("count,batches,initial", [(23, 3, 1008), (30, 4, 1152)])
 def test_complete_full_rewrite_reserves_all_claims_and_opens_one_pool(monkeypatch, count, batches, initial):
     state, draft, review, _ = budget_case(count=count, remaining=47.39)
     review["issues"], review["issue_claim_ids"] = ["全文篇幅及结构需要调整"], [0]
@@ -353,7 +353,7 @@ def test_complete_full_rewrite_reserves_all_claims_and_opens_one_pool(monkeypatc
     assert reservation(review)["estimated_seconds"] == 140
     assert context.seconds == initial and context.revision_allocation is None
     assert next_revision(state, draft, review) is None  # The caller uses the bounded full writer.
-    assert context.revision_allocation == {"initial_seconds": initial, "seconds": 1200, "draft": 2}
+    assert context.revision_allocation == {"initial_seconds": initial, "seconds": 1800, "draft": 2}
     assert (context.reads, context.requests, context.drafts, len(calls)) == before
 
 
@@ -369,7 +369,7 @@ def test_full_rewrite_cannot_allocate_when_complete_cost_exceeds_the_hard_pool(m
         next_revision(state, draft, review)
     assert reservation(review)["pending_batches"] == 3
     assert reservation(review)["estimated_seconds"] == 1000
-    assert context.seconds == 672 and context.revision_allocation is None
+    assert context.seconds == 1008 and context.revision_allocation is None
 
 
 @pytest.mark.parametrize("reason", ["missing_completion", "active_review", "bad_reference"])
@@ -389,7 +389,7 @@ def test_full_rewrite_requires_completed_identity_and_valid_citation_ownership(m
         context.active_started = clock[0]
     with pytest.raises(full.RevisionStopped):
         next_revision(state, draft, review)
-    assert context.seconds == 672 and context.revision_allocation is None
+    assert context.seconds == 1008 and context.revision_allocation is None
 
 
 def test_full_rewrite_cached_decision_without_cost_samples_cannot_open_a_pool(monkeypatch):
@@ -398,7 +398,7 @@ def test_full_rewrite_cached_decision_without_cost_samples_cannot_open_a_pool(mo
     complete_review(monkeypatch, state, draft, review, drafts=1, cached=True)
     assert next_revision(state, draft, review) is None
     context = state["_report_review_context"]
-    assert not context.step_seconds and context.seconds == 672 and context.revision_allocation is None
+    assert not context.step_seconds and context.seconds == 1008 and context.revision_allocation is None
 
 
 def test_full_rewrite_second_draft_uses_the_original_shared_pool(monkeypatch):
@@ -412,10 +412,10 @@ def test_full_rewrite_second_draft_uses_the_original_shared_pool(monkeypatch):
     allocation = dict(context.revision_allocation)
     revised = draft.replace("第 1 项事实", "第 1 项事实保留限定")
     current = refusal(revised, issues=["全文篇幅需要调整"], issue_claim_ids=[0], review_budget={}, review_batches=3)
-    context.elapsed = 900
+    context.elapsed = 1500
     complete_review(monkeypatch, state, revised, current, drafts=2, duration=20)
     assert next_revision(state, revised, current, previous=review) is None
-    assert context.seconds == 1200 and context.revision_allocation == allocation
+    assert context.seconds == 1800 and context.revision_allocation == allocation
     assert reservation(current)["pending_batches"] == 3
     complete_review(monkeypatch, state, revised, current, drafts=3, duration=20)
     with pytest.raises(full.RevisionStopped):
@@ -440,7 +440,7 @@ def test_all_original_limits_apply_before_time_allocation(monkeypatch, mode):
         context.requests = context.request_limit - 6
     with pytest.raises(full.RevisionStopped):
         next_revision(state, draft, review)
-    assert context.seconds == 672 and context.revision_allocation is None
+    assert context.seconds == 1008 and context.revision_allocation is None
 
 
 def test_hard_pool_shortage_stops_the_next_write(monkeypatch):
@@ -451,11 +451,11 @@ def test_hard_pool_shortage_stops_the_next_write(monkeypatch):
     next_revision(state, draft, review)
     context = state["_report_review_context"]
     allocation = dict(context.revision_allocation)
-    context.elapsed = 1150
+    context.elapsed = 1750
     complete_review(monkeypatch, state, draft, review)
     with pytest.raises(full.RevisionStopped):
         next_revision(state, draft, review)
-    assert context.seconds == 1200 and context.revision_allocation == allocation
+    assert context.seconds == 1800 and context.revision_allocation == allocation
 
 
 @pytest.mark.parametrize("remaining,allowed", [(30, False), (60, True)])
@@ -474,14 +474,15 @@ def test_small_reports_keep_the_original_round_time(monkeypatch, remaining, allo
     assert (context.read_limit, context.request_limit) == (5, 12)
 
 
-def test_ten_batches_already_have_the_hard_pool_and_remain_unchanged(monkeypatch):
-    state, draft, review, _ = budget_case(count=80, remaining=400)
+@pytest.mark.parametrize("count,limits", [(80, (124, 134)), (86, (136, 147)), (107, (172, 186))])
+def test_long_reports_start_with_the_expanded_hard_pool(monkeypatch, count, limits):
+    state, draft, review, _ = budget_case(count=count, remaining=400)
     _, calls = complete_review(monkeypatch, state, draft, review)
     context = state["_report_review_context"]
     before = context.reads, context.requests, context.drafts, len(calls)
     assert next_revision(state, draft, review) is not None
-    assert context.seconds == 1200 and context.revision_allocation is None
-    assert (context.read_limit, context.request_limit) == (124, 134)
+    assert context.seconds == 1800 and context.revision_allocation is None
+    assert (context.read_limit, context.request_limit) == limits
     assert "revision_allocation" not in review["review_budget"]
     assert "projected_seconds" not in reservation(review)
     assert (context.reads, context.requests, context.drafts, len(calls)) == before
@@ -492,7 +493,7 @@ def test_cached_completion_does_not_open_a_new_pool(monkeypatch):
     _, calls = complete_review(monkeypatch, state, draft, review, cached=True)
     context = state["_report_review_context"]
     assert next_revision(state, draft, review) is not None
-    assert not calls and not context.step_seconds and context.seconds == 672
+    assert not calls and not context.step_seconds and context.seconds == 1008
     assert context.revision_allocation is None
 
 
@@ -515,7 +516,7 @@ def test_unavailable_review_clears_the_completed_identity(monkeypatch):
     unavailable_record = {**review, "status": "unavailable"}
     with pytest.raises(full.RevisionStopped):
         next_revision(state, draft, unavailable_record)
-    assert context.seconds == 672 and context.revision_allocation is None
+    assert context.seconds == 1008 and context.revision_allocation is None
 
 
 def test_allocated_round_keeps_the_monkeypatched_hard_deadline(monkeypatch):
@@ -530,8 +531,8 @@ def test_allocated_round_keeps_the_monkeypatched_hard_deadline(monkeypatch):
     complete_review(monkeypatch, state, draft, review, drafts=1, duration=0.001)
     next_revision(state, draft, review)
     context = state["_report_review_context"]
-    assert context.initial_seconds == pytest.approx(0.28)
-    assert context.seconds == context.hard_seconds == 0.5
+    assert context.initial_seconds == pytest.approx(0.42)
+    assert context.seconds == context.hard_seconds == 0.75
     allocation = dict(context.revision_allocation)
     monkeypatch.setattr(report_review, "time", time)
     monkeypatch.setattr(report_review, "_review_with_archive", owner)
@@ -548,8 +549,8 @@ def test_allocated_round_keeps_the_monkeypatched_hard_deadline(monkeypatch):
     with pytest.raises(ReportReviewBudgetError) as caught:
         asyncio.run(report_review.review_report(SimpleNamespace(astream=stream), state, draft))
     assert caught.value.diagnostics["budget_kind"] == "review_seconds"
-    assert caught.value.diagnostics["limit"] == 0.5 and closed == [True, True]
+    assert caught.value.diagnostics["limit"] == 0.75 and closed == [True, True]
     assert context.requests == requests + 2
-    assert context.seconds == 0.5 and context.revision_allocation == allocation
+    assert context.seconds == 0.75 and context.revision_allocation == allocation
     assert context.completed_report_sha256 is None and context.active_started is None
     assert not context.open_revision_budget(review["report_sha256"])
