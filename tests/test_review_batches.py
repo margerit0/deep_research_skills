@@ -126,7 +126,7 @@ def test_batch_checks_cannot_bypass_evidence_or_final_coverage(failure):
         with pytest.raises(ReportReviewFormatError) as error:
             asyncio.run(review_report(model, state, report))
         if failure in {"ids", "source"}:
-            assert model.calls["claim", 2] == 2
+            assert model.calls["claim", 2] == 3
             assert error.value.diagnostics["validation_error_types"] == ["invalid_batch_support"]
     else:
         decision = asyncio.run(review_report(model, state, report))
@@ -136,11 +136,11 @@ def test_batch_checks_cannot_bypass_evidence_or_final_coverage(failure):
             assert len(decision["verified_claim_support"]) == 16
         else:
             assert decision["issues"] == ["Contradictory conclusions"]
-    assert model.calls["whole"] == (2 if failure == "conditions" else int(failure == "whole"))
+    assert model.calls["whole"] == (3 if failure == "conditions" else int(failure == "whole"))
 
 
-@pytest.mark.parametrize("corrected", [True, False])
-def test_batch_blank_source_passage_uses_one_correction_before_saving(corrected):
+@pytest.mark.parametrize("corrections", [1, 2, None])
+def test_batch_blank_source_passage_allows_two_corrections_before_saving(corrections):
     state, report = material()
     for row in state["source_evidence"]:
         row["text"] = row["text"].split("\n", 1)[0] + "\n\nOnly saline water."
@@ -160,7 +160,7 @@ def test_batch_blank_source_passage_uses_one_correction_before_saving(corrected)
                 if claims[0]["claim_id"] == 2:
                     calls.append(messages)
                     data = json.loads(response.content)
-                    line = 3 if corrected and self.calls["claim", 2] == 2 else 2
+                    line = 3 if corrections is not None and self.calls["claim", 2] == corrections + 1 else 2
                     for item in data["support"]:
                         item["evidence"][0].update(start_line=line, end_line=line)
                     response.content = json.dumps(data)
@@ -168,11 +168,11 @@ def test_batch_blank_source_passage_uses_one_correction_before_saving(corrected)
 
     model = BlankReader()
     run = review_report(model, {**state, "_report_review_context": context}, report)
-    if corrected:
+    if corrections is not None:
         result = asyncio.run(run)
         assert result["passed"] and len(result["source_support"]) == 17
         assert model.calls["whole"] == 1 and model.calls["excerpt", 2] == 1
-        assert (context.reads, context.requests) == (8, 9)
+        assert (context.reads, context.requests) == (8, 8 + corrections)
     else:
         with pytest.raises(ReportReviewFormatError) as caught:
             asyncio.run(run)
@@ -180,9 +180,11 @@ def test_batch_blank_source_passage_uses_one_correction_before_saving(corrected)
         assert info["validation_error_types"] == ["empty_source_passage"]
         assert (info["source_id"], info["start_line"], info["end_line"], info["visible_line_count"]) == (2, 2, 2, 3)
         assert model.calls["whole"] == 0 and model.calls["excerpt", 2] == 0
-    assert model.calls["claim", 2] == 2 and context.format_retries == 1
+    assert model.calls["claim", 2] == (corrections + 1 if corrections is not None else 3)
+    assert context.format_retries == (corrections if corrections is not None else 2)
     assert model.calls["claim", 1] == model.calls["claim", 3] == 1
-    assert calls[0][-1].content == calls[1][-1].content and "非空的完整原文" in calls[1][0].content
+    assert all(messages[-1].content == calls[0][-1].content for messages in calls)
+    assert "Source 2 的第 2 至 2 行只有空白" in calls[-1][0].content
     assert not any(p["start_line"] == p["end_line"] == 2
                    for value in saved.values() for item in value.get("support", []) for p in item["evidence"])
 
@@ -232,8 +234,8 @@ def test_invalid_gap_corrected_before_receipt_and_shared_defect_preserves_siblin
             asyncio.run(review)
         assert error.value.diagnostics["validation_error_types"] == ["invalid_evidence_gap"]
     assert not any(row.get("evidence_gaps") for row in cache.values())
-    assert model.calls["claim", 2] == 2 and model.calls["whole"] == 0
-    assert context.format_retries == 1
+    assert model.calls["claim", 2] == (2 if valid_retry else 3) and model.calls["whole"] == 0
+    assert context.format_retries == (1 if valid_retry else 2)
 
 
 def test_oversized_report_is_never_silently_truncated():
@@ -270,8 +272,9 @@ def test_consistency_cannot_replace_verified_evidence(corrected):
         with pytest.raises(ReportReviewFormatError) as error:
             asyncio.run(run)
         assert error.value.diagnostics["validation_error_types"] == ["extra_forbidden"]
-    assert model.calls["whole"] == 2 and context.format_retries == 1
-    assert (context.reads, context.requests) == (8, 9)
+    assert model.calls["whole"] == (2 if corrected else 3)
+    assert context.format_retries == (1 if corrected else 2)
+    assert (context.reads, context.requests) == (8, 9 if corrected else 10)
 
 
 def archive_material(monkeypatch):
@@ -405,7 +408,7 @@ def test_rejected_draft_plans_condition_edits_without_overriding_rejection(eligi
     model = Planner("quote")
     result = asyncio.run(review_report(model, state, report))
     assert not result["passed"] and "source_support" not in result
-    assert model.calls["whole"] == 0 and model.calls["planning"] == (1 if eligible else 2)
+    assert model.calls["whole"] == 0 and model.calls["planning"] == (1 if eligible else 3)
     assert result["issue_claim_ids"] == ([2, 1] if eligible else [2])
     assert ("omission_scan_error" in result) != eligible
 
@@ -470,7 +473,7 @@ def test_rejected_draft_closes_only_semantically_identified_same_block_premises(
     else:
         assert result["issue_claim_ids"] == [2] and not result.get("premise_issues")
         assert 1 in {row["claim_id"] for row in result["verified_claim_support"]}
-        assert len(calls) == (1 if case == "correct_neighbor" else 2)
+        assert len(calls) == (1 if case == "correct_neighbor" else 3)
         assert bool(result.get("omission_scan_error")) == (case != "correct_neighbor")
     neighbors = excerpt_context[0]["2"]
     assert (1 in {row["claim_id"] for row in neighbors}) == (case != "different_paragraph")

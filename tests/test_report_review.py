@@ -86,15 +86,16 @@ def test_failed_review_diagnostics_exclude_response_and_validation_inputs(payloa
     assert diagnostics["response_characters"] == len(payload)
     assert diagnostics["validation_error_types"] == [expected]
     assert 'SECRET' not in json.dumps(diagnostics) + str(caught.value)
-    assert model.ainvoke.await_count == (2 if expected == "json_invalid" else 1)
+    assert model.ainvoke.await_count == (3 if expected == "json_invalid" else 1)
 
 
-def test_json_repair_rechecks_same_input_once_across_drafts():
+def test_json_repair_uses_the_shared_round_allowance_across_drafts():
     context = ReportReviewContext()
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
         AIMessage(content='{"SECRET":'),
         AIMessage(content='{"passed":false,"issues":["Missing evidence"]}'),
         AIMessage(content="not JSON"),
+        AIMessage(content="still not JSON"),
     ]))
     state = {"_report_review_context": context}
     result = asyncio.run(review_report(model, state, "Candidate"))
@@ -105,7 +106,7 @@ def test_json_repair_rechecks_same_input_once_across_drafts():
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, state, "Revised"))
     assert caught.value.diagnostics["validation_error_types"] == ["json_invalid"]
-    assert context.format_retries == 1 and model.ainvoke.await_count == 3
+    assert context.format_retries == 2 and model.ainvoke.await_count == 4
 
 
 @pytest.mark.parametrize("finish", ["stop", "length"])

@@ -163,7 +163,7 @@ def test_semantic_review_recovery_requires_missing_proof_and_configured_origin(j
 @pytest.mark.parametrize("failure", ["incomplete_claim_support", "json_invalid", "visible_range",
                                      "invalid_evidence_gap", "invalid_batch_support",
                                      "invalid_report_scope_support", "invalid_excerpt_support_kind",
-                                     "incomplete_report_scope_review"])
+                                     "incomplete_report_scope_review", "empty_source_passage"])
 def test_partial_research_can_retry_incomplete_review_with_saved_sources(journal, monkeypatch, issue, failure):
     record = reserve(journal)
     attempt = record["attempts"][0]
@@ -293,11 +293,12 @@ def test_interrupted_review_requires_settled_tasks_and_material_with_partial_sup
 
 
 @pytest.mark.parametrize("legacy", [True, False])
+@pytest.mark.parametrize("failure", ["ReportReviewBudgetError", "empty_source_passage"])
 @pytest.mark.parametrize("issue", [
     None, "candidate_missing", "candidate_unfinished", "hash_changed", "configuration_changed",
     "awaiting_input", "receipt_unknown", "research_changed", "run_changed",
 ])
-def test_budget_review_recovery_verifies_real_candidate_and_original_boundary(journal, monkeypatch, issue, legacy):
+def test_review_recovery_verifies_real_candidate_and_original_boundary(journal, monkeypatch, issue, legacy, failure):
     from deep_research.event_journal import EventIdentity, EventJournal
     from deep_research.report_streaming import ReportRecorder
     from deep_research.report_review import review_record
@@ -319,8 +320,14 @@ def test_budget_review_recovery_verifies_real_candidate_and_original_boundary(jo
     recorder.emit("failed")
     recorder.close()
     review = review_record(candidate, recorder.writing_attempt_id, {
-        "status": "unavailable", "error_type": "ReportReviewBudgetError",
-        **({"diagnostics": {"budget_kind": "total_requests", "limit": 12, "used": 12}} if not legacy else {}),
+        "status": "unavailable", "error_type": "ReportReviewBudgetError"
+        if failure == "ReportReviewBudgetError" else "ReportReviewFormatError",
+        **({"diagnostics": {"budget_kind": "total_requests", "limit": 12, "used": 12}}
+           if failure == "ReportReviewBudgetError" and not legacy else {}),
+        **({"diagnostics": {"validation_error_types": ["empty_source_passage"],
+                             **({"source_id": 6, "start_line": 15, "end_line": 15,
+                                 "source_count": 90, "visible_line_count": 34} if not legacy else {})}}
+           if failure == "empty_source_passage" else {}),
     })
     if issue == "hash_changed":
         review["report_sha256"] = "0" * 64

@@ -83,6 +83,32 @@ def test_excerpt_review_distinguishes_minor_feedback_from_unsupported_claims():
             assert not result["passed"] and result["rejected_source_support"]
 
 
+@pytest.mark.parametrize("report,warning", [
+    ("Orca 的核心卖点之一是远程运行和 diff 审阅。", "核心卖点是作者评价，可改为突出能力。"),
+    ("Orca 可通过 SSH 远程监督 agent 并审阅 diff。", "远程监督可更准确写为远程运行与审阅。"),
+    ("若需要远程运行并审阅修改，建议试用 Orca。", "试用建议基于已证实功能，仍应按实际任务评估。"),
+])
+def test_supported_summaries_and_conditional_advice_share_the_moderate_standard(report, warning):
+    with source_evidence.capture_source_evidence() as records:
+        source_evidence.record_source_evidence("https://example.com/remote", {
+            "raw_content": "Orca runs agents remotely over SSH and shows diffs for review.\n",
+        })
+    state = {"sources": [{"url": records[0]["url"]}], "source_evidence": records}
+    condition = {"prerequisites": [], "prerequisites_absent_reason": "No separate prerequisite is stated.",
+                 "conditions": [{"condition": "Remote agent execution can use SSH.", "source": passage(1, 1)}]}
+    decision = approved(warnings=[warning], support=[{"claim_id": 1, "evidence": [passage(1, 1)]}])
+    checks = {"checks": [{"claim_id": 1, "issue": "", "warning": warning}]}
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[response(item) for item in
+                                                         (condition, decision, checks)]))
+    result = asyncio.run(review_report(model, state, report))
+    assert result["passed"] and result["issues"] == [] and result["source_support"]
+    assert warning in result["warnings"]
+    for call in model.ainvoke.await_args_list[1:]:
+        prompt = call.args[0][0].content
+        assert "审核按已有材料的实质含义判断" in prompt
+        assert "关键权限风险" in prompt and "跨对象扩展来源结论" in prompt
+
+
 def large_state(monkeypatch, *, protect=False):
     monkeypatch.setattr(source_evidence, "WRITER_LIMIT", 8000)
     with source_evidence.capture_source_evidence() as records:

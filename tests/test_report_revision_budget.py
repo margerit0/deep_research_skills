@@ -188,7 +188,7 @@ def test_failed_step_does_not_become_a_latency_sample(monkeypatch):
 
     with pytest.raises(ReportReviewFormatError):
         asyncio.run(read_review_json(SimpleNamespace(ainvoke=invoke), ReviewDecision, "Check", "Saved draft", context))
-    assert context.requests == 2 and not context.step_seconds
+    assert context.requests == 3 and not context.step_seconds
 
 
 def test_live_review_time_is_shared_and_writing_time_is_excluded(monkeypatch):

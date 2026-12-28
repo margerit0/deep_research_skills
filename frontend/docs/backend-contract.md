@@ -174,15 +174,17 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 | `GET /atlas/threads/{thread_id}/submissions/{turn_id}`                                        | 对账受理、当前尝试、终态与恢复条件                  |
 | `POST /atlas/threads/{thread_id}/submissions/{turn_id}/recoveries/{attempt_id}`               | 显式恢复已验证的父检查点，或重试同一恢复受理        |
 
-标准工作台的审核返回无效 JSON 时，后端在同一写作节点内至多纠正一次，与补证遗漏字段共用格式额度。最后一次审核仍为 `unavailable` 且仅有 `json_invalid` 时，已完成的受理也可返回 `recovery.allowed=true` 和 `reason=retry_report_review`。旧稿适用相同检查。只有原检查点、配置、研究任务与候选稿日志通过校验后才显示「重试审核」。点击后按原恢复接口分配新 run，不提交补证 URL，不重做检索。
+标准工作台的审核返回无效 JSON 时，后端对同一审核步骤至多纠正两次，与补证遗漏字段共用格式额度。每次使用最近一次安全诊断并核对同一完整输入，首次读取、传输重试与纠正仍共享每步三次请求。最后一次审核仍为 `unavailable` 且仅有 `json_invalid` 时，已完成的受理也可返回 `recovery.allowed=true` 和 `reason=retry_report_review`。旧稿适用相同检查。只有原检查点、配置、研究任务与候选稿日志通过校验后才显示「重试审核」。点击后按原恢复接口分配新 run，不提交补证 URL，不重做检索。
 
 最后审核为 `unavailable` 且 `error_type=ReportReviewBudgetError` 时，也可在相同边界通过校验后返回 `recovery.allowed=true/reason=retry_report_review`，兼容缺少诊断字段的旧预算失败记录。显式重审从哈希匹配的已保存候选稿开始，使用新的有界审核额度，不重复检索、压缩或写作。原配置不匹配、候选稿缺失或任务未结束时仍拒绝恢复；重复恢复请求沿用同一 attempt/run，刷新不会启动审核。
 
 标准工作台的写作尝试失败后，已完成的受理可返回 `recovery.allowed=true`、`reason=retry_report_generation` 和 `node=final_report_generation`。点击「重试生成报告」仍使用原恢复接口，从失败终态启动独立的 `kind=write` 尝试，沿用同一提交、配置和 `event_run_id`。新 run 重新写作并按原规则审核，保留原检索、笔记和来源。相同恢复请求只回读已受理的尝试，已推进的检查点拒绝新请求。
 
-未分批审核最多五个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，分批额度见下文。小稿格式纠正最多一次并计入同一步额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`。预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
+未分批审核最多五个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，分批额度见下文。小稿每步格式纠正最多两次，整轮最多两次并计入同一步请求额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`。预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
 
 已保存审核的 `diagnostics.validation_error_types=["invalid_source_range"]` 且 `source_id` 属于 `1..source_count`、`start_line/end_line` 超出有效顺序或可见行数 `visible_line_count` 时，后端核实归属、任务、配置和稿件后可返回 `retry_report_review`。继续使用原恢复接口。已验证的局部修订可通过前稿证明恢复未变断言，工作台按本轮实际待核验项显示进度。已完成批次不代表整稿审核通过，仍以终态的报告归属、审核记录和业务状态为准。
+
+最后审核为 `unavailable/ReportReviewFormatError` 且 `diagnostics.validation_error_types=["empty_source_passage"]` 时，也在原配置、终态、任务、候选稿归属及哈希通过校验后返回 `recovery.allowed=true/reason=retry_report_review`。沿用原恢复接口和保存的修订稿，不重复检索、压缩或写作。空白行仍被拒绝；纠正最多两次，每次依据最新错误，已知位置的提示指出实际 Source 与空白行区间。未知诊断及本地证明身份错误继续拒绝。
 
 常规报告最多自动修订两次，第一次修订后正文有变且审核问题减少时才可再修订。若最新候选稿完成审核且被拒，具备审核意见、原文、已结束的任务和可验证的原配置与草稿，回执可返回 `recovery.allowed=true`、`reason=revise_report`。点击「继续修订报告」走同一恢复接口，使用 `kind=review`，不发送 `report_source_url`。专用重审和补证优先，刷新不会触发模型调用。
 
@@ -191,6 +193,8 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 显式修订如在正文开始前遇到推理循环，关闭当前流并使用新写作身份至多重试一次。部分委派失败时，`research_errors` 可附带 `task_id` 与 `follow_up_task_ids`。审核通过后，`report_reviews` 中的 `task_coverage` 记录原任务、补查任务及已核验断言编号，`resolved_research_errors` 保存已解除的历史错误。任务事件保持原状，最终状态仍以当前检查点为准。
 
 审核完成记录沿用 `issues` 表示阻断问题，另可带 `warnings`（一般问题）和 `suggestions`（优化建议），各最多 12 条。后两项不单独引发 `partial`。仅当断言、来源、适用条件及引用均通过核验才可发布。一般问题在常规写作原有总额度内最多尝试一次非必要改进。改进失败时，终态可指向较早的已通过版本。工作台按 `report_writing_attempt_id` 和正文哈希核对提示，保留独立研究缺口，不把失败改进的意见显示在已发布稿上。旧问题不重新分级。
+
+断言、摘录和整稿审核统一按实质含义判断，接受已有材料支持的忠实改写、中性功能概括及明确前提的条件性推断。主要事实可核验时，非关键措辞、作者评价和次要限定可记入 `warnings`；严重问题须指出具体错误及实质影响。数字、费用、跨对象事实扩展、实质缺证、虚假引用、关键安全前提和核心问题遗漏继续阻断。程序仍核对真实来源、非空摘录、完整断言和条件覆盖，旧审核记录保留原结论。
 
 缺证复核使用当前已采用的 URL 和原始正文哈希。审核可记录 `evidence_gaps`（断言编号与送审材料编号）和 `archive_check`。后者包含 `ranges`（原始字符位置、URL 和正文哈希）及 `status`，取值为 `rechecked`、`no_additional_context` 或 `budget_exhausted`。分批审核可附带 `batch_ranges` 与 `archive_check.batches`。每批从同一版本的已采用存档选择最多 48000 字符，缺口按断言重新取证一次，已有充分证明的其他项不重读。
 
@@ -208,7 +212,7 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 首次修改邻接语境后，原句未变的已验证断言可能在重新核验中被明确拒绝。仅当前稿语境版本、原句和语义哈希、旧来源锚点及已修改邻句关系都可验证，且问题数量下降时，才能将该新目标纳入剩余的一次修订。该目标不是通过证明，不允许因为原句没改就直接发布，也不追加第三次写作。
 
-`review_batches` 为本稿待核验批数，最多两批并行。`review_budget` 记录逻辑步骤、请求和累计时限上界，以及已用秒数、当前稿次和项数。最多 160 项。超过八项时，B 为整轮最大稿件项数除以八向上取整，步骤上限 `1 + 3 × (4B + 1)`，请求上限另加 `max(7, B)`，每步允许一次格式纠正，整轮至多 `min(6, B)` 次。 若首稿分批遭拒，预留的整稿步骤可用于定位其他实质条件遗漏及同段错误前提，失败诊断保存在 `omission_scan_error`。可选 `premise_issues` 只记录关联拒绝目标、错误前提的断言编号、原句哈希、位置及同版来源锚点，不保存模型原响应。该步骤无权批准发布。
+`review_batches` 为本稿待核验批数，最多两批并行。`review_budget` 记录逻辑步骤、请求和累计时限上界，以及已用秒数、当前稿次和项数。最多 160 项。超过八项时，B 为整轮最大稿件项数除以八向上取整，步骤上限 `1 + 3 × (4B + 1)`，请求上限另加 `max(7, B)`，每步允许两次格式纠正，整轮至多 `2 * min(6, B)` 次；每步三次请求和原整轮请求上限继续生效。 若首稿分批遭拒，预留的整稿步骤可用于定位其他实质条件遗漏及同段错误前提，失败诊断保存在 `omission_scan_error`。可选 `premise_issues` 只记录关联拒绝目标、错误前提的断言编号、原句哈希、位置及同版来源锚点，不保存模型原响应。该步骤无权批准发布。
 
 `review_budget.revision_reservation` 是可选的修订准入记录，包含整数 `pending_batches`、数值或 `null` 的 `estimated_seconds` 及数值 `remaining_seconds`。依据本轮非缓存成功审核的实测耗时，按两批并行预留当前目标、同块语境、不可复用证明和整稿审核成本；没有实测样本时估计为 `null`，保持原准入方式。合格计划的预检可另记录数值 `projected_seconds` 与 `projected_remaining_seconds`，表示在共享硬限内拟开放的时限和可用时间，预检本身不分配额度。剩余时间不足时保留原稿和明确意见，不生成无法完整核验的新稿。记录不包含模型响应、推理或输入。
 
@@ -216,7 +220,7 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 审核连接最多 15 秒，无有效数据 60 秒、无正文 180 秒、单次 300 秒时关闭流。小稿累计时限 480 秒；长稿初始为 `min(1800, 1.5 × (480 + 96 × (B - 1)))` 秒，合格语义修订在写作前可一次性分配尚未开放的 1800 秒共享硬池，当前时间未耗尽且实测成本支持下一稿准入时才可分配。纯预检不改变额度，进入下一稿后锁定，失败或超时不能续期。累计时限耗尽返回 `ReportReviewBudgetError` 和 `diagnostics.budget_kind=review_seconds`。请求故障可附带 `diagnostics.reason` 和 `diagnostics.timeout`。Chat 的 `finish_reason=stop` 和 Responses 的 `status=completed` 均须通过步骤校验才能持久化。重审按稿件、受理归属、配置及步骤输入复用。部分委派失败时，审核中断或返回不完整的断言、摘录、条件覆盖或响应，仍需任务全部结束、至少一项成功、原材料及候选稿可验证或符合既有恢复条件才提供重审。 批次缺证位置或依据集合无效时，当前步骤有界纠正仍失败，可按相同边界发起 `retry_report_review`。
 
-作者范围类型的 `invalid_report_scope_support` 和独立复核的 `invalid_excerpt_support_kind` 在原步骤额度内至多纠正一次，仍核对同一完整输入且不能撤销已保留的严重问题。未完成的 `incomplete_report_scope_review` 立即拒绝，按原终态、材料和归属边界提供显式重审。`invalid_report_scope_receipt` 表示本地回执身份不匹配，不能依靠模型纠正或把它改成范围通过。
+作者范围类型的 `invalid_report_scope_support` 和独立复核的 `invalid_excerpt_support_kind` 在原步骤额度内至多纠正两次，仍核对同一完整输入且不能撤销已保留的严重问题。未完成的 `incomplete_report_scope_review` 立即拒绝，按原终态、材料和归属边界提供显式重审。`invalid_report_scope_receipt` 表示本地回执身份不匹配，不能依靠模型纠正或把它改成范围通过。
 
 私有局部生成的 `revision_failure.diagnostics.repair_error_code` 是可选的固定程序校验类别，用于区分格式、目标、引用和正文边界；未知自定义消息为 `invalid_claim_repair`。工作台只将已知类别转为简短原因，未知字段不会显示。不含私有 JSON、输入或任意异常文字，不改变原异常类型、恢复边界或写作额度。
 

@@ -190,16 +190,17 @@ def test_scope_alone_cannot_prove_a_condition():
     context, saved = ReportReviewContext(), {}
     context.saved_step = lambda key, *value: saved.update({key: value[0]}) if value else saved.get(key)
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
-        answer(selection_payload()), approval(covered=2), approval(covered=2),
+        answer(selection_payload()), approval(covered=2), approval(covered=2), approval(covered=2),
     ]))
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, {**review_state(), "_report_review_context": context},
                                    FACT + "\n" + NOTE + REF))
     assert caught.value.diagnostics["validation_error_types"] == ["invalid_condition_coverage"]
-    assert (context.reads, context.requests, context.format_retries) == (2, 3, 1)
-    assert model.ainvoke.await_count == 3 and not any("support" in value for value in saved.values())
-    first, corrected = (call.args[0] for call in model.ainvoke.await_args_list[1:])
-    assert first[-1].content == corrected[-1].content
+    assert (context.reads, context.requests, context.format_retries) == (2, 4, 2)
+    assert model.ainvoke.await_count == 4 and not any("support" in value for value in saved.values())
+    attempts = [call.args[0] for call in model.ainvoke.await_args_list[1:]]
+    assert all(messages[-1].content == attempts[0][-1].content for messages in attempts)
+    corrected = attempts[-1]
     assert "不能为填齐编号虚构覆盖" in corrected[0].content
 
 

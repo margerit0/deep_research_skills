@@ -361,7 +361,7 @@ def report_review_boundary(record, attempt, snapshot, tasks):
                      ["incomplete_condition_coverage"], ["incomplete_response"],
                      ["invalid_evidence_gap"], ["invalid_batch_support"],
                      ["invalid_report_scope_support"], ["invalid_excerpt_support_kind"],
-                     ["incomplete_report_scope_review"])
+                     ["incomplete_report_scope_review"], ["empty_source_passage"])
                  or out_of_bounds_review(diagnostics))
         )
     )

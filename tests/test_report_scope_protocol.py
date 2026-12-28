@@ -302,23 +302,23 @@ def test_new_type_errors_use_one_safe_correction_with_the_identical_input(step):
 
 
 @pytest.mark.parametrize("step", ["claim", "excerpt"])
-def test_the_second_invalid_type_stops_without_another_format_attempt(step):
+def test_the_third_invalid_type_stops_after_two_format_corrections(step):
     first, second = decisions()
     bad = copy.deepcopy(first if step == "claim" else second)
     if step == "claim":
         bad["support"][0]["evidence"] = [passage()]
-        values = (selection_payload(), bad, bad)
-        error_type, requests = "invalid_report_scope_support", 3
+        values = (selection_payload(), bad, bad, bad)
+        error_type, requests = "invalid_report_scope_support", 4
     else:
         bad["checks"][0].pop("support_kind")
-        values = (selection_payload(), first, bad, bad)
-        error_type, requests = "invalid_excerpt_support_kind", 4
+        values = (selection_payload(), first, bad, bad, bad)
+        error_type, requests = "invalid_excerpt_support_kind", 5
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[answer(value) for value in values]))
     context = ReportReviewContext()
     with pytest.raises(ReportReviewFormatError) as error:
         run(model, context=context)
     assert error.value.diagnostics["validation_error_types"] == [error_type]
-    assert context.requests == model.ainvoke.await_count == requests and context.format_retries == 1
+    assert context.requests == model.ainvoke.await_count == requests and context.format_retries == 2
 
 
 @pytest.mark.parametrize("step", ["claim", "excerpt"])
@@ -374,27 +374,28 @@ def test_exhausted_format_allowance_cannot_request_a_type_correction(step):
 
 
 @pytest.mark.parametrize("step", ["claim", "excerpt"])
-def test_a_type_correction_cannot_erase_an_existing_critical_finding(step):
+@pytest.mark.parametrize("repairs", [1, 2])
+def test_a_type_correction_cannot_erase_an_existing_critical_finding(step, repairs):
     first, second = decisions()
     issue = "原决定已指出实质事实错误。"
     if step == "claim":
         bad = copy.deepcopy(first)
         bad.update(passed=False, issues=[issue], issue_claim_ids=[2])
         bad["support"][0]["evidence"] = [passage()]
-        values = (selection_payload(), bad, first)
+        values = (selection_payload(), *[bad] * repairs, first)
         target = 2
     else:
         bad = copy.deepcopy(second)
         bad["checks"][0].pop("support_kind")
         bad["checks"][0]["issue"] = issue
-        values = (selection_payload(), first, bad, second)
+        values = (selection_payload(), first, *[bad] * repairs, second)
         target = 1
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[answer(value) for value in values]))
     context = ReportReviewContext()
     result = run(model, context=context)
     assert not result["passed"] and result["issue_claim_ids"] == [target]
     assert issue in result["issues"][0] and "source_support" not in result
-    assert context.format_retries == 1 and model.ainvoke.await_count == len(values)
+    assert context.format_retries == repairs and model.ainvoke.await_count == len(values)
     assert issue not in model.ainvoke.await_args_list[-1].args[0][0].content
 
 

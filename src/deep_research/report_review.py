@@ -61,12 +61,27 @@ MAX_DRAFTS = 3
 # Small reports combine consistency and passage selection in a single read.
 MAX_REVIEW_MODEL_READS = 5
 MAX_REVIEW_STEP_ATTEMPTS = 3
+MAX_REVIEW_FORMAT_CORRECTIONS = 2
 MAX_REVIEW_REQUESTS = 12
 LONG_REVIEW_FACTOR = 1.5
 MAX_LONG_REVIEW_SECONDS = 1800.0
 REPORT_SOURCE_ISSUE = "报告包含未采用的网址。请改用实际取得且支持相应断言的来源，或删除无据内容。"
 
 ReviewNote = Annotated[str, Field(min_length=1, max_length=1000)]
+
+REVIEW_STANDARD = (
+    "审核按已有材料的实质含义判断，不以某个词是否逐字出现在来源中作为拒绝理由。"
+    "已有原文支持的忠实同义改写和中性功能概括可以通过，只要没有新增对象、能力、"
+    "量化结论或适用范围。主要事实可核验时，非关键措辞、次要限定和作者评价最多记为一般提示。"
+    "例如‘核心卖点’作为作者评价、‘远程监督’作为已证实远程运行与审阅的概括，"
+    "不因来源未使用同一术语而阻断；声称官方排名或额外能力仍须直接核验。"
+    "明确标注的条件性推断和建议，只要前提有证据、对象及适用范围明确，可以通过，"
+    "不要求来源逐字给出同一建议。不能借推断标签扩大数字、计费口径、保证或跨产品事实。"
+    "错误数字与费用、实质缺证、跨对象扩展来源结论、虚假引用、核心问题遗漏，"
+    "以及关键权限风险或影响选型的实验状态遗漏仍是严重问题。"
+    "每项严重问题指出报告中的具体错误、证据冲突或缺口，以及对事实、选择、操作结果"
+    "或安全边界的实质影响；仅需文字更准确且不改变实质结论的意见按一般问题处理。"
+)
 
 REVIEW_LEVELS = (
     "以用户确认范围和原文的实际含义分级，同一问题只记录一次。"
@@ -78,6 +93,7 @@ REVIEW_LEVELS = (
     "例如用户只比较产品定位、工作流和场景，未要求教程时，不因少列依赖安装办法、旧版统计差异、"
     "缓存细节而拒绝。若省略条件确实使现有断言失实，仍须列为严重错误。"
     "仅当存在严重错误时 passed=false。一般问题和优化建议不阻断通过，仍须提供全部支持与条件覆盖。"
+    + REVIEW_STANDARD
 )
 
 
@@ -315,7 +331,7 @@ class ReportReviewContext:
         self.progress = ReviewProgress()
         self.batches = 0
         self.drafts = 0
-        self.corrected_steps = set()
+        self.corrected_steps = {}
 
     def plan(self, count):
         if count > BATCH_SIZE:
@@ -339,7 +355,7 @@ class ReportReviewContext:
 
     @property
     def format_limit(self):
-        return max(1, min(6, self.batches))
+        return MAX_REVIEW_FORMAT_CORRECTIONS * max(1, min(6, self.batches))
 
     @property
     def read_limit(self):
@@ -439,9 +455,12 @@ class ReportReviewContext:
     def consume_request(self, step, review_step, *, repair=False, retry=False):
         self.remaining_attempts(step, review_step)
         if repair:
-            if step in self.corrected_steps or self.format_retries >= self.format_limit:
+            if self.corrected_steps.get(step, 0) >= MAX_REVIEW_FORMAT_CORRECTIONS:
+                raise self.exhausted("step_format_retries", MAX_REVIEW_FORMAT_CORRECTIONS,
+                                     self.corrected_steps[step], review_step)
+            if self.format_retries >= self.format_limit:
                 raise self.exhausted("format_retries", self.format_limit, self.format_retries, review_step)
-            self.corrected_steps.add(step)
+            self.corrected_steps[step] = self.corrected_steps.get(step, 0) + 1
         if step not in self.step_attempts:
             self.reads += 1
         self.step_attempts[step] = self.step_attempts.get(step, 0) + 1
@@ -971,134 +990,152 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
             raise ReportReviewFormatError(raw, finish_reason, ["incomplete_response"])
         return parsed(raw, finish_reason), raw, finish_reason
 
-    try:
-        if saved_error is not None:
-            raise saved_error
-        decision, raw, finish_reason = await read(prompt)
-    except ReportReviewFormatError as exc:
-        missing_correction = exc.diagnostics.get("validation_errors") == [
-            {"type": "missing", "location": ["supplemental_correction"], "location_truncated": False}
-        ]
-        if key in context.corrected_steps or context.format_retries >= context.format_limit:
-            raise
-        if schema is ConsistencyDecision and exc.diagnostics["validation_error_types"] == ["extra_forbidden"]:
-            instruction = (
-                "上次包含不属于整稿复核的字段。只输出 passed、issues、warnings、suggestions、"
-                "issue_claim_ids、condition_coverage、task_coverage。实质问题保留在 issues，勿另给定位表。"
+    instruction = None
+    for _ in range(MAX_REVIEW_FORMAT_CORRECTIONS + 1):
+        try:
+            if saved_error is not None:
+                error, saved_error = saved_error, None
+                raise error
+            decision, raw, finish_reason = await read(
+                instruction + "\n\n" + prompt if instruction else prompt,
+                repair=instruction is not None,
             )
-        elif exc.diagnostics["validation_error_types"] == ["json_invalid"]:
-            instruction = (
-                "上一次输出无法解析为 JSON。重新核对相同输入，只返回一个符合 schema 的完整 JSON 对象。"
-                "检查引号、转义、逗号和闭合括号。简明填写各项，不省略必要依据，不附加解释。"
-            )
-        elif batch_ids is not None and exc.diagnostics["validation_error_types"] in (
-                ["invalid_evidence_gap"], ["invalid_batch_support"]):
-            visible = [n for n, s in enumerate(claim_evidence["sources"], 1) if s["text"]]
-            instruction = (
-                f"上次的缺证或依据定位无效。仅核验断言 {sorted(batch_ids)}，可用 Source 编号为 {visible}。"
-                "逐项独立判断。不能用引文编号代替 Source 编号。无法定位来源时保留拒绝意见和断言编号，"
-                "不要编造 evidence_gaps 或 support。通过时 evidence_gaps 必须为空且每项都要有依据。"
-            )
-        elif exc.diagnostics["validation_error_types"] == ["invalid_report_scope_support"]:
-            instruction = (
-                f"上一次作者范围类型的编号或依据结构无效。仅编号 {sorted(scope_candidates or {})} 是待分类候选，"
-                "仍须逐项核对完整原输入。只有纯作者边界才能显式 report_scope，evidence 和 task_reply_ids 均为空。"
-                "其他编号用 grounded 和真实依据；不能将事实、条件、引用或无证意见转为范围来绕过审核。"
-                "保持全部事实检查和严重问题，无法核验时保留拒绝和原编号，不能为填齐类型撤销实质问题。"
-                "只返回完整 schema JSON。"
-            )
-        elif exc.diagnostics["validation_error_types"] == ["invalid_report_presentation_support"]:
-            presentation = {cid: text for cid, text in (scope_candidates or {}).items()
-                            if _author_kind(text) == "report_presentation"}
-            instruction = (
-                f"仅编号 {sorted(presentation)} 可以核对 report_presentation。上一次作者展示类型或依据结构无效。"
-                "重新读取完整当前报告，逐项核对引文、释义、概括或标注承诺；evidence 和 task_reply_ids 均为空。"
-                "不能把普通事实、来源真实性或核验完整性保证、外部缺证、建议或条件转为展示说明。"
-                "无法兑现时保留具体严重问题和原编号，类型纠正不得撤销任何已有严重意见。"
-                "其他编号保持原 grounded 或明确 report_scope 类型，只返回完整 schema JSON。"
-            )
-        elif exc.diagnostics["validation_error_types"] == ["invalid_excerpt_support_kind"]:
-            instruction = (
-                f"仅编号 {sorted(scope_candidates or {})} 的所审类型为 report_scope；其他编号使用 grounded。"
-                "上一次独立核验类型与所审输入不匹配。对原输入每个编号明确填写同一 support_kind，"
-                "范围项必须显式 report_scope，普通摘录项使用 grounded。逐项重新核对完整原文与语义；"
-                "范围项混入事实、条件、引用、外界缺证、假设或建议时保留明确 issue，"
-                "不能只因填齐类型就撤销真实问题，也不能把普通事实改为范围类型。只返回完整 schema JSON。"
-            )
-            if any(_author_kind(text) == "report_presentation" for text in (scope_candidates or {}).values()):
+        except ReportReviewFormatError as exc:
+            missing_correction = exc.diagnostics.get("validation_errors") == [
+                {"type": "missing", "location": ["supplemental_correction"], "location_truncated": False}
+            ]
+            if (context.corrected_steps.get(key, 0) >= MAX_REVIEW_FORMAT_CORRECTIONS
+                    or context.format_retries >= context.format_limit):
+                raise
+            if schema is ConsistencyDecision and exc.diagnostics["validation_error_types"] == ["extra_forbidden"]:
                 instruction = (
-                    "上一次独立核对的类型与所审输入不匹配。作者候选的类型如下："
-                    + json.dumps({cid: _author_kind(text) for cid, text in scope_candidates.items()})
-                    + "；其他编号使用 grounded。每个 checks 必须明确返回原类型，读取完整报告核对展示说明，"
-                    "不能把展示项改为纯范围、把事实改为展示，或借类型纠正撤销原有严重问题。"
+                    "上次包含不属于整稿复核的字段。只输出 passed、issues、warnings、suggestions、"
+                    "issue_claim_ids、condition_coverage、task_coverage。实质问题保留在 issues，勿另给定位表。"
                 )
-        elif out_of_bounds_review(exc.diagnostics):
-            info = exc.diagnostics
-            instruction = (
-                f"上一次所选的 Source {info['source_id']} 行号超界。此来源只有第 1 至 "
-                f"{info['visible_line_count']} 行。重新定位所有断言，只使用各自 Source 下实际标出的行号。"
-                "禁止将越界行改成末行凑数。找不到依据时拒绝并指出缺口。返回完整决定。"
-            )
-        elif exc.diagnostics["validation_error_types"] == ["inconsistent_decision"]:
-            instruction = (
-                "上次的通过状态与严重问题列表矛盾。重新核对相同输入，有严重问题时拒绝并列出具体问题；"
-                "只有完整核验通过时 passed=true 且 issues 为空。不能为纠正格式删除真实问题。"
-            )
-        elif (claim_evidence is not None or validate_decision is not None) and exc.diagnostics["validation_error_types"] in (
-                ["invalid_source_range"], ["empty_source_passage"]):
-            instruction = (
-                "上次所选出处没有对应本步骤实际可见的完整原文。重新核对同一输入，"
-                "只使用当前提供的 Source 编号与实际行号，选择非空的完整原文。"
-                "不能用引用编号代替 Source 编号，不能编造出处或钳制越界行号。"
-            )
-        elif validate_decision is not None and exc.diagnostics["validation_error_types"] in (
-                ["inconsistent_prerequisite_selection"], ["empty_source_conditions"]):
-            instruction = (
-                "上次的独立条件选择不完整或相互矛盾。重新依据相同原文与原始要求选择条件。"
-                "prerequisites 非空时 prerequisites_absent_reason 必须为空；"
-                "没有实质前提时明确说明，并仅选有实际原文支持且相关的决策条件。"
-                "不能为满足结构编造条件、放宽适用范围或把标签当作前提。"
-            )
-        elif validate_decision is not None and exc.diagnostics["validation_error_types"] == ["incomplete_excerpt_review"]:
-            instruction = (
-                "上次 checks 没有逐一覆盖输入断言。对当前每个 claim_id 恰好返回一项 checks，"
-                "保留原编号，不遗漏、重复或新增编号。仍逐项独立判断摘录能否支持完整含义；"
-                "缺证或歪曲原意的项必须保留具体 issue。"
-            )
-        elif validate_decision is not None and exc.diagnostics["validation_error_types"] in (
-                ["incomplete_condition_coverage"], ["invalid_condition_coverage"],
-                ["missing_condition_coverage"], ["no_relevant_source_conditions"]):
-            instruction = (
-                "上次 condition_coverage 不完整或编号无效。重新核对全部独立条件和候选稿，"
-                "每个 condition_id 恰好返回一项，claim_ids 只用稿件实际编号且不重复。"
-                "适用而未覆盖的前提必须拒绝，不能为填齐编号虚构覆盖或滥用不适用；"
-                "只有确实不适用的条件才留空并说明理由。"
-            )
-        elif validate_decision is not None and exc.diagnostics["validation_error_types"] == ["invalid_condition_target"]:
-            instruction = (
-                "上次遗漏位置不在该条件允许的 editable 编号中。重新核对同一稿件与条件，"
-                "仅从每项条件自己的 editable 中选择一个明确位置；无法定位时不要编造修改项。"
-            )
-        elif validate_decision is not None and exc.diagnostics["validation_error_types"] in (
-                ["invalid_premise_target"], ["invalid_premise_quote"], ["invalid_premise_source"]):
-            instruction = (
-                "上次的错误前提定位无效。只检查已有拒绝目标对应的同块前文，"
-                "claim_id 必须属于该目标的 premise_candidates，quote 必须逐字等于该项 original。"
-                "仅有相关性或指代关系不表示前提错误，只有实际原文能核对的严重错误才列入，"
-                "source 只选本步骤实际可见的完整来源行。无法确定则省略，不编造位置或依据。"
-            )
-        elif repair_missing_correction and missing_correction:
-            instruction = (
-                "上一次遗漏了必填的 supplemental_correction。重新审核同一候选稿和补充原文，"
-                "给出有原文依据的结构化修正，或明确填写 null。"
-            )
+            elif exc.diagnostics["validation_error_types"] == ["json_invalid"]:
+                instruction = (
+                    "上一次输出无法解析为 JSON。重新核对相同输入，只返回一个符合 schema 的完整 JSON 对象。"
+                    "检查引号、转义、逗号和闭合括号。简明填写各项，不省略必要依据，不附加解释。"
+                )
+            elif batch_ids is not None and exc.diagnostics["validation_error_types"] in (
+                    ["invalid_evidence_gap"], ["invalid_batch_support"]):
+                visible = [n for n, s in enumerate(claim_evidence["sources"], 1) if s["text"]]
+                instruction = (
+                    f"上次的缺证或依据定位无效。仅核验断言 {sorted(batch_ids)}，可用 Source 编号为 {visible}。"
+                    "逐项独立判断。不能用引文编号代替 Source 编号。无法定位来源时保留拒绝意见和断言编号，"
+                    "不要编造 evidence_gaps 或 support。通过时 evidence_gaps 必须为空且每项都要有依据。"
+                )
+            elif exc.diagnostics["validation_error_types"] == ["invalid_report_scope_support"]:
+                instruction = (
+                    f"上一次作者范围类型的编号或依据结构无效。仅编号 {sorted(scope_candidates or {})} 是待分类候选，"
+                    "仍须逐项核对完整原输入。只有纯作者边界才能显式 report_scope，evidence 和 task_reply_ids 均为空。"
+                    "其他编号用 grounded 和真实依据；不能将事实、条件、引用或无证意见转为范围来绕过审核。"
+                    "保持全部事实检查和严重问题，无法核验时保留拒绝和原编号，不能为填齐类型撤销实质问题。"
+                    "只返回完整 schema JSON。"
+                )
+            elif exc.diagnostics["validation_error_types"] == ["invalid_report_presentation_support"]:
+                presentation = {cid: text for cid, text in (scope_candidates or {}).items()
+                                if _author_kind(text) == "report_presentation"}
+                instruction = (
+                    f"仅编号 {sorted(presentation)} 可以核对 report_presentation。上一次作者展示类型或依据结构无效。"
+                    "重新读取完整当前报告，逐项核对引文、释义、概括或标注承诺；evidence 和 task_reply_ids 均为空。"
+                    "不能把普通事实、来源真实性或核验完整性保证、外部缺证、建议或条件转为展示说明。"
+                    "无法兑现时保留具体严重问题和原编号，类型纠正不得撤销任何已有严重意见。"
+                    "其他编号保持原 grounded 或明确 report_scope 类型，只返回完整 schema JSON。"
+                )
+            elif exc.diagnostics["validation_error_types"] == ["invalid_excerpt_support_kind"]:
+                instruction = (
+                    f"仅编号 {sorted(scope_candidates or {})} 的所审类型为 report_scope；其他编号使用 grounded。"
+                    "上一次独立核验类型与所审输入不匹配。对原输入每个编号明确填写同一 support_kind，"
+                    "范围项必须显式 report_scope，普通摘录项使用 grounded。逐项重新核对完整原文与语义；"
+                    "范围项混入事实、条件、引用、外界缺证、假设或建议时保留明确 issue，"
+                    "不能只因填齐类型就撤销真实问题，也不能把普通事实改为范围类型。只返回完整 schema JSON。"
+                )
+                if any(_author_kind(text) == "report_presentation" for text in (scope_candidates or {}).values()):
+                    instruction = (
+                        "上一次独立核对的类型与所审输入不匹配。作者候选的类型如下："
+                        + json.dumps({cid: _author_kind(text) for cid, text in scope_candidates.items()})
+                        + "；其他编号使用 grounded。每个 checks 必须明确返回原类型，读取完整报告核对展示说明，"
+                        "不能把展示项改为纯范围、把事实改为展示，或借类型纠正撤销原有严重问题。"
+                    )
+            elif (exc.diagnostics["validation_error_types"] == ["empty_source_passage"]
+                  and all(type(exc.diagnostics.get(name)) is int for name in
+                          ("source_id", "start_line", "end_line", "visible_line_count"))):
+                info = exc.diagnostics
+                instruction = (
+                    f"上一次所选 Source {info['source_id']} 的第 {info['start_line']} 至 "
+                    f"{info['end_line']} 行只有空白。此来源实际可见第 1 至 {info['visible_line_count']} 行。"
+                    "重新核对同一输入，选择非空且足以支持断言的真实原文；不能把空白行当作依据。"
+                    "找不到支持时保留拒绝及具体缺口，不编造出处、不修改或钳制行号。返回完整决定。"
+                )
+            elif out_of_bounds_review(exc.diagnostics):
+                info = exc.diagnostics
+                instruction = (
+                    f"上一次所选的 Source {info['source_id']} 行号超界。此来源只有第 1 至 "
+                    f"{info['visible_line_count']} 行。重新定位所有断言，只使用各自 Source 下实际标出的行号。"
+                    "禁止将越界行改成末行凑数。找不到依据时拒绝并指出缺口。返回完整决定。"
+                )
+            elif exc.diagnostics["validation_error_types"] == ["inconsistent_decision"]:
+                instruction = (
+                    "上次的通过状态与严重问题列表矛盾。重新核对相同输入，有严重问题时拒绝并列出具体问题；"
+                    "只有完整核验通过时 passed=true 且 issues 为空。不能为纠正格式删除真实问题。"
+                )
+            elif (claim_evidence is not None or validate_decision is not None) and exc.diagnostics["validation_error_types"] in (
+                    ["invalid_source_range"], ["empty_source_passage"]):
+                instruction = (
+                    "上次所选出处没有对应本步骤实际可见的完整原文。重新核对同一输入，"
+                    "只使用当前提供的 Source 编号与实际行号，选择非空的完整原文。"
+                    "不能用引用编号代替 Source 编号，不能编造出处或钳制越界行号。"
+                )
+            elif validate_decision is not None and exc.diagnostics["validation_error_types"] in (
+                    ["inconsistent_prerequisite_selection"], ["empty_source_conditions"]):
+                instruction = (
+                    "上次的独立条件选择不完整或相互矛盾。重新依据相同原文与原始要求选择条件。"
+                    "prerequisites 非空时 prerequisites_absent_reason 必须为空；"
+                    "没有实质前提时明确说明，并仅选有实际原文支持且相关的决策条件。"
+                    "不能为满足结构编造条件、放宽适用范围或把标签当作前提。"
+                )
+            elif validate_decision is not None and exc.diagnostics["validation_error_types"] == ["incomplete_excerpt_review"]:
+                instruction = (
+                    "上次 checks 没有逐一覆盖输入断言。对当前每个 claim_id 恰好返回一项 checks，"
+                    "保留原编号，不遗漏、重复或新增编号。仍逐项独立判断摘录能否支持完整含义；"
+                    "缺证或歪曲原意的项必须保留具体 issue。"
+                )
+            elif validate_decision is not None and exc.diagnostics["validation_error_types"] in (
+                    ["incomplete_condition_coverage"], ["invalid_condition_coverage"],
+                    ["missing_condition_coverage"], ["no_relevant_source_conditions"]):
+                instruction = (
+                    "上次 condition_coverage 不完整或编号无效。重新核对全部独立条件和候选稿，"
+                    "每个 condition_id 恰好返回一项，claim_ids 只用稿件实际编号且不重复。"
+                    "适用而未覆盖的前提必须拒绝，不能为填齐编号虚构覆盖或滥用不适用；"
+                    "只有确实不适用的条件才留空并说明理由。"
+                )
+            elif validate_decision is not None and exc.diagnostics["validation_error_types"] == ["invalid_condition_target"]:
+                instruction = (
+                    "上次遗漏位置不在该条件允许的 editable 编号中。重新核对同一稿件与条件，"
+                    "仅从每项条件自己的 editable 中选择一个明确位置；无法定位时不要编造修改项。"
+                )
+            elif validate_decision is not None and exc.diagnostics["validation_error_types"] in (
+                    ["invalid_premise_target"], ["invalid_premise_quote"], ["invalid_premise_source"]):
+                instruction = (
+                    "上次的错误前提定位无效。只检查已有拒绝目标对应的同块前文，"
+                    "claim_id 必须属于该目标的 premise_candidates，quote 必须逐字等于该项 original。"
+                    "仅有相关性或指代关系不表示前提错误，只有实际原文能核对的严重错误才列入，"
+                    "source 只选本步骤实际可见的完整来源行。无法确定则省略，不编造位置或依据。"
+                )
+            elif repair_missing_correction and missing_correction:
+                instruction = (
+                    "上一次遗漏了必填的 supplemental_correction。重新审核同一候选稿和补充原文，"
+                    "给出有原文依据的结构化修正，或明确填写 null。"
+                )
+            else:
+                raise
+            call.emit("failed", reason="validation")
         else:
-            raise
-        call.emit("failed", reason="validation")
-        decision, raw, finish_reason = await read(instruction + "\n\n" + prompt, repair=True)
-        if protected_findings:
-            _preserve_scope_findings(decision, protected_findings)
-            validate(decision, raw, finish_reason)
+            if protected_findings:
+                _preserve_scope_findings(decision, protected_findings)
+                validate(decision, raw, finish_reason)
+            break
     call.receipt_key = saved_key
     if context.saved_step and finish_reason == "stop":
         call.pending = (saved_key, decision.model_dump(mode="json"))
@@ -1182,11 +1219,12 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
         "Read-only paragraph context 仅用于理解主语、指代和该段已经写出的限定，不是网页证明。"
         "不借用邻句的来源或把邻句当作已确认事实；每项真值仍只用其自身 excerpts 核对。"
         "若前提或上下文有实质冲突，给该待核验项明确问题，不能改写或为只读编号填写 checks。"
-        "按编号为每项返回一条 checks 记录。支持完整时 issue 为空；否则说明缺哪一部分，"
+        "按编号为每项返回一条 checks 记录。实质事实和关键前提有支持时 issue 为空；否则说明缺哪一部分，"
         "让写作者可补实际摘录或调整断言。无据、歪曲原意或缺实质前提一律写入 issue。"
         "仅当摘录确实支持断言时，才可将次要标注问题写入 warning、未要求的扩展细节写入 suggestion。"
         "不强求概览详述所有操作或版本史。只返回 JSON，不输出推理。"
         + evidence_fidelity_instructions
+        + REVIEW_STANDARD
     )
     if scope_candidates:
         prompt += (
@@ -2206,7 +2244,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             "若所依据的提案正文提供状态、适用版本和接受决定，实际摘录必须包含这些原文。"
             "引用目标的标题和提案计划不能代替上述实际原文。"
             "建议和证据缺口也要列出据以判断的相关原文；格式标题与其后的断言一起核对。"
-            "若原文不能支持报告的完整含义，或建议漏掉实质前提，应 passed=false 并在 issues 中指出；"
+            "若原文不能支持报告的实质事实，或建议漏掉影响结论的前提，应 passed=false 并在 issues 中指出；"
             "拒绝时 support 可以为空。只输出来源位置与实质问题，不输出思考过程。"
             "来源列举多个对象时，报告可以只选其中与任务相关的对象，不必复述整个集合。"
             "未写入报告、也未被用户要求的未来计划不得反向要求添加。issues 不得包含你已判为可接受的条目。"

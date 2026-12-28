@@ -378,7 +378,7 @@ def test_missing_duplicate_or_wrong_claim_ids_cannot_pass(support):
 def test_unconsumed_source_or_invalid_range_fails_with_safe_diagnostics(start, end, source):
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(review_state(), "PRIVATE_CANDIDATE。", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage(start, end, source)]}]}, review_copies=2)
+            "support": [{"claim_id": 1, "evidence": [passage(start, end, source)]}]}, review_copies=3)
     diagnostics = caught.value.diagnostics
     assert diagnostics["validation_error_types"] == ["invalid_source_range"]
     assert (diagnostics["source_count"], diagnostics["source_id"], diagnostics["visible_line_count"]) == (
@@ -399,6 +399,7 @@ def test_completed_out_of_bounds_selection_gets_one_bounded_correction(corrected
 
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
         AIMessage(content=json.dumps(selection_payload())), decision(4), decision(2 if corrected else 4),
+        *([] if corrected else [decision(4)]),
         excerpt_checks(1),
     ]))
     context = ReportReviewContext()
@@ -413,8 +414,8 @@ def test_completed_out_of_bounds_selection_gets_one_bounded_correction(corrected
         with pytest.raises(ReportReviewFormatError) as error:
             asyncio.run(run)
         assert error.value.diagnostics["visible_line_count"] == 3
-        assert context.requests == 3 and context.reads == 2
-    assert context.format_retries == 1
+        assert context.requests == 4 and context.reads == 2
+    assert context.format_retries == (1 if corrected else 2)
     assert all(p["end_line"] <= 3 for row in saved.values() for x in row.get("support", []) for p in x["evidence"])
     initial, retry = (call.args[0] for call in model.ainvoke.await_args_list[1:3])
     assert initial[-1].content == retry[-1].content
@@ -457,7 +458,7 @@ def test_indexed_review_omits_sources_beyond_writer_budget(monkeypatch):
     assert not {"start", "end", "body_characters"} & metadata.keys()
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(state, "结论。", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage(1, 1, 2)]}]}, review_copies=2)
+            "support": [{"claim_id": 1, "evidence": [passage(1, 1, 2)]}]}, review_copies=3)
     assert caught.value.diagnostics["validation_error_types"] == ["invalid_source_range"]
 
 
@@ -498,12 +499,12 @@ def test_supplemental_correction_must_point_into_the_new_source(source_id, end, 
         )) == supplement["text"]
 
 
-@pytest.mark.parametrize("repairs", [0, 1, 2])
-def test_supplement_review_repairs_only_one_omitted_correction_and_reuses_the_decision(repairs):
+@pytest.mark.parametrize("repairs", [0, 1, 2, 3])
+def test_supplement_review_repairs_at_most_twice_and_reuses_the_decision(repairs):
     rejection = {"passed": False, "issues": ["The new source does not establish a correction."]}
     explicit_null = {**rejection, "supplemental_correction": None}
     responses = [rejection] * repairs
-    if repairs < 2:
+    if repairs < 3:
         responses.append(explicit_null)
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
         AIMessage(content=json.dumps(response), response_metadata={"finish_reason": "stop"})
@@ -513,7 +514,7 @@ def test_supplement_review_repairs_only_one_omitted_correction_and_reuses_the_de
     context = ReportReviewContext()
     context.saved_step = lambda key, *value: cache.update({key: value[0]}) if value else cache.get(key)
     args = model, SupplementReviewDecision, "Review the supplement.", "Candidate and evidence."
-    if repairs == 2:
+    if repairs == 3:
         with pytest.raises(ReportReviewFormatError) as caught:
             asyncio.run(read_review_json(*args, context, repair_missing_correction=True))
         assert caught.value.diagnostics["validation_error_types"] == ["missing"]
@@ -528,7 +529,7 @@ def test_supplement_review_repairs_only_one_omitted_correction_and_reuses_the_de
         assert saved == first
         assert resumed.reads == 0
     assert model.ainvoke.await_count == len(responses)
-    assert (context.reads, context.format_retries) == (1, min(repairs, 1))
+    assert (context.reads, context.format_retries) == (1, min(repairs, 2))
 
 
 def test_quote_beyond_review_budget_is_not_accepted(monkeypatch):
@@ -538,7 +539,7 @@ def test_quote_beyond_review_budget_is_not_accepted(monkeypatch):
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, state, "结论。"))
     assert caught.value.diagnostics["validation_error_types"] == ["invalid_source_range"]
-    assert model.ainvoke.await_count == 2
+    assert model.ainvoke.await_count == 3
 
 
 def test_blank_source_lines_cannot_count_as_evidence():
@@ -549,7 +550,7 @@ def test_blank_source_lines_cannot_count_as_evidence():
                  "conditions": [{"condition": "A substantive fact.", "source": passage(3, 3)}]}
     invalid = {"passed": True, "issues": [], "support": [{"claim_id": 1, "evidence": [passage(1, 2)]}]}
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
-        AIMessage(content=json.dumps(payload)) for payload in (selection, invalid, invalid)
+        AIMessage(content=json.dumps(payload)) for payload in (selection, invalid, invalid, invalid)
     ]))
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, state, "结论。"))
@@ -729,7 +730,7 @@ def test_excerpt_review_requires_each_public_claim_once(claim_ids):
             "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
             "support": [{"claim_id": 1, "evidence": [passage()]}],
         })),
-        excerpt_checks(*claim_ids), excerpt_checks(*claim_ids),
+        excerpt_checks(*claim_ids), excerpt_checks(*claim_ids), excerpt_checks(*claim_ids),
     ]))
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, review_state(), "Gain was measured only in saline water."))
@@ -747,7 +748,7 @@ def test_excerpt_review_requires_each_public_claim_once(claim_ids):
 def test_passing_review_requires_explicit_valid_condition_coverage(coverage, error):
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(review_state(), "Only in saline water.", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage()]}], "condition_coverage": coverage}, review_copies=2)
+            "support": [{"claim_id": 1, "evidence": [passage()]}], "condition_coverage": coverage}, review_copies=3)
     assert caught.value.diagnostics["validation_error_types"] == [error]
 
 
@@ -809,7 +810,7 @@ def test_selection_cannot_silently_skip_or_contradict_prerequisite_check(prerequ
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, review_state(), "A candidate."))
     assert caught.value.diagnostics["validation_error_types"] == [error]
-    assert model.ainvoke.await_count == 2
+    assert model.ainvoke.await_count == 3
 
 
 def test_separate_prerequisite_keeps_source_identity_and_explicit_report_coverage():
@@ -873,7 +874,7 @@ def test_condition_excerpt_reuses_literal_anchor_and_cannot_read_past_writer_bud
         source_excerpt(anchor, bounded)
 
 
-def complete_reader(failure=None, *, persistent=False):
+def complete_reader(failure=None, *, persistent=False, failures=1):
     counts = {"selection": 0, "claim": 0, "excerpt": 0}
 
     async def invoke(messages):
@@ -890,7 +891,7 @@ def complete_reader(failure=None, *, persistent=False):
             step = "selection"
             payload = selection_payload()
         counts[step] += 1
-        if counts[step] == 1 or persistent:
+        if counts[step] <= failures or persistent:
             if step == "selection" and failure == "selection_range":
                 payload["prerequisites"][0]["source"]["end_line"] = 4
             elif step == "selection" and failure == "selection_consistency":
@@ -912,14 +913,15 @@ def complete_reader(failure=None, *, persistent=False):
     ("selection_range", "selection"), ("selection_consistency", "selection"),
     ("selection_empty", "selection"), ("coverage", "claim"), ("coverage_ids", "claim"), ("excerpt", "excerpt"),
 ])
-def test_complete_json_validation_corrects_once_without_repeating_other_steps(failure, step):
-    context, model = ReportReviewContext(), complete_reader(failure)
+@pytest.mark.parametrize("repairs", [1, 2])
+def test_complete_json_validation_corrects_twice_without_repeating_other_steps(failure, step, repairs):
+    context, model = ReportReviewContext(), complete_reader(failure, failures=repairs)
     result = asyncio.run(review_report(model, {**review_state(), "_report_review_context": context},
                                        "Measured gain is limited to saline water."))
     assert result["passed"] and len(result["source_support"]) == 1
-    assert model.counts == {key: 2 if key == step else 1 for key in model.counts}
-    assert (context.reads, context.requests, context.format_retries) == (3, 4, 1)
-    assert max(context.step_attempts.values()) == 2
+    assert model.counts == {key: repairs + 1 if key == step else 1 for key in model.counts}
+    assert (context.reads, context.requests, context.format_retries) == (3, 3 + repairs, repairs)
+    assert max(context.step_attempts.values()) == repairs + 1
     initial = model.ainvoke.await_args_list[{"selection": 0, "claim": 1, "excerpt": 2}[step]].args[0]
     corrected = model.ainvoke.await_args_list[{"selection": 1, "claim": 2, "excerpt": 3}[step]].args[0]
     assert initial[-1].content == corrected[-1].content
@@ -931,15 +933,15 @@ def test_complete_json_validation_corrects_once_without_repeating_other_steps(fa
     ("selection_consistency", "selection", "inconsistent_prerequisite_selection"),
     ("coverage", "claim", "incomplete_condition_coverage"), ("excerpt", "excerpt", "incomplete_excerpt_review"),
 ])
-def test_complete_json_validation_still_rejects_after_its_single_correction(failure, step, error):
+def test_complete_json_validation_still_rejects_after_two_corrections(failure, step, error):
     context, model, cache = ReportReviewContext(), complete_reader(failure, persistent=True), {}
     context.saved_step = lambda key, *value: cache.update({key: value[0]}) if value else cache.get(key)
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, {**review_state(), "_report_review_context": context},
                                    "Measured gain is limited to saline water."))
     assert caught.value.diagnostics["validation_error_types"] == [error]
-    assert model.counts[step] == 2 and context.format_retries == 1
-    assert max(context.step_attempts.values()) == 2
+    assert model.counts[step] == 3 and context.format_retries == 2
+    assert max(context.step_attempts.values()) == 3
     assert not any(step == "excerpt" and "checks" in value or step == "claim" and "support" in value
                    or step == "selection" for value in cache.values())
 
