@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { APIRequestContext, Page, TestInfo } from '@playwright/test'
+import type { APIRequestContext, Page, Request as BrowserRequest, TestInfo } from '@playwright/test'
 import { interruptedReview } from '../src/data/executionRecovery'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
@@ -16,6 +16,14 @@ import type {
 } from '../src/data/liveSchema'
 
 test.describe.configure({ mode: 'default' })
+if (process.env.ATLAS_NATIVE_NETLOG_DIR) {
+  test.use({
+    launchOptions: {
+      channel: 'chrome',
+      args: [`--log-net-log=${join(resolve(process.env.ATLAS_NATIVE_NETLOG_DIR), `browser-${process.pid}.json`)}`],
+    },
+  })
+}
 test.beforeEach(() => {
   test.skip(
     process.env.ATLAS_SUBMISSION_API !== '1',
@@ -260,6 +268,21 @@ async function fixture(
     probeIncompleteExcerpt: () => writeFile(join(directory, 'probe-incomplete-excerpt'), '1'),
     changeDefaults: () => writeFile(join(directory, 'configuration-revision'), 'v2'),
   }
+}
+
+async function assertBrowserSubmissionAccepted(request: BrowserRequest) {
+  const response = await request.response()
+  if (!response)
+    throw new Error(`Browser submission POST failed: ${request.failure()?.errorText ?? 'no HTTP response'}`)
+  expect(response.ok(), `Browser submission POST returned HTTP ${response.status()}`).toBe(true)
+  const identity = /\/threads\/([^/]+)\/submissions\/([^/]+)$/.exec(new URL(request.url()).pathname)
+  expect(identity).not.toBeNull()
+  const receipt = await response.json()
+  expect(receipt).toMatchObject({
+    thread_id: identity![1],
+    turn_id: identity![2],
+    research_id: request.postDataJSON().research_id,
+  })
 }
 
 test('native proposal waits for explicit confirmation across switch, revision and reload', async ({
@@ -1111,7 +1134,7 @@ test('super agent: task answer resumes a pinned published workflow', async ({ re
   }
 })
 
-test('super agent: inbox restores two native researches and targets the inactive one', async ({ page }, info) => {
+async function checkNativeInboxResearch(page: Page, info: TestInfo, failAnswer: boolean) {
   const f = await fixture(page.request, info, false, false, true)
   try {
     await f.release('worker-B')
@@ -1121,7 +1144,9 @@ test('super agent: inbox restores two native researches and targets the inactive
       await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill(`${label}。${sample.prompt}`)
       const submitted = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/submissions/'))
       await page.getByRole('button', { name: '发送消息' }).click()
-      const path = new URL((await submitted).url()).pathname.replace(/^\/api/, '')
+      const sent = await submitted
+      await assertBrowserSubmissionAccepted(sent)
+      const path = new URL(sent.url()).pathname.replace(/^\/api/, '')
       const receipt = await f.completed(path)
       const task = receipt.tasks?.find((task) => task.status === 'awaiting_input')
       expect(task).toBeDefined()
@@ -1139,12 +1164,30 @@ test('super agent: inbox restores two native researches and targets the inactive
     const detail = page.getByRole('dialog', { name: '任务详情' })
     await expect(detail.getByText(sample.question)).toBeVisible()
     await detail.getByRole('textbox', { name: '给此任务的补答' }).fill(sample.answer)
+    if (failAnswer) {
+      await page.route('**/atlas/threads/*/submissions/*', async (route) => {
+        if (route.request().method() === 'POST' && route.request().postDataJSON().task_id === first.task.id)
+          await route.abort('failed')
+        else
+          await route.continue()
+      })
+    }
     const answer = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/submissions/'))
     await detail.getByRole('button', { name: '提交补答' }).click()
     const request = await answer
     expect(request.postDataJSON()).toMatchObject({
       task_id: first.task.id, research_id: first.receipt.research_id, expected_turn_id: first.receipt.turn_id,
     })
+    if (failAnswer) {
+      await expect(assertBrowserSubmissionAccepted(request)).rejects.toThrow('Browser submission POST failed: net::ERR_FAILED')
+      expect((await f.completed(first.path)).tasks).toEqual(first.receipt.tasks)
+      expect((await f.completed(second.path)).tasks).toEqual(second.receipt.tasks)
+      expect(await f.runs(first.receipt.thread_id)).toHaveLength(1)
+      expect(await f.runs(second.receipt.thread_id)).toHaveLength(1)
+      expect(await f.counts()).toMatchObject({ 'native-created': 2, 'worker-A': 2, 'worker-B': 2, 'search-A': 2 })
+      return
+    }
+    await assertBrowserSubmissionAccepted(request)
     const result = await f.completed(new URL(request.url()).pathname.replace(/^\/api/, ''))
     expect(result.tasks?.find((task) => task.id === first.task.id)?.status).toBe('completed')
     await expect(detail.getByRole('heading', { name: 'B', exact: true })).toBeVisible()
@@ -1155,6 +1198,14 @@ test('super agent: inbox restores two native researches and targets the inactive
   } finally {
     await f.finish()
   }
+}
+
+test('super agent: inbox restores two native researches and targets the inactive one', async ({ page }, info) => {
+  await checkNativeInboxResearch(page, info, false)
+})
+
+test('super agent: inbox transport failure preserves the inactive research', async ({ page }, info) => {
+  await checkNativeInboxResearch(page, info, true)
 })
 
 test('report native: resume a timed-out review without rewriting or researching', async ({ page }, info) => {
