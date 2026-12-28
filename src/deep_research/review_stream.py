@@ -210,6 +210,12 @@ async def read_with_retry(model, messages, call, allowance, count_attempt):
         call.reset()
         call.emit("running")
         try:
+            if loops and messages and isinstance(messages[0].content, str):
+                # Break the repetition without changing the source material,
+                # schema, or evidence checks on the second and final loop attempt.
+                instruction = "此前推理未收敛。逐项简短核对，无法确定时明确给出缺口，直接返回所需 JSON。\n"
+                system = messages[0].model_copy(update={"content": instruction + messages[0].content})
+                return await _read_stream(model, [system, *messages[1:]], call)
             return await _read_stream(model, messages, call)
         except asyncio.CancelledError:
             # The owner distinguishes round expiry from external cancellation.

@@ -94,7 +94,10 @@ class SearchReuseTests(unittest.TestCase):
         good = AIMessage(content="", tool_calls=[{
             "name": "tavily_search", "id": "corrected", "args": {"query": query},
         }])
-        with patch.object(utils.tavily_client, "search", return_value={"results": [mock_document]}) as search:
+        # This checks worker query correction, independently of the host's
+        # selected HTTP/SOCKS transport. Transport has its own contract tests.
+        with patch.object(utils, "synchronous_search_client", side_effect=lambda client: client), \
+                patch.object(utils.tavily_client, "search", return_value={"results": [mock_document]}) as search:
             failed = mod.tool_node({"researcher_messages": [bad]})
             error = failed["researcher_messages"][0]
             self.assertEqual((error.tool_call_id, error.status), ("invalid", "error"))

@@ -88,6 +88,13 @@ def supplement_revision_fixture():
     return (directory / "pause-probe-supplement-revision").exists()
 
 
+def report_revision_prompt(prompt):
+    return prompt.startswith((
+        "对以下候选稿仅作一次来源核对后的修订",
+        "只处理下面列出的剩余审核问题。",
+    ))
+
+
 async def fetch_report_source(url):
     assert url == SUPPLEMENT_URL
     count("supplement-read")
@@ -187,7 +194,7 @@ async def write(messages):
     if (directory / "parallel-fixture").exists():
         if supplement_revision_fixture():
             prompt = messages[-1].content
-            if prompt.startswith("对以下候选稿仅作一次来源核对后的修订") and '"supplemental_correction"' in prompt:
+            if report_revision_prompt(prompt) and '"supplemental_correction"' in prompt:
                 count("supplement-revision")
                 await apause("supplement-revision")
             elif "<Claims to check>" in prompt and SUPPLEMENT_URL in prompt and wrong_public_claim not in prompt:
@@ -214,6 +221,23 @@ def fixed_report(messages):
     b_status_line = b_lines.index("Status:") + 1
     incomplete_b = "\n".join(b_lines[b_status_line - 1:b_status_line + 1]) + "\n"
     excerpt_rejected = directory / "incomplete-excerpt-reviewed"
+    if messages[0].content.startswith("仅局部修复所列严重错误。"):
+        if probe_supplement:
+            count("unavailable-revision")
+            return AIMessage(content="")
+        data = json.loads(messages[1].content)
+        targets = data["targets"]
+        assert targets and data["sources"]
+        if (directory / "probe-incomplete-excerpt").exists():
+            assert any("缺少适用版本" in issue for target in targets for issue in target["issues"])
+            excerpt_rejected.touch()
+        count("writer")
+        return AIMessage(content=json.dumps({"edits": [
+            {"claim_id": target["claim_id"], "replacement": (
+                "根据用户补答，" if "用户补答" in target["original"] else "根据来源原文，"
+            ) + target["original"]}
+            for target in targets
+        ]}, ensure_ascii=False), response_metadata={"finish_reason": "stop"})
     if prompt.startswith("<Claim source excerpts>\n"):
         count("excerpt-review")
         if waiting("fail-review-budget"):
@@ -225,7 +249,8 @@ def fixed_report(messages):
         if waiting("fail-excerpt-review"):
             response = httpx.Response(504, request=httpx.Request("POST", "http://127.0.0.1/fixture"))
             raise InternalServerError("Fixture gateway timeout", response=response, body=None)
-        claims = json.loads(prompt.split("\n", 1)[1].rsplit("\n", 1)[0])
+        claims = json.loads(prompt.split("<Claim source excerpts>\n", 1)[1]
+                            .split("\n</Claim source excerpts>", 1)[0])
         assert all(claim["excerpts"] and "用户补答" not in claim["text"] for claim in claims)
         checks = []
         for claim in claims:
@@ -288,7 +313,7 @@ def fixed_report(messages):
             "condition_coverage": [{"condition_id": 1, "claim_ids": [claims[0]["claim_id"]]}],
             **no_correction,
         }), response_metadata={"finish_reason": "stop"})
-    if prompt.startswith("对以下候选稿仅作一次来源核对后的修订"):
+    if report_revision_prompt(prompt):
         if supplement_revision_fixture() and '"supplemental_correction"' in prompt:
             assert sources["B"]["text"].splitlines()[-1] in messages[-2].content
             assert "所有来源仅在正文末尾的一个 ### 来源 小节列出" in prompt

@@ -57,6 +57,16 @@ export function applyReceipt(
       (error) => !['run_interrupted', 'incomplete_run'].includes(error.code),
     )
   } else if (receipt.status === 'rejected') next.status = 'failed'
+  const pending = research.turns.at(-1)?.recoveryRequest
+  const superseded =
+    pending &&
+    (receipt.attempts.some((attempt) => attempt.attempt_id === pending.id) ||
+      receipt.run_id !== pending.parentRunId ||
+      (receipt.recovery.allowed &&
+        (receipt.recovery.checkpoint_id !== pending.checkpointId ||
+          receipt.recovery.node !== pending.node ||
+          (research.execution?.recovery.allowed &&
+            research.execution.recovery.reason !== receipt.recovery.reason))))
   next.execution = receipt
   next.turns = next.turns.map((turn, index) =>
     index !== next.turns.length - 1
@@ -66,11 +76,7 @@ export function applyReceipt(
           runId: receipt.run_id,
           eventRunId: receipt.event_run_id,
           transport: receipt.status === 'rejected' ? 'rejected' : 'accepted',
-          recoveryRequest:
-            turn.recoveryRequest &&
-            receipt.attempts.some((attempt) => attempt.attempt_id === turn.recoveryRequest!.id)
-              ? undefined
-              : turn.recoveryRequest,
+          recoveryRequest: superseded ? undefined : turn.recoveryRequest,
         },
   )
   return next

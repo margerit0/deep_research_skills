@@ -32,6 +32,7 @@ from deep_research.model_transport import (
 )
 from deep_research.workflow_contract import is_research_note
 from deep_research.report_repair import ClaimRevision, InvalidClaimRepair
+from deep_research.submission_journal import SubmissionConflict
 
 logger = logging.getLogger(__name__)
 CHUNK_SIZE = 2048
@@ -373,7 +374,44 @@ async def read_report_draft(model, messages, recorder, first_text, announce):
             recorder.delta(pending)
 
 
-async def stream_final_report(model, messages, state, *, review=None):
+def restore_writer_ranges(state, saved):
+    """Keep the original writer's offsets, including when window selection changes."""
+    archive = {(item["url"], item["body_sha256"]): item for item in state.get("source_evidence", [])}
+    ranges = saved["writer_ranges"]
+    for row in ranges:
+        source = archive.get((row["url"], row["body_sha256"]))
+        if (not source or type(row["start"]) is not int or type(row["end"]) is not int
+                or not source["start"] <= row["start"] < row["end"] <= source["end"]):
+            raise SubmissionConflict("report_revision_changed")
+    state["_writer_ranges"] = ranges
+
+
+async def _generate_draft(model, messages, recorder, attempts, remaining):
+    status = CallStatus("model", attempts, "report_generation")
+    async with asyncio.timeout(remaining):
+        async for attempt in AsyncRetrying(
+            stop=stop_after_attempt(attempts),
+            wait=wait_exponential_jitter(),
+            retry=retry_if_exception(retryable_model_read if is_grok_model(model) else retryable_writer_error),
+            reraise=True,
+            before_sleep=status.before_sleep,
+        ):
+            with attempt:
+                recorder.start()
+                try:
+                    if isinstance(messages, ClaimRevision) and messages.scope_edit:
+                        report = messages.merge([messages.scope_edit])
+                        recorder.delta(report)
+                    else:
+                        with status.reading():
+                            report = await write_report_draft(model, messages, recorder, status=status)
+                except BaseException:
+                    recorder.emit("failed")
+                    raise
+                return report, attempt.retry_state.attempt_number
+
+
+async def stream_final_report(model, messages, state, *, review=None, writing_step=None):
     """Bound application attempts across the initial draft and any revision.
 
     RunnableRetry deliberately does not retry streams. Each replay of the
@@ -387,44 +425,50 @@ async def stream_final_report(model, messages, state, *, review=None):
     writing_attempts = GROK_MODEL_ATTEMPTS if grok else MAX_WRITING_ATTEMPTS
     previous_revision = None
     approved = None
+    parent_sha = None
     try:
         for revision in range(3):
             if remaining <= 0 or generated >= writing_attempts:
                 raise ReportGenerationError("Writing budget exhausted before revision")
             attempts = 1 if approved else writing_attempts - generated
-            status = CallStatus("model", attempts, "report_generation")
-            started = clock()
             try:
-                async with asyncio.timeout(remaining):
-                    async for attempt in AsyncRetrying(
-                        stop=stop_after_attempt(attempts),
-                        wait=wait_exponential_jitter(),
-                        retry=retry_if_exception(retryable_model_read if grok else retryable_writer_error),
-                        reraise=True,
-                        before_sleep=status.before_sleep,
-                    ):
-                        with attempt:
-                            generated += 1
-                            recorder.start()
-                            try:
-                                if isinstance(messages, ClaimRevision) and messages.scope_edit:
-                                    report = messages.merge([messages.scope_edit])
-                                    recorder.delta(report)
-                                else:
-                                    with status.reading():
-                                        report = await write_report_draft(model, messages, recorder, status=status)
-                            except BaseException:
-                                recorder.emit("failed")
-                                raise
-                            recorder.emit("finished", sha256=hashlib.sha256(report.encode()).hexdigest())
-                        if not attempt.retry_state.outcome.failed:
-                            break
+                repair = messages if isinstance(messages, ClaimRevision) else None
+                targets = list(repair.spans) if repair else []
+                saved = writing_step(revision) if writing_step else None
+                if saved is not None:
+                    report = saved["report"]
+                    if (saved["parent_sha256"] != parent_sha or saved["repaired_claim_ids"] != targets
+                            or len(report) > MAX_REPORT_CHARS or not is_research_note(report)
+                            or hashlib.sha256(report.encode()).hexdigest() != saved["sha256"]
+                            or not generated < saved["generated"] <= generated + attempts
+                            or not 0 <= saved["remaining"] <= remaining):
+                        raise SubmissionConflict("report_revision_changed")
+                    if repair:
+                        repair.validate(report)
+                    restore_writer_ranges(state, saved)
+                    generated, remaining = saved["generated"], saved["remaining"]
+                    recorder.start()
+                    recorder.delta(report)
+                else:
+                    started = clock()
+                    report, used = await _generate_draft(model, messages, recorder, attempts, remaining)
+                    generated += used
+                    remaining = max(0, remaining - (clock() - started))
+                    if writing_step and not writing_step(revision, {
+                        "report": report, "sha256": hashlib.sha256(report.encode()).hexdigest(),
+                        "parent_sha256": parent_sha, "repaired_claim_ids": targets,
+                        "generated": generated, "remaining": remaining,
+                        "writer_ranges": state.get("_writer_ranges", []),
+                        "writing_attempt_id": recorder.writing_attempt_id,
+                    }):
+                        raise SubmissionConflict("report_revision_changed")
+                parent_sha = hashlib.sha256(report.encode()).hexdigest()
+                recorder.emit("finished", sha256=parent_sha)
             except Exception as exc:
                 if isinstance(messages, ClaimRevision):
                     # Keep the prior finished candidate eligible for revision.
                     raise
                 raise ReportGenerationError("Report writing attempt failed") from exc
-            remaining -= clock() - started
             current = report, {
                 "report_run_id": recorder.identity.run_id,
                 "report_turn_id": recorder.identity.turn_id,

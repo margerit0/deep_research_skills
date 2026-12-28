@@ -9,7 +9,7 @@ class TaskCoverage(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     task_id: str = Field(min_length=1, max_length=128)
     follow_up_task_id: str = Field(min_length=1, max_length=128)
-    claim_ids: list[int] = Field(min_length=1, max_length=80)
+    claim_ids: list[int] = Field(min_length=1, max_length=160)
 
 
 def coverage_candidates(state):

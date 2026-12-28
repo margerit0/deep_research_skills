@@ -5,6 +5,17 @@ import { reasons, reviewTimeouts } from '../data/activityEvents'
 import { ReviewProgress } from './ReviewProgress'
 import './reportReviewNotice.css'
 
+const repairFailureReasons: Partial<Record<string, string>> = {
+  invalid_claim_edit_format: '修改结果格式无效。',
+  claim_edit_targets_changed: '修改没有完整覆盖指定位置。',
+  claim_edit_structure_changed: '修改改变了原有结构或引用。',
+  claim_boundaries_changed: '修改拆分或合并了原断言。',
+  scope_correction_changed: '修改超出了已确认的报告范围。',
+  unverified_local_changes: '修改影响了指定位置以外的正文。',
+  unverified_changes_after_final_target: '修改影响了指定位置以外的正文。',
+  invalid_repaired_report: '修改结果未形成有效报告。',
+}
+
 export function hasUnpublishedReview(research: LiveResearch) {
   const review = research.reportReviewResult
   return (
@@ -106,11 +117,16 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
   if (!review || !hasUnpublishedReview(research)) return null
   const unavailable = review.status === 'unavailable'
   const detail = review.status === 'unavailable' ? review.diagnostics : undefined
+  const repairCode =
+    review.status === 'completed' && !review.passed
+      ? review.revision_failure?.diagnostics?.repair_error_code
+      : undefined
+  const repairReason = repairCode ? repairFailureReasons[repairCode] : undefined
   const reason =
     review.status === 'completed'
       ? '候选报告仍有事实或证据问题，尚未发布。'
       : detail?.budget_kind === 'review_seconds'
-        ? '本轮审核达到 8 分钟上限，已停止审核。'
+        ? `本轮审核达到 ${((detail.limit ?? 480) / 60).toFixed(1).replace(/\.0$/, '')} 分钟上限，已停止审核。`
         : detail?.timeout
           ? `${reviewTimeouts[detail.timeout]}，本次未能完成审核。`
           : detail?.reason && detail.reason !== 'timeout'
@@ -141,7 +157,10 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
             ))}
           </ul>
           {review.revision_failure ? (
-            <p>本次修改未能合入，已保留上一版草稿和审核意见。</p>
+            <>
+              <p>本次修改未能合入，已保留上一版草稿和审核意见。</p>
+              {repairReason && <p>{repairReason}</p>}
+            </>
           ) : (
             <Feedback {...review} />
           )}

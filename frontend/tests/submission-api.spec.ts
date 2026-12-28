@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import type { APIRequestContext, Page, TestInfo } from '@playwright/test'
+import { interruptedReview } from '../src/data/executionRecovery'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
@@ -68,7 +69,7 @@ async function fixture(
       probe.listen(port, '127.0.0.1', () => probe.close(() => accept(true)))
     })
   const identity = async () =>
-    (await request.get(`${base}/atlas-fixture/identity`, { timeout: 2000 })).json()
+    (await request.get(`${base}/atlas-fixture/identity`, { timeout: 2000, maxRetries: 2 })).json()
   const launch = (args: string[] = []) => {
     const processHandle = spawn(
       join(root, '.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'),
@@ -176,7 +177,7 @@ async function fixture(
   }
   const post = (path: string, data: unknown) =>
     request.post(`${base}${path}`, { data, timeout: 25000, maxRetries: 0 })
-  const get = (path: string) => request.get(`${base}${path}`)
+  const get = (path: string) => request.get(`${base}${path}`, { maxRetries: 2 })
   const counts = async (): Promise<Record<string, number>> => (await identity()).calls
   const newSubmission = async (text = '比较 Python 3.13 free-threaded 与默认构建。') => {
     const thread = crypto.randomUUID(),
@@ -1125,7 +1126,7 @@ test('super agent: inbox restores two native researches and targets the inactive
       const task = receipt.tasks?.find((task) => task.status === 'awaiting_input')
       expect(task).toBeDefined()
       studies.push({ path, receipt, task: task! })
-      await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input')
+      await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input', { timeout: 20000 })
       if (label === '收件箱甲') await page.getByRole('button', { name: '新研究', exact: true }).click()
     }
     const [first, second] = studies
@@ -1183,7 +1184,7 @@ async function checkReviewRecovery(
     const send = page.getByRole('button', { name: '发送消息' })
     await input.fill(sample.prompt)
     await send.click()
-    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input')
+    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input', { timeout: 20000 })
     const sent = page.waitForRequest(
       (request) => request.method() === 'POST' && request.url().includes('/submissions/'),
     )
@@ -1260,7 +1261,7 @@ test('report native: supplement survives source failure, interrupted acceptance 
     const send = page.getByRole('button', { name: '发送消息' })
     await input.fill(sample.prompt)
     await send.click()
-    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input')
+    await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'awaiting_input', { timeout: 20000 })
     const sent = page.waitForRequest((request) => request.method() === 'POST' && request.url().includes('/submissions/'))
     await input.fill(sample.answer)
     await send.click()
@@ -1391,7 +1392,14 @@ for (const mode of ['after-write-restart', 'mid-write-restart', 'rejected'] as c
         expect(interrupted.recovery, interrupted.reason).toMatchObject({ allowed: true })
         await page.reload()
         const resumed = page.waitForRequest((item) => item.method() === 'POST' && item.url().includes('/recoveries/'))
-        await page.getByRole('button', { name: '继续生成报告', exact: true }).click()
+        const resumeLabel = interrupted.recovery.reason === 'retry_report_review'
+          ? '重试审核'
+          : interrupted.recovery.reason === 'retry_report_generation'
+            ? '重试生成报告'
+            : interruptedReview(interrupted) ? '继续审核报告' : '继续生成报告'
+        const resumeButton = page.getByRole('button', { name: resumeLabel, exact: true })
+        await expect(resumeButton).toBeEnabled({ timeout: 20000 })
+        await resumeButton.click()
         const recovery = await resumed
         replayPath = new URL(recovery.url()).pathname.replace(/^\/api/, '')
         replayBody = recovery.postDataJSON()

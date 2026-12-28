@@ -1183,7 +1183,7 @@ def test_explicit_local_repair_replay_and_failure_keep_original(harness, monkeyp
             full.review_report.assert_awaited_once()
         else:
             assert replayed["final_report"] == UPDATED
-    assert harness.writer.await_count == (2 if mode == "loop" else 1)
+    assert harness.writer.await_count == (2 if mode in {"loop", "invalid"} else 1)
     harness.researcher.assert_not_awaited()
 
 
@@ -1194,10 +1194,12 @@ def test_explicit_revision_completes_two_local_audits_without_replaying_writes(h
     from tests.test_review_batches import Reviewer, material
 
     state, draft = material()
+    draft = draft.replace("\n", "\n\n")
     initial = invoke(review_report(Reviewer(), state, draft))
     previous = review_record(draft, "old", {
         "status": "completed", "passed": False, "issues": ["First issue", "Second issue"],
         "issue_claim_ids": [1, 4], "source_conditions": initial["source_conditions"],
+        "claim_context_version": initial["claim_context_version"],
         "verified_claim_support": [p for p in initial["source_support"] if p["claim_id"] not in (1, 4)],
     })
     state.update(active_research_id="r", research_status="partial", research_phase="writing",

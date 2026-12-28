@@ -4,6 +4,12 @@ import re
 from urllib.parse import urlsplit
 
 from deep_research.research_requirements import extract_urls, normalized_url
+from deep_research.review_batches import citation_urls
+
+
+def source_key(item):
+    """Offsets are meaningful only within one exact capture."""
+    return item["url"], item["body_sha256"]
 
 
 def _terms(text):
@@ -121,6 +127,120 @@ def _line_bounds(text, start, end):
         elif len(text) - end <= margin:
             end = len(text)
     return start, end
+
+
+def _merge_ranges(ranges):
+    merged = []
+    for left, right in sorted(ranges):
+        if merged and left <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(merged[-1][1], right)
+        else:
+            merged.append((left, right))
+    return merged
+
+
+def _range_size(ranges):
+    return sum(right - left for left, right in ranges)
+
+
+def _shares(capacities, limit):
+    """Max-min fair shares, redistributing what short pages do not consume."""
+    sizes = {}
+    for key in sorted(capacities, key=capacities.get):
+        sizes[key] = min(capacities[key], limit // (len(capacities) - len(sizes)))
+        limit -= sizes[key]
+    return sizes
+
+
+def _new_passage(text, seen, size, terms):
+    """Score only unseen text. A cross-language query can have no literal hits."""
+    options = []
+    start = 0
+    for left, right in [*seen, (len(text), len(text))]:
+        if left > start:
+            count = min(left - start, size)
+            lo = start + _window(text[start:left], count, terms)
+            hi = lo + count
+            matches = terms & _terms(text[lo:hi])
+            options.append((sum(min(len(t), 24) for t in matches), count, -lo, lo, hi))
+        start = right
+    return max(options)[-2:]
+
+
+def _page_windows(text, size, hints, pinned, previous, query):
+    """Preserve writing ranges, with a separate bounded lookup beyond the first view."""
+    if not size:
+        return []
+    if size >= len(text):
+        return [(0, len(text))]
+    result = []
+    remaining = size
+    if query is not None:
+        # A saturated batch must still be able to rotate in unseen text.
+        # Prefer to retain the complete writer passage alongside the lookup.
+        count = max(size - _range_size(pinned), (size + 2) // 3)
+        span = _new_passage(text, previous, count, _terms(query))
+        result.append(span)
+        remaining -= span[1] - span[0]
+    for left, right in pinned:
+        if not remaining:
+            break
+        count = min(remaining, right - left)
+        start = left + _window(text[left:right], count, hints)
+        result.append((start, start + count))
+        remaining -= count
+    # Score the claim's own terms, not all other claims citing this page.
+    # Never join disjoint passages under a single Source ID.
+    while remaining:
+        seen = _merge_ranges(result)
+        span = _new_passage(text, seen, remaining, hints)
+        result.append(span)
+        remaining -= span[1] - span[0]
+    return _merge_ranges(result)
+
+
+def batch_windows(records, limit, claims, labels, writer_ranges, queries):
+    """Allocate against the full selected archives, independently for each request."""
+    cited = defaultdict(set)
+    all_terms = set()
+    for claim in claims:
+        terms = _terms(claim["text"])
+        all_terms.update(terms)
+        for url in citation_urls(claim["text"], labels):
+            cited[url].update(terms)
+    pinned = defaultdict(list)
+    for row in writer_ranges:
+        key = source_key(row)
+        if (item := records.get(key)) and item["start"] <= row["start"] < row["end"] <= item["end"]:
+            pinned[key].append((row["start"] - item["start"], row["end"] - item["start"]))
+    pinned = {key: _merge_ranges(pinned[key]) for key in records}
+    lengths = {key: len(item["text"]) for key, item in records.items()}
+
+    def allocate(targets):
+        # Preserve the actual writer selections and leave a minimum share to
+        # every other citation. On a lookup, pool the rest for queried pages.
+        floors = {key: min(n, max(_range_size(pinned[key]), 800)) for key, n in lengths.items()}
+        sizes = _shares(floors, limit)
+        for group in (targets, lengths):
+            free = limit - sum(sizes.values())
+            if free <= 0:
+                break
+            extra = _shares({k: lengths[k] - sizes[k] for k in group}, free)
+            for key, size in extra.items():
+                sizes[key] += size
+        return sizes
+
+    sizes = allocate([])
+    hints = {key: cited.get(normalized_url(key[0]), all_terms) for key in records}
+    initial = {key: _page_windows(item["text"], sizes[key], hints[key], pinned[key], [], None)
+               for key, item in records.items()}
+    targets = {key: queries[key] for key, item in records.items()
+               if key in queries and item["body_kind"] == "raw_content" and sizes[key] < lengths[key]}
+    if not targets:
+        return initial
+    sizes = allocate(targets)
+    return {key: _page_windows(item["text"], sizes[key], hints[key], pinned[key], initial[key], targets.get(key))
+            for key, item in records.items()}
 
 
 def _archive_context(text, start, end, terms, available):

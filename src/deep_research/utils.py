@@ -23,6 +23,7 @@ from deep_research.model_transport import (
     complete_research_message, is_compatible_model, is_grok_model, IncompleteModelStream,
 )
 from deep_research.run_configuration import selected_model
+from deep_research.tavily_transport import synchronous_search_client
 from deep_research.structured_output_fallback import (
     invoke_with_structured_output_fallback,
     model_connection,
@@ -71,9 +72,10 @@ tavily_client = TavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None)
 def _tavily_search_with_retry(query: str, **kwargs) -> dict:
     """每个查询独立退避，不重放已完成的搜索或页面摘要。"""
     from deep_research.activity_events import activity_tool
+    client = synchronous_search_client(tavily_client)
     with activity_tool("search"):
         return retry_read(
-            lambda: tavily_client.search(query, **kwargs),
+            lambda: client.search(query, **kwargs),
             retryable=lambda exc: isinstance(exc, TavilyTimeoutError) or transient_read(exc),
         )
 

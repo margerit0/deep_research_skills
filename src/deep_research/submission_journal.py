@@ -561,6 +561,36 @@ def report_review_step_store(state, candidate):
     return step
 
 
+def report_writing_step_store(state):
+    """Share completed drafts only across resumes of this exact writer input."""
+    config = atlas_run_config()
+    if not config:
+        return None
+    journal = get_submission_journal()
+    thread_id = str(config["configurable"]["thread_id"])
+    turn_id = state["active_turn_id"]
+    record = journal.get(thread_id, turn_id)
+    if not record or record["research_id"] != state["active_research_id"]:
+        raise SubmissionConflict("recovery_checkpoint_changed")
+    owner = record["attempts"][-1]
+    if owner["run_id"] != str(config["configurable"]["run_id"]):
+        raise SubmissionConflict("recovery_checkpoint_changed")
+    # A new explicit "write" starts its own chain. A prior resume of the
+    # supervisor can itself own the first successful draft for this turn.
+    by_run = {row["run_id"]: row for row in record["attempts"][:-1]}
+    signature = state_digest(state)
+    while owner["kind"] == "resume" and owner["checkpoint_node"] == "final_report_generation":
+        owner = by_run.pop(owner["parent_run_id"], None)
+        if not owner or owner["last_node"] != "final_report_generation" or owner["state_hash"] != signature:
+            raise SubmissionConflict("recovery_checkpoint_changed")
+    scope = ["writer", owner["run_id"], signature]
+
+    def step(index, decision=None):
+        return journal.report_review_step(thread_id, turn_id, digest([scope, index]), decision)
+
+    return step
+
+
 def report_review_source(state):
     config = atlas_run_config()
     if not config or not config["metadata"].get("atlas_report_review_retry"):

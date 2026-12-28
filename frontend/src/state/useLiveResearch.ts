@@ -1335,7 +1335,21 @@ export function useLiveResearch(
       let next = applyReceipt(research, receipt)
       const boundary = receipt.recovery
       const existing = next.turns.at(-1)!.recoveryRequest
-      if (!existing && (!boundary.allowed || !boundary.checkpoint_id || !boundary.node)) {
+      const displayed = research.execution
+      // Reconciliation can consume a pending request, or another tab can
+      // advance to a different recovery. Neither authorizes a new click.
+      if (
+        !boundary.allowed ||
+        !boundary.checkpoint_id ||
+        !boundary.node ||
+        !displayed ||
+        receipt.run_id !== displayed.run_id ||
+        receipt.status !== displayed.status ||
+        boundary.reason !== displayed.recovery.reason ||
+        boundary.node !== displayed.recovery.node ||
+        boundary.checkpoint_id !== displayed.recovery.checkpoint_id ||
+        (research.turns.at(-1)?.recoveryRequest && !existing)
+      ) {
         commitRef.current({ type: 'live', threadId, research: next })
         return
       }

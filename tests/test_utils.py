@@ -170,6 +170,13 @@ class TavilySearchRetryTests(unittest.TestCase):
     配额/鉴权类 4xx (tavily 自定义异常) 不可重试, 必须立即抛出。
     """
 
+    def setUp(self):
+        # Retry semantics use the supplied mock client. Proxy routing is
+        # covered separately and must not send these tests to a real service.
+        transport = patch.object(utils, "synchronous_search_client", side_effect=lambda client: client)
+        transport.start()
+        self.addCleanup(transport.stop)
+
     def _search(self, query: str = "q") -> list:
         return utils.tavily_search_multiple([query], max_results=1)
 

@@ -755,6 +755,31 @@ test('recovery rereads eligibility before creating an attempt', async ({ page })
   expect(fake.runs).toHaveLength(1)
 })
 
+for (const pending of [false, true]) {
+  test(`stale recovery click never authorizes a different action, pending=${pending}`, async ({
+    page,
+  }) => {
+    const fake = await prepared(page)
+    if (pending) {
+      fake.control.dropRecovery = true
+      await page.getByRole('button', { name: '继续生成报告', exact: true }).click()
+      await expect(page.getByRole('button', { name: '重试恢复请求', exact: true })).toBeEnabled()
+      fake.control.dropRecovery = false
+    }
+    // A terminal decision arrived between rendering and the preflight GET.
+    fake.control.interrupted = false
+    fake.control.revise = true
+    fake.change({ research_status: 'partial', research_phase: 'writing' })
+    await page
+      .getByRole('button', { name: pending ? '重试恢复请求' : '继续生成报告', exact: true })
+      .click()
+    await expect(page.getByRole('button', { name: '继续修订报告', exact: true })).toBeEnabled()
+    expect(fake.recoveries).toHaveLength(pending ? 1 : 0)
+    expect(fake.runs).toHaveLength(1)
+    expect((await research(page)).turns.at(-1)?.recoveryRequest).toBeUndefined()
+  })
+}
+
 test('a completed receipt reads its own checkpoint after another tab advances the server thread', async ({
   page,
 }) => {

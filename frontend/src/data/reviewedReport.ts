@@ -15,8 +15,7 @@ type MarkdownNode = {
   children?: MarkdownNode[]
 }
 
-// Keep in step with report_review.report_claims. The report and each partition
-// must match the server's SHA-256, including for previously stored reports.
+// Historical reports predate server-side Markdown locations.
 function partitionClaims(report: string): Claim[] {
   const body = report.split(/\n#+\s*(?:来源|Sources|参考)/, 1)[0]
   const boundaries = [
@@ -55,6 +54,22 @@ function partitionClaims(report: string): Claim[] {
 
 const markdownParser = unified().use(remarkParse).use(remarkGfm)
 
+function locatedClaims(report: string, review: ReportReview): Claim[] | undefined {
+  if (review.claim_parser_version === undefined) return partitionClaims(report)
+  if (review.claim_parser_version !== 2 || !review.claim_locations) return
+  // Python indexes Unicode code points. Markdown positions use UTF-16 offsets.
+  const offsets = [0]
+  for (const point of report) offsets.push(offsets[offsets.length - 1] + point.length)
+  let cursor = 0
+  const claims: Claim[] = []
+  for (const { start, end } of review.claim_locations) {
+    if (start < cursor || end <= start || end >= offsets.length) return
+    claims.push({ text: report.slice(offsets[start], offsets[end]), end: offsets[end] })
+    cursor = end
+  }
+  return claims
+}
+
 function proseBlocks(node: MarkdownNode): MarkdownNode[] {
   if (node.type === 'paragraph' || node.type === 'tableCell') return [node]
   return node.children?.flatMap(proseBlocks) ?? []
@@ -79,12 +94,15 @@ export async function decorateReviewedReport(
   sources: ResearchSource[],
 ) {
   if (!globalThis.crypto?.subtle || (await digest(report)) !== review.report_sha256) return
-  const claims = partitionClaims(report)
+  const claims = locatedClaims(report, review)
+  if (!claims) return
   const support = [...review.source_support].sort((a, b) => a.claim_id - b.claim_id)
   if (claims.length !== support.length || support.some(({ claim_id }, i) => claim_id !== i + 1))
     return
   const hashes = await Promise.all(claims.map(({ text }) => digest(text)))
-  if (support.some(({ claim_sha256 }, i) => claim_sha256 !== hashes[i])) return
+  if (support.some(({ claim_sha256 }, i) =>
+    (review.claim_parser_version === 2 ? review.claim_locations?.[i].sha256 : claim_sha256) !== hashes[i]
+  )) return
 
   const allowed = new Map(
     sources.flatMap(({ url, title }) => {

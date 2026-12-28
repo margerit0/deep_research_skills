@@ -12,11 +12,12 @@ def install(fixture, count, structured, plan, research, search, compress, write)
             self.model_name = model
             self.role = role
 
-        def bind_tools(self, tools):
+        def bind_tools(self, tools, **kwargs):
             names = [
                 getattr(tool, "name", getattr(tool, "__name__", "")) for tool in tools
             ]
-            self.role = "SUPERVISOR" if "ConductResearch" in names else "RESEARCHER"
+            self.role = ("SUMMARIZATION" if "Summary" in names else
+                         "SUPERVISOR" if "ConductResearch" in names else "RESEARCHER")
             return self
 
         def with_retry(self, **kwargs):
@@ -32,6 +33,11 @@ def install(fixture, count, structured, plan, research, search, compress, write)
         def invoke(self, messages):
             role = self.role or "COMPRESSION"
             count(f"config:{role}:{self.model_name}")
+            if role == "SUMMARIZATION":
+                return AIMessage(content="", tool_calls=[{
+                    "id": "summary", "name": "Summary",
+                    "args": {"summary": "Fixture summary", "key_excerpts": "Fixture excerpt"},
+                }], response_metadata={"finish_reason": "tool_calls"})
             if role == "RESEARCHER":
                 if not any(
                     isinstance(message, ToolMessage) and message.name == "load_skill"
@@ -65,7 +71,7 @@ def install(fixture, count, structured, plan, research, search, compress, write)
             {
                 "https://example.com/fixture": {
                     "title": "fixture",
-                    "raw_content": "Fixture source",
+                    "raw_content": f"Fixture source for {args['query']}\n" + "Fixture source.\n" * 100,
                 }
             }
         )

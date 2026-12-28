@@ -1,0 +1,69 @@
+"""Keep synchronous Tavily searches reliable through the selected SOCKS proxy.
+
+The SDK's async search uses HTTPX with remote SOCKS name resolution. Reuse that
+transport without changing the selected endpoint, credential or retry policy.
+"""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+import os
+from pathlib import Path
+import ssl
+from urllib.parse import urlsplit
+
+import httpx
+import requests
+from requests.utils import get_environ_proxies, select_proxy
+from tavily import AsyncTavilyClient
+
+
+class _SocksTavilySearch:
+    def __init__(self, client, proxy):
+        self.base_url, self.api_key, self.proxies = client.base_url, client.api_key, client.proxies
+        self._client = AsyncTavilyClient(
+            api_key=self.api_key, api_base_url=self.base_url, proxies=self.proxies,
+        )
+        verified = True
+        # Preserve requests' explicit CA overrides as well as HTTPX's defaults.
+        if bundle := os.getenv("REQUESTS_CA_BUNDLE") or os.getenv("CURL_CA_BUNDLE"):
+            directory = Path(bundle).is_dir()
+            verified = ssl.create_default_context(
+                cafile=None if directory else bundle, capath=bundle if directory else None,
+            )
+        # Routing is already resolved using requests' precedence. An explicit
+        # proxy keeps priority over environment NO_PROXY, including in HTTPX.
+        self._client._client_creator = lambda: httpx.AsyncClient(
+            headers=client.headers, base_url=self.base_url, proxy=proxy, verify=verified,
+        )
+
+    def search(self, *args, **kwargs):
+        async def read():
+            try:
+                return await self._client.search(*args, **kwargs)
+            except httpx.ConnectError as exc:
+                cause = exc
+                while cause is not None:
+                    if isinstance(cause, ssl.SSLError):
+                        raise requests.exceptions.SSLError("Tavily TLS handshake failed") from None
+                    cause = cause.__cause__
+                raise
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(read())
+        # Sync tools can run on an async node's thread. Preserve that loop and
+        # carry its accepted configuration into this bounded helper thread.
+        context = copy_context()
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="tavily-search") as executor:
+            return executor.submit(context.run, lambda: asyncio.run(read())).result()
+
+
+def synchronous_search_client(client):
+    """Adapt only the actual SOCKS route; leave HTTP and direct clients intact."""
+    proxies = {**get_environ_proxies(client.base_url), **(client.proxies or {})}
+    proxy = select_proxy(client.base_url, proxies)
+    if proxy and urlsplit(proxy).scheme.lower() in {"socks5", "socks5h"}:
+        return _SocksTavilySearch(client, proxy)
+    return client

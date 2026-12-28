@@ -9,14 +9,16 @@ from contextvars import ContextVar
 import hashlib
 import json
 import os
+import re
 from typing import NotRequired, TypedDict
 from urllib.parse import unquote, urlsplit
 
 import httpx
 
 from deep_research.call_retries import retry_async_read
-from deep_research.evidence_selection import allocate_excerpts, revisit_excerpts
-from deep_research.research_requirements import _PageText, normalized_url
+from deep_research.evidence_selection import allocate_excerpts, batch_windows, revisit_excerpts, source_key
+from deep_research.research_requirements import _PageText, extract_urls, normalized_url
+from deep_research.review_batches import related_sources
 
 SOURCE_LIMIT = 24000
 WRITER_LIMIT = 48000
@@ -188,8 +190,7 @@ async def fetch_report_source(url) -> SourceEvidence | None:
     return records[0] if records else None
 
 
-def writer_evidence_payload(records, sources, *, state=None, report="") -> dict:
-    """Return exactly the bounded source text visible to writing and review."""
+def _accepted_records(records, sources):
     unique = []
     seen_spans = set()
     accepted = merge_source_evidence(records, sources=sources)
@@ -204,16 +205,24 @@ def writer_evidence_payload(records, sources, *, state=None, report="") -> dict:
             continue
         seen_spans.add(span)
         unique.append(item)
-    bounded = []
+    return unique
+
+
+def _slice(item, offset, size):
+    text = item["text"][offset:offset + size]
+    start = item["start"] + offset
+    source_text = {key: value for key, value in item.items() if key != "task_uses"}
+    return {**source_text, "text": text, "start": start, "end": start + len(text),
+            "truncated": item["truncated"] or len(text) < len(item["text"])}
+
+
+def writer_evidence_payload(records, sources, *, state=None, report="") -> dict:
+    """Return exactly the bounded source text visible to writing and review."""
+    unique = _accepted_records(records, sources)
     windows = allocate_excerpts(unique, WRITER_LIMIT, state or {}, report)
     if report and state and state.get("_archive_queries"):
         windows = revisit_excerpts(windows, report, state["_archive_queries"], state.get("_protected_source"))
-    for item, offset, size in windows:
-        text = item["text"][offset:offset + size]
-        start = item["start"] + offset
-        source_text = {key: value for key, value in item.items() if key != "task_uses"}
-        bounded.append({**source_text, "text": text, "start": start, "end": start + len(text),
-                        "truncated": item["truncated"] or len(text) < len(item["text"])})
+    bounded = [_slice(item, offset, size) for item, offset, size in windows]
     missing = sorted({source["url"] for source in sources} - {item["url"] for item in bounded})
     return {"sources": bounded, "missing_source_text": missing}
 
@@ -222,6 +231,79 @@ def report_evidence(state, report=""):
     return writer_evidence_payload(
         state.get("source_evidence", []), state.get("sources", []), state=state, report=report,
     )
+
+
+def _range(item):
+    return {k: item[k] for k in ("url", "body_sha256", "start", "end")}
+
+
+def review_archive(state, report):
+    """Private catalog for locating evidence. Only bounded views may enter prompts."""
+    sources = state.get("sources", [])
+    accepted = _accepted_records(state.get("source_evidence", []), sources)
+    # Keep existing Source numbers where possible. Catalog the remaining
+    # captures too, including citations beyond the whole-document limit.
+    ranked = allocate_excerpts(accepted, WRITER_LIMIT, state, report)
+    order = {source_key(row): i for i, (row, _, _) in enumerate(ranked)}
+    accepted.sort(key=lambda row: order.get(source_key(row), len(order)))
+    missing = sorted({s["url"] for s in sources} - {row["url"] for row in accepted})
+    writing = state.get("_writer_ranges") or report_evidence(state)["sources"]
+    labels = {}
+    for line in report.splitlines():
+        if (match := re.match(r"\s*\[(\d+)\]", line)) and (urls := extract_urls(line)):
+            labels[match[1]] = normalized_url(urls[0])
+    return {"sources": accepted, "missing_source_text": missing, "labels": labels,
+            "writer_ranges": [_range(row) for row in writing]}
+
+
+def batch_evidence(state, archive, claims, selected, *, queries=None):
+    """Spend a fresh bounded text budget on this batch's selected captures only."""
+    catalog = archive["sources"]
+    queries = queries or {}
+    keys = {source_key(row) for i, row in enumerate(catalog, 1) if i in selected}
+    # A query cannot promote a different capture of the same URL. Keep an
+    # explicitly submitted supplement separately addressable.
+    targeted = {url for url, digest in keys if (url, digest) in queries}
+    records = {source_key(row): row for row in catalog if source_key(row) in keys
+               and (row["url"] not in targeted or source_key(row) in queries
+                    or source_key(row) == state.get("_protected_source"))}
+    ranges = archive["writer_ranges"]
+    windows = batch_windows(records, WRITER_LIMIT, claims, archive["labels"], ranges, queries)
+    # Retain the original numbering. Hidden IDs are empty even for consumers
+    # that accidentally forget to filter by the visible ID set.
+    rows = [_slice(item, 0, 0) for item in catalog]
+    visible = set()
+    for index, item in enumerate(catalog, 1):
+        for position, (lo, hi) in enumerate(windows.get(source_key(item), [])):
+            part = _slice(item, lo, hi - lo)
+            if position:
+                rows.append(part)
+                visible.add(len(rows))
+            else:
+                rows[index - 1] = part
+                visible.add(index)
+    omitted = [r for r in ranges if source_key(r) in keys and not any(
+        source_key(row) == source_key(r) and row["start"] <= r["start"] < r["end"] <= row["end"]
+        for row in rows)]
+    return {"sources": rows, "missing_source_text": archive["missing_source_text"],
+            "omitted_writer_ranges": omitted}, visible
+
+
+def revision_evidence(state, report, targets):
+    """Use the same archive, selectors and offsets when locally repairing claims."""
+    from deep_research.report_claims import report_claims
+
+    archive = review_archive(state, report)
+    claims = [{"claim_id": row["claim_id"], "text": row.get("text") or row["original"]} for row in targets]
+    related = related_sources(report_claims(report), archive["labels"], archive["sources"])
+    selected = set().union(*(related.get(row["claim_id"], set()) for row in claims))
+    extra = [anchor for row in targets for anchor in row.get("evidence", [])]
+    if extra:
+        keys = {source_key(anchor) for anchor in extra}
+        selected.update(i for i, row in enumerate(archive["sources"], 1) if source_key(row) in keys)
+        archive["writer_ranges"].extend(_range(anchor) for anchor in extra)
+    view, visible = batch_evidence(state, archive, claims, selected)
+    return [view["sources"][i - 1] for i in sorted(visible)]
 
 
 def has_compression_fallback(state: dict) -> bool:

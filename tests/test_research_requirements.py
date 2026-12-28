@@ -154,6 +154,7 @@ def test_logical_tool_retries_are_independent_without_search_replay(monkeypatch)
     assert invoke.call_count == 12
     search = Mock(side_effect=TimeoutError())
     monkeypatch.setattr(utils.tavily_client, "search", search)
+    monkeypatch.setattr(utils, "synchronous_search_client", lambda client: client)
     with pytest.raises(TimeoutError):
         worker._invoke_tool("tavily_search", {"query": "example"}, {})
     assert search.call_count == 6

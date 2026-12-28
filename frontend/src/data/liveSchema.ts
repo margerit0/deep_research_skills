@@ -91,8 +91,20 @@ export const sourceSchema = z.object({
 })
 export const errorSchema = z.object({ code: z.string(), message: z.string(), node: z.string() })
 const digestSchema = z.string().regex(/^[a-f0-9]{64}$/)
+const presentationProofSchema = z.object({
+  version: z.literal(1),
+  kind: z.literal('report_presentation'),
+  report_sha256: digestSchema,
+  presentation_report_characters: z.number().int().positive().max(48000),
+  claim_step_sha256: digestSchema,
+  claim_receipt_key: z.string().regex(/^(?:validated_review_v1:)?[a-f0-9]{64}$/),
+  claim_decision_sha256: digestSchema,
+  excerpt_step_sha256: digestSchema,
+  excerpt_receipt_key: z.string().regex(/^(?:validated_review_v1:)?[a-f0-9]{64}$/),
+  excerpt_decision_sha256: digestSchema,
+})
 const reviewNotes = z.array(z.string().min(1).max(1000)).max(12).optional().catch(undefined)
-const claimIds = z.array(z.number().int().min(1).max(80)).max(80).optional().catch(undefined)
+const claimIds = z.array(z.number().int().min(1).max(160)).max(160).optional().catch(undefined)
 const reviewFeedback = {
   warnings: reviewNotes,
   suggestions: reviewNotes,
@@ -105,12 +117,25 @@ export const reportReviewSchema = z.object({
   passed: z.literal(true),
   writing_attempt_id: z.string().min(1),
   report_sha256: digestSchema,
+  claim_parser_version: z.number().int().positive().optional(),
+  claim_context_version: z.number().int().positive().optional(),
+  claim_locations: z
+    .array(z.object({
+      start: z.number().int().nonnegative(),
+      end: z.number().int().positive(),
+      sha256: digestSchema,
+      kind: z.string().optional(),
+    }))
+    .max(160)
+    .optional(),
   source_support: z
     .array(
       z.object({
         claim_id: z.number().int().positive(),
         claim_sha256: digestSchema,
-        evidence: z.array(z.object({ url: z.string() })).max(4),
+        evidence: z.array(z.object({ url: z.string() })).max(8),
+        presentation_note: z.literal(true).optional(),
+        presentation_verification: presentationProofSchema.optional(),
         task_replies: z
           .array(z.object({ task_id: z.string().min(1), turn_id: z.string().min(1) }))
           .max(4)
@@ -118,7 +143,19 @@ export const reportReviewSchema = z.object({
       }),
     )
     .min(1)
-    .max(80),
+    .max(160),
+}).superRefine((review, ctx) => {
+  for (const [index, support] of review.source_support.entries()) {
+    const proof = support.presentation_verification
+    if (support.presentation_note || proof) {
+      if (!support.presentation_note || !proof || proof.report_sha256 !== review.report_sha256 ||
+        support.evidence.length || support.task_replies?.length ||
+        ![proof.claim_step_sha256, 'validated_review_v1:' + proof.claim_step_sha256].includes(proof.claim_receipt_key) ||
+        ![proof.excerpt_step_sha256, 'validated_review_v1:' + proof.excerpt_step_sha256].includes(proof.excerpt_receipt_key)) {
+        ctx.addIssue({ code: 'custom', path: ['source_support', index], message: '报告展示证明与当前报告不匹配' })
+      }
+    }
+  }
 })
 export type ReportReview = z.infer<typeof reportReviewSchema>
 const reportReviewResultSchema = z.union([
@@ -127,7 +164,31 @@ const reportReviewResultSchema = z.union([
     ...reviewFeedback,
     status: z.literal('completed'),
     passed: z.literal(false),
-    revision_failure: z.object({ writing_attempt_id: z.string().min(1) }).optional().catch(undefined),
+    revision_failure: z
+      .object({
+        writing_attempt_id: z.string().min(1),
+        diagnostics: z
+          .object({
+            repair_error_code: z
+              .enum([
+                'invalid_claim_edit_format',
+                'claim_edit_targets_changed',
+                'claim_edit_structure_changed',
+                'claim_boundaries_changed',
+                'scope_correction_changed',
+                'unverified_local_changes',
+                'unverified_changes_after_final_target',
+                'invalid_repaired_report',
+                'invalid_claim_repair',
+              ])
+              .optional()
+              .catch(undefined),
+          })
+          .optional()
+          .catch(undefined),
+      })
+      .optional()
+      .catch(undefined),
     writing_attempt_id: z.string().min(1),
     report_sha256: digestSchema,
     issues: z.array(z.string()).min(1).max(12),

@@ -6,10 +6,10 @@ const reviewProgressSchema = z
   .strictObject({
     id: z.uuid(),
     step: z.enum(['source_conditions', 'claim_review', 'excerpt_review', 'consistency_review']),
-    batch: z.number().int().min(1).max(10),
-    batches: z.number().int().min(1).max(10),
-    checked: z.number().int().nonnegative().max(80),
-    total: z.number().int().nonnegative().max(80),
+    batch: z.number().int().min(1).max(20),
+    batches: z.number().int().min(1).max(20),
+    checked: z.number().int().nonnegative().max(160),
+    total: z.number().int().nonnegative().max(160),
     elapsed_ms: z.number().int().nonnegative(),
     characters: z.number().int().nonnegative(),
     last_data_at: z.iso.datetime({ offset: true }).optional(),
@@ -125,7 +125,7 @@ export const reviewTimeouts = {
   idle: '连续 60 秒未收到有效数据',
   no_text: '连续 180 秒没有有效正文',
   attempt: '单次审核达到 5 分钟上限',
-  round: '本轮审核达到 8 分钟上限',
+  round: '本轮审核达到累计时限',
 }
 
 export function activityTitle(event: ActivityEvent) {

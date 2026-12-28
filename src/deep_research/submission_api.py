@@ -316,6 +316,11 @@ def report_write_boundary(record, attempt, snapshot, tasks):
     errors = {
         error["code"] for error in values.get("research_errors", []) if error.get("node") == node
     }
+    # Older writers also used report_generation_failed for a failed revision.
+    # Never clear a reviewed draft by routing that checkpoint through "write".
+    reviews = values.get("report_reviews") or []
+    if reviews and reviews[-1].get("report_sha256") and reviews[-1].get("writing_attempt_id"):
+        return None
     if "report_generation_failed" not in errors and (
         "report_failed" not in errors or values.get("report_reviews")
     ):
@@ -353,7 +358,10 @@ def report_review_boundary(record, attempt, snapshot, tasks):
             review.get("error_type") == "ReportReviewFormatError"
             and (diagnostics.get("validation_error_types")
                  in (["incomplete_claim_support"], ["json_invalid"], ["incomplete_excerpt_review"],
-                     ["incomplete_condition_coverage"], ["incomplete_response"])
+                     ["incomplete_condition_coverage"], ["incomplete_response"],
+                     ["invalid_evidence_gap"], ["invalid_batch_support"],
+                     ["invalid_report_scope_support"], ["invalid_excerpt_support_kind"],
+                     ["incomplete_report_scope_review"])
                  or out_of_bounds_review(diagnostics))
         )
     )
@@ -530,7 +538,9 @@ async def receipt(conn, record):
         snapshot.config["configurable"]["checkpoint_id"]
     ):
         write_boundary = report_write_boundary(record, attempt, snapshot, tasks)
-        if write_boundary and run["status"] in ("pending", "running"):
+        report_boundary = write_boundary or report_review_boundary(record, attempt, snapshot, tasks)
+        if (report_boundary and run["status"] in ("pending", "running")
+                and attempt["owner_id"] in (None, INSTANCE_ID)):
             return payload
         if not pinned:
             # Confirmation must outlive both a crash and subsequent turns. This
@@ -544,8 +554,7 @@ async def receipt(conn, record):
             "status": "completed",
             "checkpoint_id": requested_checkpoint,
             "reason": "checkpoint_completed",
-            "recovery": write_boundary or report_review_boundary(record, attempt, snapshot, tasks)
-            or {"allowed": False, "reason": "already_completed"},
+            "recovery": report_boundary or {"allowed": False, "reason": "already_completed"},
         }
     if pinned:
         return {**payload, "status": "blocked", "reason": "checkpoint_unavailable"}
@@ -981,6 +990,10 @@ async def handle(request, operation):
                     snapshot = await read_snapshot(conn, thread_id)
                     if not snapshot.config or str(snapshot.config["configurable"]["checkpoint_id"]) != body["checkpoint_id"]:
                         raise SubmissionConflict("recovery_checkpoint_changed")
+                    # The exact terminal checkpoint outlived its native worker.
+                    # Finish only this orphan before reserving another run.
+                    if current["run"]["status"] in ("pending", "running"):
+                        await native_modules()[2].set_status(conn, UUID(current["run_id"]), "success")
                 if source_url:
                     if allowed_report_source_url(source_url) != source_url:
                         return response({"reason": "report_source_origin_not_allowed"}, 400)

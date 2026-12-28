@@ -160,7 +160,10 @@ def test_semantic_review_recovery_requires_missing_proof_and_configured_origin(j
     None, "no_tasks", "awaiting_input", "receipt_unknown", "snippet", "invalid_source_range",
     "candidate_missing", "configuration_changed",
 ])
-@pytest.mark.parametrize("failure", ["incomplete_claim_support", "json_invalid", "visible_range"])
+@pytest.mark.parametrize("failure", ["incomplete_claim_support", "json_invalid", "visible_range",
+                                     "invalid_evidence_gap", "invalid_batch_support",
+                                     "invalid_report_scope_support", "invalid_excerpt_support_kind",
+                                     "incomplete_report_scope_review"])
 def test_partial_research_can_retry_incomplete_review_with_saved_sources(journal, monkeypatch, issue, failure):
     record = reserve(journal)
     attempt = record["attempts"][0]
@@ -210,6 +213,23 @@ def test_partial_research_can_retry_incomplete_review_with_saved_sources(journal
                           "node": "final_report_generation", "reason": "retry_report_review"}
     else:
         assert result is None
+
+
+@pytest.mark.parametrize("failure", ["invalid_report_scope_receipt", "unknown_scope_diagnostic"])
+def test_scope_receipt_identity_failure_does_not_become_model_review_recovery(journal, monkeypatch, failure):
+    record = reserve(journal)
+    attempt = record["attempts"][0]
+    snapshot = SimpleNamespace(values={
+        "active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
+        "research_status": "partial", "research_phase": "writing", "supervisor_status": "completed",
+        "report_reviews": [{"status": "unavailable", "error_type": "ReportReviewFormatError",
+                            "diagnostics": {"validation_error_types": [failure]}}],
+        "source_evidence": [{"body_kind": "raw_content", "text": "Archived source."}],
+        "effective_config": record["configuration"],
+    }, next=(), config={"configurable": {"checkpoint_id": "checkpoint"}},
+        metadata={"run_id": attempt["run_id"]})
+    monkeypatch.setattr(submission_api, "load_report_candidate", lambda *_: "Saved draft.")
+    assert report_review_boundary(record, attempt, snapshot, [{"status": "completed"}]) is None
 
 
 def test_partial_research_can_fill_saved_excerpt_then_request_new_evidence(journal, monkeypatch):

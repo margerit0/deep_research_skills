@@ -53,6 +53,34 @@ async function setup(page: Page, review: ReportReviewResult) {
   return fake
 }
 
+test('Markdown claim locations handle Unicode, table cells and stale spans', async () => {
+  const prefix = '## 1. 🧪 结果\n\n| 维度 | 两组 |\n|---|---|\n| 样品 | '
+  const fact = '只适用于盐水 [1]'
+  const report = prefix + fact + ' |\n'
+  const sources = [{ title: '试验', url: 'https://example.com/measurement' }]
+  const span = { start: [...prefix].length, end: [...(prefix + fact)].length, sha256: digest(fact) }
+  const review = reportReviewSchema.parse({
+    ...identity,
+    report_sha256: digest(report),
+    claim_parser_version: 2,
+    status: 'completed',
+    passed: true,
+    claim_locations: [span],
+    source_support: [
+      { claim_id: 1, claim_sha256: digest('维度：样品 | 两组 | ' + fact), evidence: sources },
+    ],
+  })
+  expect((await decorateReviewedReport(report, review, sources))?.markdown).toContain(
+    prefix + fact + '\u00a0[出处]',
+  )
+  for (const change of [{ end: span.end + 1 }, { start: 10000 }, { sha256: digest('other') }]) {
+    const stale = { ...review, claim_locations: [{ ...span, ...change }] }
+    expect(await decorateReviewedReport(report, stale, sources)).toBeUndefined()
+  }
+  expect(await decorateReviewedReport(report, { ...review, claim_parser_version: 3 }, sources))
+    .toBeUndefined()
+})
+
 test('inline headings and comparison limits keep provenance on the factual sentence', async () => {
   const heading = '## 说明\n\n**终端代理。**'
   const fact = '可在终端中运行。[1]'
@@ -73,6 +101,50 @@ test('inline headings and comparison limits keep provenance on the factual sente
   const decorated = await decorateReviewedReport(report, review, sources)
   expect(decorated?.references.size).toBe(1)
   expect(decorated?.markdown).toContain(heading + ' ' + fact + '\u00a0[出处]')
+})
+
+test('presentation proof survives readback without creating a web reference', async () => {
+  const note = '本文对英文引文给出中文释义。'
+  const fact = '该工具支持导出。[1]'
+  const report = note + '\n\n' + fact
+  const sources = [{ title: 'Documentation', url: 'https://example.com/guide' }]
+  const proof = {
+    version: 1, kind: 'report_presentation', report_sha256: digest(report),
+    presentation_report_characters: [...report].length,
+    claim_step_sha256: digest('claim-input'), claim_receipt_key: digest('claim-input'),
+    claim_decision_sha256: digest('claim-decision'),
+    excerpt_step_sha256: digest('excerpt-input'), excerpt_receipt_key: digest('excerpt-input'),
+    excerpt_decision_sha256: digest('excerpt-decision'),
+  }
+  const value = {
+    ...identity, status: 'completed', passed: true, report_sha256: digest(report),
+    claim_parser_version: 2,
+    claim_locations: [
+      { start: 0, end: [...note].length, sha256: digest(note), kind: 'presentation_candidate' },
+      { start: [...note].length + 2, end: [...report].length, sha256: digest(fact), kind: 'paragraph' },
+    ],
+    source_support: [
+      { claim_id: 1, claim_sha256: digest(note), evidence: [], presentation_note: true,
+        presentation_verification: proof },
+      { claim_id: 2, claim_sha256: digest(fact), evidence: sources },
+    ],
+  }
+  const review = reportReviewSchema.parse(value)
+  expect(review.source_support[0].presentation_verification).toEqual(proof)
+  const decorated = await decorateReviewedReport(report, review, sources)
+  expect(decorated?.references.size).toBe(1)
+  expect(decorated?.markdown).toContain(note + '\n\n' + fact + '\u00a0[出处]')
+  for (const change of [
+    { presentation_verification: undefined },
+    { presentation_note: undefined },
+    { presentation_verification: { ...proof, report_sha256: digest('different report') } },
+    { presentation_verification: { ...proof, claim_receipt_key: digest('different receipt') } },
+    { evidence: sources },
+  ]) {
+    expect(reportReviewSchema.safeParse({ ...value,
+      source_support: [{ ...value.source_support[0], ...change }, value.source_support[1]],
+    }).success).toBe(false)
+  }
 })
 
 test('review results preserve rejection and safe unavailable diagnostics without publication proof', () => {
@@ -154,6 +226,11 @@ test('rejected report shows its issues and preserves them on reload without anot
 })
 
 const unavailable: { name: string; review: ReportReviewResult; reason: string }[] = [
+  {
+    name: 'long report deadline',
+    review: { ...budget, diagnostics: { budget_kind: 'review_seconds', limit: 1200, used: 1200 } },
+    reason: '本轮审核达到 20 分钟上限',
+  },
   {
     name: 'review deadline',
     review: { ...budget, diagnostics: { budget_kind: 'review_seconds', limit: 480, used: 480 } },
@@ -334,6 +411,43 @@ test('an invalid edit keeps the original candidate without claiming a repair', a
   await expect(notice(page)).toContainText('本次修改未能合入')
   await expect(notice(page)).not.toContainText('已局部修订')
   await expect(notice(page)).toContainText(rejected.issues[0])
+})
+
+for (const [code, reason] of [
+  ['invalid_claim_edit_format', '修改结果格式无效。'],
+  ['claim_edit_structure_changed', '修改改变了原有结构或引用。'],
+  ['claim_boundaries_changed', '修改拆分或合并了原断言。'],
+] as const) {
+  test(`a rejected local edit explains its safe ${code} category after reload`, async ({ page }) => {
+    const fake = await setup(page, {
+      ...rejected,
+      revision_failure: {
+        writing_attempt_id: 'bad',
+        diagnostics: { repair_error_code: code },
+      },
+    })
+    await expect(notice(page)).toContainText(reason)
+    await expect(notice(page)).toContainText(rejected.issues[0])
+    await expect(page.getByTestId('live-report')).toHaveCount(0)
+    await page.reload()
+    await expect(notice(page)).toContainText(reason)
+    expect(fake.runs).toHaveLength(1)
+  })
+}
+
+test('unknown local edit diagnostics keep the candidate without exposing arbitrary text', async ({ page }) => {
+  const wireReview = {
+    ...rejected,
+    revision_failure: {
+      writing_attempt_id: 'bad',
+      diagnostics: { repair_error_code: 'arbitrary_private_model_output', reason: 'untrusted_detail' },
+    },
+  }
+  await setup(page, JSON.parse(JSON.stringify(wireReview)))
+  await expect(notice(page)).toContainText('本次修改未能合入')
+  await expect(notice(page)).not.toContainText('arbitrary_private_model_output')
+  await expect(notice(page)).not.toContainText('untrusted_detail')
+  await expect(page.getByTestId('live-report')).toHaveCount(0)
 })
 
 test('long review issues wrap within a narrow viewport', async ({ page }) => {

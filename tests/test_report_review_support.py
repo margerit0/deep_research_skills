@@ -25,11 +25,11 @@ def review_state():
     return {"source_evidence": records, "sources": [{"url": records[0]["url"]}]}
 
 
-def run_review(state, report, payload):
+def run_review(state, report, payload, *, review_copies=1):
     support = payload.get("support", [])
     model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
         AIMessage(content=json.dumps(selection_payload())),
-        AIMessage(content=json.dumps(payload)),
+        *[AIMessage(content=json.dumps(payload)) for _ in range(review_copies)],
         excerpt_checks(*(item["claim_id"] for item in support
                          if item["evidence"] and not item.get("task_reply_ids"))),
     ]))
@@ -60,9 +60,11 @@ def test_claim_partition_keeps_headings_citations_versions_and_long_report_tail(
     assert claims[1]["text"].endswith("[1][2]")
     assert "不应成为断言" not in str(claims)
     long_report = "".join(f"事实{index}。" for index in range(201))
-    bounded = report_claims(long_report)
-    assert len(bounded) <= 80 and "事实200。" in bounded[-1]["text"]
-    assert "".join(item["text"].replace("\n", "") for item in bounded) == long_report
+    separate = report_claims(long_report)
+    assert len(separate) == 201 and separate[-1]["text"] == "事实200。"
+    assert "".join(item["text"] for item in separate) == long_report
+    result = asyncio.run(review_report(None, review_state(), long_report))
+    assert not result["passed"] and "201" in result["issues"][0] and "160" in result["issues"][0]
 
 
 def test_claim_partition_keeps_closing_emphasis_with_the_sentence_and_citation():
@@ -266,7 +268,9 @@ def test_mixed_attribution_still_audits_unrelated_public_excerpt():
     assert result["review_model_reads"] == 3
     audit = invoke.await_args.args[0][-1].content
     assert private not in audit
-    assert [claim["claim_id"] for claim in json.loads(audit.split("\n", 1)[1].rsplit("\n", 1)[0])] == [2]
+    assert [claim["claim_id"] for claim in json.loads(
+        audit.split("<Claim source excerpts>\n", 1)[1].split("\n</Claim source excerpts>", 1)[0],
+    )] == [2]
 
 
 def test_revision_reuses_successful_excerpt_audit_after_attribution_rejection():
@@ -374,7 +378,7 @@ def test_missing_duplicate_or_wrong_claim_ids_cannot_pass(support):
 def test_unconsumed_source_or_invalid_range_fails_with_safe_diagnostics(start, end, source):
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(review_state(), "PRIVATE_CANDIDATE。", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage(start, end, source)]}]})
+            "support": [{"claim_id": 1, "evidence": [passage(start, end, source)]}]}, review_copies=2)
     diagnostics = caught.value.diagnostics
     assert diagnostics["validation_error_types"] == ["invalid_source_range"]
     assert (diagnostics["source_count"], diagnostics["source_id"], diagnostics["visible_line_count"]) == (
@@ -453,7 +457,7 @@ def test_indexed_review_omits_sources_beyond_writer_budget(monkeypatch):
     assert not {"start", "end", "body_characters"} & metadata.keys()
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(state, "结论。", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage(1, 1, 2)]}]})
+            "support": [{"claim_id": 1, "evidence": [passage(1, 1, 2)]}]}, review_copies=2)
     assert caught.value.diagnostics["validation_error_types"] == ["invalid_source_range"]
 
 
@@ -530,19 +534,25 @@ def test_supplement_review_repairs_only_one_omitted_correction_and_reuses_the_de
 def test_quote_beyond_review_budget_is_not_accepted(monkeypatch):
     state = review_state()
     monkeypatch.setattr(source_evidence, "WRITER_LIMIT", 12)
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=json.dumps(selection_payload()))))
     with pytest.raises(ReportReviewFormatError) as caught:
-        run_review(state, "结论。", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage(3, 3)]}]})
+        asyncio.run(review_report(model, state, "结论。"))
     assert caught.value.diagnostics["validation_error_types"] == ["invalid_source_range"]
+    assert model.ainvoke.await_count == 2
 
 
 def test_blank_source_lines_cannot_count_as_evidence():
     with source_evidence.capture_source_evidence() as records:
         source_evidence.record_source_evidence("https://example.com/v1", {"raw_content": "\n\nA substantive fact."})
     state = {"source_evidence": records, "sources": [{"url": records[0]["url"]}]}
+    selection = {"prerequisites": [], "prerequisites_absent_reason": "No separate prerequisites.",
+                 "conditions": [{"condition": "A substantive fact.", "source": passage(3, 3)}]}
+    invalid = {"passed": True, "issues": [], "support": [{"claim_id": 1, "evidence": [passage(1, 2)]}]}
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[
+        AIMessage(content=json.dumps(payload)) for payload in (selection, invalid, invalid)
+    ]))
     with pytest.raises(ReportReviewFormatError) as caught:
-        run_review(state, "结论。", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage(1, 2)]}]})
+        asyncio.run(review_report(model, state, "结论。"))
     assert caught.value.diagnostics["validation_error_types"] == ["empty_source_passage"]
 
 
@@ -594,7 +604,7 @@ def test_release_metadata_is_added_to_supported_phase_before_excerpt_review(
     review = asyncio.run(review_report(SimpleNamespace(ainvoke=invoke), state, report))
 
     content = invoke.call_args.args[0][-1].content
-    (claim,) = json.loads(content.split("\n", 1)[1].rsplit("\n", 1)[0])
+    (claim,) = json.loads(content.split("<Claim source excerpts>\n", 1)[1].split("\n</Claim source excerpts>", 1)[0])
     audited = [excerpt["text"].strip() for excerpt in claim["excerpts"]]
     if selected_line == 7:
         assert audited == [lines[6], "\n".join(lines[1:3]), "\n".join(lines[3:5]), lines[5]]
@@ -679,7 +689,7 @@ def test_excerpt_rejection_uses_one_revision_within_shared_budget(final_line, fi
     async def invoke(messages):
         content = messages[-1].content
         if content.startswith("<Claim source excerpts>"):
-            assert json.loads(content.split("\n", 1)[1].rsplit("\n", 1)[0]) == [
+            assert json.loads(content.split("<Claim source excerpts>\n", 1)[1].split("\n</Claim source excerpts>", 1)[0]) == [
                 {"claim_id": 1, "text": report, "excerpts": [{"url": records[0]["url"], "text": "Note\n"}]},
             ]
             return excerpt_checks(1, issues={1: "The heading establishes neither support nor optionality."})
@@ -719,7 +729,7 @@ def test_excerpt_review_requires_each_public_claim_once(claim_ids):
             "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}],
             "support": [{"claim_id": 1, "evidence": [passage()]}],
         })),
-        excerpt_checks(*claim_ids),
+        excerpt_checks(*claim_ids), excerpt_checks(*claim_ids),
     ]))
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, review_state(), "Gain was measured only in saline water."))
@@ -737,7 +747,7 @@ def test_excerpt_review_requires_each_public_claim_once(claim_ids):
 def test_passing_review_requires_explicit_valid_condition_coverage(coverage, error):
     with pytest.raises(ReportReviewFormatError) as caught:
         run_review(review_state(), "Only in saline water.", {"passed": True, "issues": [],
-            "support": [{"claim_id": 1, "evidence": [passage()]}], "condition_coverage": coverage})
+            "support": [{"claim_id": 1, "evidence": [passage()]}], "condition_coverage": coverage}, review_copies=2)
     assert caught.value.diagnostics["validation_error_types"] == [error]
 
 
@@ -799,7 +809,7 @@ def test_selection_cannot_silently_skip_or_contradict_prerequisite_check(prerequ
     with pytest.raises(ReportReviewFormatError) as caught:
         asyncio.run(review_report(model, review_state(), "A candidate."))
     assert caught.value.diagnostics["validation_error_types"] == [error]
-    assert model.ainvoke.await_count == 1
+    assert model.ainvoke.await_count == 2
 
 
 def test_separate_prerequisite_keeps_source_identity_and_explicit_report_coverage():
@@ -861,3 +871,113 @@ def test_condition_excerpt_reuses_literal_anchor_and_cannot_read_past_writer_bud
     bounded = source_evidence.writer_evidence_payload(state["source_evidence"], state["sources"])
     with pytest.raises(ValueError, match="outside the visible evidence or has changed"):
         source_excerpt(anchor, bounded)
+
+
+def complete_reader(failure=None, *, persistent=False):
+    counts = {"selection": 0, "claim": 0, "excerpt": 0}
+
+    async def invoke(messages):
+        content = messages[-1].content
+        if "<Claim source excerpts>" in content:
+            step = "excerpt"
+            payload = {"checks": [{"claim_id": 1, "issue": ""}]}
+        elif "<Claims to check>" in content:
+            step = "claim"
+            payload = {"passed": True, "issues": [],
+                       "support": [{"claim_id": 1, "evidence": [passage()]}],
+                       "condition_coverage": [{"condition_id": 1, "claim_ids": [1]}]}
+        else:
+            step = "selection"
+            payload = selection_payload()
+        counts[step] += 1
+        if counts[step] == 1 or persistent:
+            if step == "selection" and failure == "selection_range":
+                payload["prerequisites"][0]["source"]["end_line"] = 4
+            elif step == "selection" and failure == "selection_consistency":
+                payload["prerequisites_absent_reason"] = "PRIVATE_INVALID_SELECTION"
+            elif step == "selection" and failure == "selection_empty":
+                payload.update(prerequisites=[], conditions=[], prerequisites_absent_reason="No relevant conditions.")
+            elif step == "claim" and failure == "coverage":
+                payload["condition_coverage"] = []
+            elif step == "claim" and failure == "coverage_ids":
+                payload["condition_coverage"][0]["claim_ids"] = [99]
+            elif step == "excerpt" and failure == "excerpt":
+                payload["checks"] = []
+        return AIMessage(content=json.dumps(payload), response_metadata={"finish_reason": "stop"})
+
+    return SimpleNamespace(ainvoke=AsyncMock(side_effect=invoke), counts=counts)
+
+
+@pytest.mark.parametrize("failure,step", [
+    ("selection_range", "selection"), ("selection_consistency", "selection"),
+    ("selection_empty", "selection"), ("coverage", "claim"), ("coverage_ids", "claim"), ("excerpt", "excerpt"),
+])
+def test_complete_json_validation_corrects_once_without_repeating_other_steps(failure, step):
+    context, model = ReportReviewContext(), complete_reader(failure)
+    result = asyncio.run(review_report(model, {**review_state(), "_report_review_context": context},
+                                       "Measured gain is limited to saline water."))
+    assert result["passed"] and len(result["source_support"]) == 1
+    assert model.counts == {key: 2 if key == step else 1 for key in model.counts}
+    assert (context.reads, context.requests, context.format_retries) == (3, 4, 1)
+    assert max(context.step_attempts.values()) == 2
+    initial = model.ainvoke.await_args_list[{"selection": 0, "claim": 1, "excerpt": 2}[step]].args[0]
+    corrected = model.ainvoke.await_args_list[{"selection": 1, "claim": 2, "excerpt": 3}[step]].args[0]
+    assert initial[-1].content == corrected[-1].content
+    assert "PRIVATE_INVALID_SELECTION" not in str(corrected)
+
+
+@pytest.mark.parametrize("failure,step,error", [
+    ("selection_range", "selection", "invalid_source_range"),
+    ("selection_consistency", "selection", "inconsistent_prerequisite_selection"),
+    ("coverage", "claim", "incomplete_condition_coverage"), ("excerpt", "excerpt", "incomplete_excerpt_review"),
+])
+def test_complete_json_validation_still_rejects_after_its_single_correction(failure, step, error):
+    context, model, cache = ReportReviewContext(), complete_reader(failure, persistent=True), {}
+    context.saved_step = lambda key, *value: cache.update({key: value[0]}) if value else cache.get(key)
+    with pytest.raises(ReportReviewFormatError) as caught:
+        asyncio.run(review_report(model, {**review_state(), "_report_review_context": context},
+                                   "Measured gain is limited to saline water."))
+    assert caught.value.diagnostics["validation_error_types"] == [error]
+    assert model.counts[step] == 2 and context.format_retries == 1
+    assert max(context.step_attempts.values()) == 2
+    assert not any(step == "excerpt" and "checks" in value or step == "claim" and "support" in value
+                   or step == "selection" for value in cache.values())
+
+
+@pytest.mark.parametrize("damage", ["selection", "claim_anchor", "coverage", "excerpt"])
+def test_invalid_saved_receipt_is_revalidated_and_its_correction_replays_without_calls(damage):
+    from copy import deepcopy
+
+    state, report, cache = review_state(), "Measured gain is limited to saline water.", {}
+
+    def run(model):
+        context = ReportReviewContext()
+        context.saved_step = lambda key, *value: cache.update({key: value[0]}) if value else cache.get(key)
+        result = asyncio.run(review_report(model, {**state, "_report_review_context": context}, report))
+        return result, context
+
+    assert run(complete_reader())[0]["passed"]
+    key = next(key for key, value in cache.items() if (
+        "prerequisites" in value if damage == "selection" else
+        "checks" in value if damage == "excerpt" else "support" in value
+    ))
+    original = deepcopy(cache[key])
+    if damage == "selection":
+        cache[key]["prerequisites"][0]["source"]["end_line"] = 4
+    elif damage == "claim_anchor":
+        cache[key]["support"][0]["evidence"][0]["end_line"] = 4
+    elif damage == "coverage":
+        cache[key]["condition_coverage"] = []
+    else:
+        cache[key]["checks"] = []
+    damaged = deepcopy(cache[key])
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(
+        content=json.dumps(original), response_metadata={"finish_reason": "stop"})))
+    recovered, context = run(model)
+    assert recovered["passed"] and model.ainvoke.await_count == 1
+    assert (context.reads, context.requests, context.format_retries) == (1, 1, 1)
+    assert cache[key] == damaged and cache["validated_review_v1:" + key] == original
+    replay = SimpleNamespace(ainvoke=AsyncMock(side_effect=AssertionError("A valid receipt must not repeat a call")))
+    replayed, context = run(replay)
+    assert replayed["source_support"] == recovered["source_support"]
+    assert context.requests == 0 and replay.ainvoke.await_count == 0

@@ -180,27 +180,51 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 标准工作台的写作尝试失败后，已完成的受理可返回 `recovery.allowed=true`、`reason=retry_report_generation` 和 `node=final_report_generation`。点击「重试生成报告」仍使用原恢复接口，从失败终态启动独立的 `kind=write` 尝试，沿用同一提交、配置和 `event_run_id`。新 run 重新写作并按原规则审核，保留原检索、笔记和来源。相同恢复请求只回读已受理的尝试，已推进的检查点拒绝新请求。
 
-未分批审核最多五个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，分批额度见下文。格式纠正最多一次并计入同一步额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`。预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
+未分批审核最多五个逻辑步骤，每步最多三次应用层模型请求，整轮最多十二次，分批额度见下文。小稿格式纠正最多一次并计入同一步额度。成功步骤复用不计请求。完成记录可附带 `review_requests/review_transport_retries`。预算错误诊断可含 `budget_kind/review_step/limit/used/review_requests/decision_available`，请求失败可含安全的 HTTP 状态及步骤计数，不包含异常正文、输入或模型推理。
 
 已保存审核的 `diagnostics.validation_error_types=["invalid_source_range"]` 且 `source_id` 属于 `1..source_count`、`start_line/end_line` 超出有效顺序或可见行数 `visible_line_count` 时，后端核实归属、任务、配置和稿件后可返回 `retry_report_review`。继续使用原恢复接口。已验证的局部修订可通过前稿证明恢复未变断言，工作台按本轮实际待核验项显示进度。已完成批次不代表整稿审核通过，仍以终态的报告归属、审核记录和业务状态为准。
 
 常规报告最多自动修订两次，第一次修订后正文有变且审核问题减少时才可再修订。若最新候选稿完成审核且被拒，具备审核意见、原文、已结束的任务和可验证的原配置与草稿，回执可返回 `recovery.allowed=true`、`reason=revise_report`。点击「继续修订报告」走同一恢复接口，使用 `kind=review`，不发送 `report_source_url`。专用重审和补证优先，刷新不会触发模型调用。
 
-一次显式修订共用审核额度，最多发起两次写作请求，包含正文前的推理循环重试。首次局部修订后，若阻断问题减少且额度足够，可再处理原目标的真子集，或处理全文审核在一条已复用断言上明确定位的严重遗漏。后一种拒绝记录含 `rejection_step=consistency_review`。每稿均按 `revision_of_report_sha256` 关联直接前稿，完整核验后才能发布。客户端仍仅提交一次恢复请求，无需循环调用。长稿只剩一批待核验时仍独立检查断言、摘录与全文，按一批计入整轮最大批数。
+一次显式修订共用审核额度，最多发起两次写作请求，包含正文前的推理循环重试和局部编辑格式纠正。首次局部修订后，若阻断问题减少且额度足够，可再处理原目标的真子集，或处理全文审核在原修改项及已复用断言上明确定位的严重遗漏或前提矛盾。后一种拒绝记录含 `rejection_step=consistency_review`。每稿均按 `revision_of_report_sha256` 关联直接前稿，完整核验后才能发布。客户端仍仅提交一次恢复请求，无需循环调用。长稿只剩一批待核验时仍独立检查断言、摘录与全文，整轮上限按稿件规模计算。
 
 显式修订如在正文开始前遇到推理循环，关闭当前流并使用新写作身份至多重试一次。部分委派失败时，`research_errors` 可附带 `task_id` 与 `follow_up_task_ids`。审核通过后，`report_reviews` 中的 `task_coverage` 记录原任务、补查任务及已核验断言编号，`resolved_research_errors` 保存已解除的历史错误。任务事件保持原状，最终状态仍以当前检查点为准。
 
 审核完成记录沿用 `issues` 表示阻断问题，另可带 `warnings`（一般问题）和 `suggestions`（优化建议），各最多 12 条。后两项不单独引发 `partial`。仅当断言、来源、适用条件及引用均通过核验才可发布。一般问题在常规写作原有总额度内最多尝试一次非必要改进。改进失败时，终态可指向较早的已通过版本。工作台按 `report_writing_attempt_id` 和正文哈希核对提示，保留独立研究缺口，不把失败改进的意见显示在已发布稿上。旧问题不重新分级。
 
-缺证复核使用当前已采用的 URL 和原始正文哈希。审核可记录 `evidence_gaps`（断言编号与送审材料编号）和 `archive_check`。后者包含 `ranges`（原始字符位置、URL 和正文哈希）及 `status`，取值为 `rechecked`、`no_additional_context` 或 `budget_exhausted`。同一稿件仅在新增有效上下文且额度允许时再次完整核验一次。小稿限五步和十二次请求。分批审核记录 `review_batches`，按整轮最大批数 B 各增加 2B，最多 10 批，每次最多并行两批。
+缺证复核使用当前已采用的 URL 和原始正文哈希。审核可记录 `evidence_gaps`（断言编号与送审材料编号）和 `archive_check`。后者包含 `ranges`（原始字符位置、URL 和正文哈希）及 `status`，取值为 `rechecked`、`no_additional_context` 或 `budget_exhausted`。分批审核可附带 `batch_ranges` 与 `archive_check.batches`。每批从同一版本的已采用存档选择最多 48000 字符，缺口按断言重新取证一次，已有充分证明的其他项不重读。
 
-审核连接最多 15 秒，无有效数据 60 秒、无正文 180 秒、单次 300 秒时关闭流。累计审核 480 秒耗尽时返回 `ReportReviewBudgetError` 和 `diagnostics.budget_kind=review_seconds`。请求故障可附带 `diagnostics.reason` 和 `diagnostics.timeout`。Chat 的 `finish_reason=stop` 和 Responses 的 `status=completed` 均须通过步骤校验才能持久化。重审按稿件、受理归属、配置及步骤输入复用。部分委派失败时，审核中断或返回不完整的断言、摘录、条件覆盖或响应，仍需任务全部结束、至少一项成功、原材料及候选稿可验证或符合既有恢复条件才提供重审。
+`claim_parser_version=2` 表示按 Markdown 结构分区。发布证明按 `claim_id` 排序，`claim_locations` 给出对应正文的 Unicode 码点半开区间 `[start,end)`、`kind` 与原文 `sha256`。语义文本可包含表头、行名或章节语境，`source_support[].claim_sha256` 绑定语义文本。每项最多八处摘录。工作台校验整个报告和分区原文哈希，旧记录仍按旧版算法回读。打开会话不发起重审。继续修订前如分区变化，使用原稿和当前解析器重新核验，不沿用旧编号。
 
-局部修订沿用 `revise_report` 及原有生成和审核额度。新审核可在 `issue_claim_ids` 按 `issues` 的顺序提供断言编号，0 表示全局问题。旧稿明确以 Claim 或「断言」及编号开头的严重意见也可定位。全部严重意见可安全定位时，只替换对应语句并保留来源表、引用编号及其他正文，非阻断意见不会触发额外改写。正文流只发送校验合并后的完整 Markdown，不发送修改指令。无法合入时保留原稿，显式修订的 `revision_failure` 仅用于提示。
+`claim_context_version=1` 是可选审核标记，表示摘录核验同时读取了独立的同段／表格行只读语境。语境只用于理解主语和指代，各项事实仍须由自身摘录证明。修订前后语境发生变化时，即使该项原句未变也重新核验；旧审核缺标记时，只复用无邻接语境且其他校验匹配的独立证明。首稿已被拒绝时，同一次整稿预查可以用真实原文明确定位错误前提并加入修订目标，不能自动修改正确邻句或将预查当作发布依据。
+
+完整返回的拒绝决定也保存本地生成的 `claim_locations`，它只标识分区，不表示审核通过。即使旧稿已有 `scope_review_version=1`，当前新增候选与旧记录的正文哈希、解析版本、位置、原文摘要和类型不匹配时，继续修订先在同一运行重审原稿。恢复已保存局部稿时，仅排除这类候选的旧事实证明，普通事实及已匹配候选仍沿用原校验规则。程序短版或完整版缺证意见与其他语义意见混合时，也逐条阻止需要新增出处的无引文事实进入禁止添引文的局部修改；任意近似意见不能据此扩大出处。
+
+`scope_review_version=1` 仅在稿件含新作者范围候选时出现，表示已使用显式类型协议，不能作为范围通过证明。候选依然逐项送审；两步完整决定分别确认它只声明作者边界后，才生成 `source_support[].scope_note=true` 和空 `evidence`。可选 `scope_verification` 绑定 `version`、`report_sha256`、两步输入哈希 `claim_step_sha256`／`excerpt_step_sha256`、两步完整决定哈希 `claim_decision_sha256`／`excerpt_decision_sha256` 及实际 `claim_receipt_key`／`excerpt_receipt_key`。纠正回执键只允许原输入哈希或 `validated_review_v1:` 加同一哈希。事实、假设、建议和引用标题仍须核验；范围不能证明来源条件或任务覆盖。旧稿含这种候选却无协议标记时，继续修订先重审原稿，不套用旧诊断。类型字段和范围提示仅在当前断言或独立复核输入含候选时启用，其他批次及范围已确认后仅有普通修改的输入保持原事实协议；本地仍严格拒绝未经允许的范围类型。
+
+明示判断仅限于所引材料、未引用维度不纳入结论的作者边界也仅为候选，仍需两个完整决定确认。它不能证明材料完整、可靠或权威，也不能替代事实和建议前提。程序的短版与完整版缺证意见都阻止无引文事实进入不能添加引用的局部修改。
+
+报告自身的引文、释义或概括展示说明使用独立 `presentation_candidate`，不作为范围自动免审。当前待查输入有展示候选时才启用 `report_presentation` 类型，两个现有完整审核步骤读取同一完整报告并确认展示承诺后，保存 `source_support[].presentation_note=true`、空 `evidence` 和 `presentation_verification`。证明包含 `version=1`、`kind=report_presentation`、`report_sha256`、不超过 48000 的 `presentation_report_characters`、两步输入／完整决定哈希及实际回执键；回执键仅允许原输入哈希或 `validated_review_v1:` 加同一哈希。前端保留该证明并核对同稿及回执配对，展示项不生成网页出处标记。全文变化不能复用旧展示证明；承诺不实、混合事实或来源真实性／完整核验保证继续拒绝，不能计入条件与任务覆盖。
+
+首次修改邻接语境后，原句未变的已验证断言可能在重新核验中被明确拒绝。仅当前稿语境版本、原句和语义哈希、旧来源锚点及已修改邻句关系都可验证，且问题数量下降时，才能将该新目标纳入剩余的一次修订。该目标不是通过证明，不允许因为原句没改就直接发布，也不追加第三次写作。
+
+`review_batches` 为本稿待核验批数，最多两批并行。`review_budget` 记录逻辑步骤、请求和累计时限上界，以及已用秒数、当前稿次和项数。最多 160 项。超过八项时，B 为整轮最大稿件项数除以八向上取整，步骤上限 `1 + 3 × (4B + 1)`，请求上限另加 `max(7, B)`，每步允许一次格式纠正，整轮至多 `min(6, B)` 次。 若首稿分批遭拒，预留的整稿步骤可用于定位其他实质条件遗漏及同段错误前提，失败诊断保存在 `omission_scan_error`。可选 `premise_issues` 只记录关联拒绝目标、错误前提的断言编号、原句哈希、位置及同版来源锚点，不保存模型原响应。该步骤无权批准发布。
+
+`review_budget.revision_reservation` 是可选的修订准入记录，包含整数 `pending_batches`、数值或 `null` 的 `estimated_seconds` 及数值 `remaining_seconds`。依据本轮非缓存成功审核的实测耗时，按两批并行预留当前目标、同块语境、不可复用证明和整稿审核成本；没有实测样本时估计为 `null`，保持原准入方式。合格计划的预检可另记录数值 `projected_seconds` 与 `projected_remaining_seconds`，表示在共享硬限内拟开放的时限和可用时间，预检本身不分配额度。剩余时间不足时保留原稿和明确意见，不生成无法完整核验的新稿。记录不包含模型响应、推理或输入。
+
+实际一次性分配后，`review_budget.revision_allocation` 记录数值 `initial_seconds`、数值 `seconds` 和整数 `draft`，分别表示分配前时限、整轮共享时限及获准进入的稿次。该记录不能表示新增一轮时间；各稿、重试及退避继续累计，后续进入下一稿不能再次扩容。完整拒绝决定需要全文修订时，正文、来源 URL 和正文引用编号均须可验证，全部断言都计为待查内容，不用局部证明减少估计工作量。瞬态审核完成标记只用于节点内核对当前稿件，不进入检查点或接口。
+
+审核连接最多 15 秒，无有效数据 60 秒、无正文 180 秒、单次 300 秒时关闭流。小稿累计时限 480 秒；长稿初始为 `min(1200, 480 + 96 × (B - 1))` 秒，合格语义修订在写作前可一次性分配尚未开放的 1200 秒共享硬池，当前时间未耗尽且实测成本支持下一稿准入时才可分配。纯预检不改变额度，进入下一稿后锁定，失败或超时不能续期。累计时限耗尽返回 `ReportReviewBudgetError` 和 `diagnostics.budget_kind=review_seconds`。请求故障可附带 `diagnostics.reason` 和 `diagnostics.timeout`。Chat 的 `finish_reason=stop` 和 Responses 的 `status=completed` 均须通过步骤校验才能持久化。重审按稿件、受理归属、配置及步骤输入复用。部分委派失败时，审核中断或返回不完整的断言、摘录、条件覆盖或响应，仍需任务全部结束、至少一项成功、原材料及候选稿可验证或符合既有恢复条件才提供重审。 批次缺证位置或依据集合无效时，当前步骤有界纠正仍失败，可按相同边界发起 `retry_report_review`。
+
+作者范围类型的 `invalid_report_scope_support` 和独立复核的 `invalid_excerpt_support_kind` 在原步骤额度内至多纠正一次，仍核对同一完整输入且不能撤销已保留的严重问题。未完成的 `incomplete_report_scope_review` 立即拒绝，按原终态、材料和归属边界提供显式重审。`invalid_report_scope_receipt` 表示本地回执身份不匹配，不能依靠模型纠正或把它改成范围通过。
+
+私有局部生成的 `revision_failure.diagnostics.repair_error_code` 是可选的固定程序校验类别，用于区分格式、目标、引用和正文边界；未知自定义消息为 `invalid_claim_repair`。工作台只将已知类别转为简短原因，未知字段不会显示。不含私有 JSON、输入或任意异常文字，不改变原异常类型、恢复边界或写作额度。
+
+局部修订沿用 `revise_report` 及有界生成和审核额度。新审核可在 `issue_claim_ids` 按 `issues` 的顺序提供断言编号，0 表示全局问题。相同分区的旧稿明确以 Claim 或「断言」及编号开头的严重意见也可定位。全部严重意见可安全定位时，只替换对应语句并保留来源表、引用编号及其他正文，非阻断意见不会触发额外改写。正文流只发送校验合并后的完整 Markdown，不发送修改指令。无法合入时保留原稿，显式修订的 `revision_failure` 仅用于提示。
 
 完成记录可附带 `repaired_claim_ids`（本次修改的断言）、`reused_claim_ids`（复用证据的断言）及原稿哈希 `revision_of_report_sha256`。失败记录中的 `verified_claim_support` 只允许复用已独立核验且归属、文本、原文和摘录均匹配的未改项，不能作为发布成功标志。用户补答、变更项和缺证项始终重新核验。即使已局部修订，也须根据本轮最终状态及正文归属确认是否交付。
 
-比较报告中仅说明本报告不对某些维度作优劣判断的独立语句可记为 `source_support[].scope_note=true`，保留 `claim_id` 和 `claim_sha256`，`evidence` 为空，不生成网页或补答标记。范围说明不能用于核销任务或证明适用条件。外部没有研究、效果更快或成本更低等断言仍须来源支持。对符合条件的旧稿可按原检查点和明确的缺证编号局部收窄语句，回放仍为新的完整报告正文，旧客户端可忽略该可选字段。
+比较报告中仅说明报告比较范围或不对某些维度作优劣判断的独立语句可记为 `source_support[].scope_note=true`，保留 `claim_id` 和 `claim_sha256`，`evidence` 为空，不生成网页或补答标记。范围说明不能用于核销任务或证明适用条件。外部没有研究、效果更快或成本更低等断言仍须来源支持。对符合条件的旧稿可按原检查点和明确的缺证编号局部收窄语句，回放仍为新的完整报告正文，旧客户端可忽略该可选字段。
 
 行内小标题与同一行的正文共同核验，原始断言编号保持稳定。标题行记录可含 `heading_for` 指向正文断言，正文依据保留 `group_sha256` 绑定联合核验文本。单独的 `claim_sha256` 仍对应分句后的原文。只有旧稿的程序缺证编号全部是可合并的行内标题时才按此原因返回 `retry_report_review`，不自动提交或跳过核验。
 

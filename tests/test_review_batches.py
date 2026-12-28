@@ -44,7 +44,10 @@ class Reviewer:
         self.peak = max(self.active, self.peak)
         try:
             await asyncio.sleep(0.003)
-            if "<Verified sources>" in content:
+            if "<Conditions to check>" in content:
+                self.calls["planning"] += 1
+                answer = {"omissions": []}
+            elif "<Verified sources>" in content:
                 self.calls["whole"] += 1
                 verified = items(content, "Verified sources")
                 assert len(verified) == len(items(content, "Claims to check"))
@@ -120,8 +123,11 @@ def test_batch_checks_cannot_bypass_evidence_or_final_coverage(failure):
     state, report = material()
     model = Reviewer(failure)
     if failure in {"conditions", "ids", "source"}:
-        with pytest.raises(ReportReviewFormatError):
+        with pytest.raises(ReportReviewFormatError) as error:
             asyncio.run(review_report(model, state, report))
+        if failure in {"ids", "source"}:
+            assert model.calls["claim", 2] == 2
+            assert error.value.diagnostics["validation_error_types"] == ["invalid_batch_support"]
     else:
         decision = asyncio.run(review_report(model, state, report))
         assert not decision["passed"] and "source_support" not in decision
@@ -130,7 +136,55 @@ def test_batch_checks_cannot_bypass_evidence_or_final_coverage(failure):
             assert len(decision["verified_claim_support"]) == 16
         else:
             assert decision["issues"] == ["Contradictory conclusions"]
-    assert model.calls["whole"] == int(failure in {"whole", "conditions"})
+    assert model.calls["whole"] == (2 if failure == "conditions" else int(failure == "whole"))
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_batch_blank_source_passage_uses_one_correction_before_saving(corrected):
+    state, report = material()
+    for row in state["source_evidence"]:
+        row["text"] = row["text"].split("\n", 1)[0] + "\n\nOnly saline water."
+        row["end"] = row["body_characters"] = len(row["text"])
+        import hashlib
+        row["body_sha256"] = hashlib.sha256(row["text"].encode()).hexdigest()
+    calls, saved = [], {}
+    context = ReportReviewContext()
+    context.saved_step = lambda key, *value: saved.update({key: value[0]}) if value else saved.get(key)
+
+    class BlankReader(Reviewer):
+        async def ainvoke(self, messages):
+            response = await super().ainvoke(messages)
+            content = messages[-1].content
+            if "<Indexed source evidence>" in content and "<Claims to check>" in content:
+                claims = items(content, "Claims to check")
+                if claims[0]["claim_id"] == 2:
+                    calls.append(messages)
+                    data = json.loads(response.content)
+                    line = 3 if corrected and self.calls["claim", 2] == 2 else 2
+                    for item in data["support"]:
+                        item["evidence"][0].update(start_line=line, end_line=line)
+                    response.content = json.dumps(data)
+            return response
+
+    model = BlankReader()
+    run = review_report(model, {**state, "_report_review_context": context}, report)
+    if corrected:
+        result = asyncio.run(run)
+        assert result["passed"] and len(result["source_support"]) == 17
+        assert model.calls["whole"] == 1 and model.calls["excerpt", 2] == 1
+        assert (context.reads, context.requests) == (8, 9)
+    else:
+        with pytest.raises(ReportReviewFormatError) as caught:
+            asyncio.run(run)
+        info = caught.value.diagnostics
+        assert info["validation_error_types"] == ["empty_source_passage"]
+        assert (info["source_id"], info["start_line"], info["end_line"], info["visible_line_count"]) == (2, 2, 2, 3)
+        assert model.calls["whole"] == 0 and model.calls["excerpt", 2] == 0
+    assert model.calls["claim", 2] == 2 and context.format_retries == 1
+    assert model.calls["claim", 1] == model.calls["claim", 3] == 1
+    assert calls[0][-1].content == calls[1][-1].content and "非空的完整原文" in calls[1][0].content
+    assert not any(p["start_line"] == p["end_line"] == 2
+                   for value in saved.values() for item in value.get("support", []) for p in item["evidence"])
 
 
 def test_large_report_budget_is_bounded_across_revisions():
@@ -139,11 +193,55 @@ def test_large_report_budget_is_bounded_across_revisions():
     state["_report_review_context"] = context
     model = Reviewer()
     assert asyncio.run(review_report(model, state, report))["passed"]
-    assert (context.read_limit, context.request_limit) == (11, 18)
+    assert (context.read_limit, context.request_limit) == (40, 47)
+    for word in ("group", "case"):
+        assert asyncio.run(review_report(model, state, report.replace("sample", word)))["passed"]
     with pytest.raises(ReportReviewBudgetError):
-        asyncio.run(review_report(model, state, report.replace("sample", "group")))
-    assert context.reads == 11 and context.requests <= 18
+        asyncio.run(review_report(model, state, report.replace("sample", "trial")))
+    assert context.reads == context.requests == 22
     assert model.active == 0 and model.peak == 2
+
+
+@pytest.mark.parametrize("valid_retry", [True, False])
+def test_invalid_gap_corrected_before_receipt_and_shared_defect_preserves_siblings(valid_retry):
+    class GapReader(Reviewer):
+        async def ainvoke(self, messages):
+            response = await super().ainvoke(messages)
+            content = messages[-1].content
+            if "<Indexed source evidence>" in content and "<Claims to check>" in content:
+                claims = items(content, "Claims to check")
+                if claims[0]["claim_id"] == 2:
+                    first = self.calls["claim", 2] == 1
+                    data = json.loads(response.content)
+                    gaps = [{"claim_id": 2, "source_id": 999}] if first or not valid_retry else []
+                    data.update(passed=False, issues=["Both overstate applicability"], issue_claim_ids=[2, 5],
+                                evidence_gaps=gaps)
+                    response.content = json.dumps(data)
+            return response
+
+    state, report = material()
+    context, model, cache = ReportReviewContext(), GapReader(), {}
+    context.saved_step = lambda key, *val: cache.update({key: val[0]}) if val else cache.get(key)
+    review = review_report(model, {**state, "_report_review_context": context}, report)
+    if valid_retry:
+        result = asyncio.run(review)
+        assert not result["passed"] and result["issue_claim_ids"] == [2, 5]
+        assert {p["claim_id"] for p in result["verified_claim_support"]} == set(range(1, 18)) - {2, 5}
+    else:
+        with pytest.raises(ReportReviewFormatError) as error:
+            asyncio.run(review)
+        assert error.value.diagnostics["validation_error_types"] == ["invalid_evidence_gap"]
+    assert not any(row.get("evidence_gaps") for row in cache.values())
+    assert model.calls["claim", 2] == 2 and model.calls["whole"] == 0
+    assert context.format_retries == 1
+
+
+def test_oversized_report_is_never_silently_truncated():
+    state, report = material(161)
+    model = Reviewer()
+    decision = asyncio.run(review_report(model, state, report))
+    assert not decision["passed"] and "160" in decision["issues"][0]
+    assert not model.calls and not decision.get("source_support")
 
 
 @pytest.mark.parametrize("corrected", [True, False])
@@ -197,7 +295,8 @@ class ArchiveReviewer(Reviewer):
     async def ainvoke(self, messages):
         response = await super().ainvoke(messages)
         content = messages[-1].content
-        if "<Indexed source evidence>" in content and 'Missing source text: ["https://example.org/trial4"]' in content:
+        if "<Indexed source evidence>" in content and "原文复查" in content:
+            assert [row["claim_id"] for row in items(content, "Claims to check")] == [2]
             # A fresh model read can select a different passage even on the same page.
             data = json.loads(response.content)
             for item in data["support"]:
@@ -215,19 +314,21 @@ class ArchiveReviewer(Reviewer):
 def test_archive_budget_preserves_completed_batch_findings(monkeypatch):
     state, report = archive_material(monkeypatch)
     context = ReportReviewContext()
+    context.reads = 31
     state["_report_review_context"] = context
     model = ArchiveReviewer("quote")
     result = asyncio.run(review_report(model, state, report))
     assert not result["passed"] and result["issue_claim_ids"] == [2]
     assert len(result["verified_claim_support"]) == 16
-    assert result["archive_check"]["ranges"]
+    # The entire page now fits on the first read, but its excerpt was too narrow.
+    assert result["archive_check"]["ranges"] == []
     assert result["archive_check"]["status"] == "budget_exhausted"
-    assert result["review_model_reads"] == result["review_requests"] == 7
+    assert result["review_model_reads"] == 38 and result["review_requests"] == 7
     assert model.calls["whole"] == 0
 
 
-@pytest.mark.parametrize(("reads", "requests", "enough"), [(2, 2, False), (0, 9, False),
-                                                          (1, 8, True), (0, 0, True)])
+@pytest.mark.parametrize(("reads", "requests", "enough"), [(31, 31, False), (0, 38, False),
+                                                          (30, 37, True), (0, 0, True)])
 def test_archive_reuses_unchanged_batches_and_reserves_consistency(monkeypatch, reads, requests, enough):
     state, report = archive_material(monkeypatch)
     receipts = {}
@@ -281,18 +382,254 @@ def test_old_expanded_batch_rejection_survives_recovery(monkeypatch):
     assert decision["issue_claim_ids"] == [1] and not decision["passed"]
     assert "Earlier recheck rejected" in decision["issues"][0]
     assert model.calls["whole"] == 0
-    assert model.calls["excerpt", 3] == 2
-    assert sum(model.calls.values()) == 7
+    assert model.calls["excerpt", 3] == 1
+    assert model.calls == Counter({("excerpt", 3): 1, "planning": 1})
     assert run(model, state)["review_requests"] == 0
 
 
+@pytest.mark.parametrize("eligible", [True, False])
+def test_rejected_draft_plans_condition_edits_without_overriding_rejection(eligible):
+    class Planner(Reviewer):
+        async def ainvoke(self, messages):
+            response = await super().ainvoke(messages)
+            content = messages[-1].content
+            if "<Conditions to check>" in content:
+                row = items(content, "Conditions to check")[0]
+                assert row["source_excerpt"] and row["editable"][0]["claim_id"] == 1
+                response.content = json.dumps({"omissions": [
+                    {"condition_id": 1, "claim_id": 1 if eligible else 2, "issue": "Missing prerequisite"}
+                ]})
+            return response
+
+    state, report = material()
+    model = Planner("quote")
+    result = asyncio.run(review_report(model, state, report))
+    assert not result["passed"] and "source_support" not in result
+    assert model.calls["whole"] == 0 and model.calls["planning"] == (1 if eligible else 2)
+    assert result["issue_claim_ids"] == ([2, 1] if eligible else [2])
+    assert ("omission_scan_error" in result) != eligible
+
+
+@pytest.mark.parametrize("case", ["error", "correct_neighbor", "wrong_quote", "different_paragraph", "unknown_target"])
+def test_rejected_draft_closes_only_semantically_identified_same_block_premises(case):
+    import hashlib
+    from deep_research.report_claims import parse_claims
+    from deep_research.report_review import source_excerpt
+
+    state, report = material()
+    original = "Only saline water for sample 0[1]."
+    premise = "乙的 skills 是编排层配置 [1]。"
+    report = report.replace(original, premise)
+    if case == "different_paragraph":
+        report = report.replace(premise + "\n", premise + "\n\n")
+    calls, excerpt_context = [], []
+
+    class PremiseReader(Reviewer):
+        async def ainvoke(self, messages):
+            response = await super().ainvoke(messages)
+            content = messages[-1].content
+            if "<Claim source excerpts>" in content:
+                group = items(content, "Claim source excerpts")
+                if any(row["claim_id"] == 2 for row in group):
+                    data = json.loads(response.content)
+                    next(row for row in data["checks"] if row["claim_id"] == 2)["issue"] = "比较判断的前提有实质问题。"
+                    response.content = json.dumps(data)
+                    excerpt_context.append(items(content, "Read-only paragraph context"))
+            if "<Conditions to check>" in content:
+                calls.append(messages)
+                answer = {"omissions": [], "premise_issues": []}
+                if case != "correct_neighbor":
+                    assert "<Indexed source evidence>" in content
+                    source = int(next(n for n, url in re.findall(
+                        r'^Source (\d+): .*?"url": "([^"]+)"', content, re.M,
+                    ) if url == state["source_evidence"][0]["url"]))
+                    answer["premise_issues"] = [{
+                        "rejected_claim_id": 17 if case == "unknown_target" else 2, "claim_id": 1,
+                        "quote": premise + "错字" if case == "wrong_quote" else premise,
+                        "issue": "该前提把安装到 agent 的 skills 描述为外部编排层，改变了类型比较结论。",
+                        "source": {"source_id": source, "start_line": 1, "end_line": 2},
+                    }]
+                response.content = json.dumps(answer)
+            return response
+
+    model = PremiseReader()
+    result = asyncio.run(review_report(model, state, report))
+    assert not result["passed"] and "source_support" not in result and model.calls["whole"] == 0
+    assert model.calls["claim", 1] == model.calls["claim", 2] == 1  # Separate source batches.
+    if case == "error":
+        assert result["issue_claim_ids"] == [2, 1] and result["issues"][1].startswith("断言 1 ")
+        assert {row["claim_id"] for row in result["verified_claim_support"]} == set(range(1, 18)) - {1, 2}
+        retained = next(row for row in result["rejected_source_support"] if row["claim_id"] == 1)
+        assert retained["evidence"]
+        record = result["premise_issues"][0]
+        assert record["rejected_claim_id"] == 2 and record["claim_id"] == 1
+        assert report[record["start"]:record["end"]] == premise
+        assert record["claim_sha256"] == hashlib.sha256(premise.encode()).hexdigest()
+        assert source_excerpt(record["source"], {"sources": state["source_evidence"]})
+        assert len(calls) == 1 and not result.get("omission_scan_error")
+    else:
+        assert result["issue_claim_ids"] == [2] and not result.get("premise_issues")
+        assert 1 in {row["claim_id"] for row in result["verified_claim_support"]}
+        assert len(calls) == (1 if case == "correct_neighbor" else 2)
+        assert bool(result.get("omission_scan_error")) == (case != "correct_neighbor")
+    neighbors = excerpt_context[0]["2"]
+    assert (1 in {row["claim_id"] for row in neighbors}) == (case != "different_paragraph")
+    assert all(not {"evidence", "source", "passed"} & row.keys() for row in neighbors)
+    assert result["claim_context_version"] == 1
+
+
+def test_premise_planning_without_real_sources_cannot_invent_an_edit():
+    from deep_research.report_review import _plan_omissions
+
+    model = Reviewer()
+    claims = [{"claim_id": 1, "text": "第一条。"}, {"claim_id": 2, "text": "依赖前述结论。"}]
+    scan, _ = asyncio.run(_plan_omissions(
+        model, ReportReviewContext(), "第一条。依赖前述结论。", [], claims, [], {}, {},
+        findings=[{"claim_id": 2, "issue": "A specific rejection"}],
+    ))
+    assert not scan.premise_issues and not scan.omissions and not model.calls
+
+
+def test_excerpt_receipts_are_isolated_when_only_read_only_context_changes():
+    from deep_research.report_review import review_source_excerpts, source_anchor, SourcePassage
+
+    state, _ = material()
+    evidence = {"sources": state["source_evidence"]}
+    claim = {"claim_id": 2, "text": "对比结论 [1]。"}
+    support = [{"claim_id": 2, "evidence": [source_anchor(
+        SourcePassage(source_id=1, start_line=1, end_line=2), evidence, "", "stop",
+    )]}]
+    report = "前提原句 [1]。对比结论 [1]。"
+    cache, requests = {}, []
+
+    class ContextReader:
+        async def ainvoke(self, messages):
+            requests.append(messages)
+            return AIMessage(content=json.dumps({"checks": [{"claim_id": 2, "issue": ""}]}),
+                             response_metadata={"finish_reason": "stop"})
+
+    def run(text):
+        context = ReportReviewContext()
+        context.saved_step = lambda key, *value: cache.update({key: value[0]}) if value else cache.get(key)
+        return asyncio.run(review_source_excerpts(
+            ContextReader(), [claim], support, evidence, context, {"warnings": [], "suggestions": []}, report=text,
+        ))
+
+    assert not run(report) and not run(report) and len(requests) == 1
+    assert not run(report.replace("前提原句", "已改变前提")) and len(requests) == 2
+    assert items(requests[0][-1].content, "Claim source excerpts") == items(requests[1][-1].content, "Claim source excerpts")
+    assert items(requests[0][-1].content, "Read-only paragraph context") != items(requests[1][-1].content, "Read-only paragraph context")
+
+
+@pytest.mark.parametrize("prefix", [
+    "claim 2/5", "断言 2、5", "Claims 2 and 5", "断言2和断言5", "断言 2 与 5", "断言 2 以及 5",
+    "断言 2 与断言 5", "Claims 2 and claim #5", "断言2及断言5", "claim 2 & claim 5",
+])
+def test_grouped_issue_preserves_sibling_proof_and_local_repair(prefix):
+    from deep_research.report_repair import plan_claim_revision
+    from deep_research.report_review import review_record
+
+    class GroupedReader(Reviewer):
+        async def ainvoke(self, messages):
+            response = await super().ainvoke(messages)
+            content = messages[-1].content
+            if "<Indexed source evidence>" in content and "<Claims to check>" in content:
+                if items(content, "Claims to check")[0]["claim_id"] == 2:
+                    data = json.loads(response.content)
+                    data.update(passed=False, issues=[prefix + " 缺少条件"], issue_claim_ids=[2, 5])
+                    response.content = json.dumps(data)
+            return response
+
+    state, report = material()
+    result = asyncio.run(review_report(GroupedReader(), state, report))
+    assert not result["passed"] and result["issue_claim_ids"] == [2, 5]
+    assert result["issues"] == ["断言 2 缺少条件", "断言 5 缺少条件"]
+    assert {row["claim_id"] for row in result["verified_claim_support"]} == set(range(1, 18)) - {2, 5}
+    saved = review_record(report, "draft", {**result, "status": "completed"})
+    assert list(plan_claim_revision(state, report, saved).spans) == [2, 5]
+
+
+@pytest.mark.parametrize("prefix,ids", [
+    ("claim 2/6", [2, 5]), ("claim 2/5/6", [2, 5]), ("claim 2/5", [2, 99]),
+    ("claim 2/5", [2, 2]), ("claim 2/5 and claim 6", [2, 5]),
+    ("断言2与6", [2, 5]), ("断言2以及5及6", [2, 5]), ("claim 2 or 5", [2, 5]),
+    ("断言2至5", [2, 5]), ("Claim 2–5", [2, 5]), ("Claims 2 and 5 or 6", [2, 5]),
+])
+def test_ambiguous_grouped_issue_keeps_a_global_blocker(prefix, ids):
+    from deep_research.report_review import BatchDecision, _located_issues
+
+    claims = [{"claim_id": n, "text": "Claim text."} for n in (2, 5, 6)]
+    decision = BatchDecision(passed=False, issues=[prefix + " 缺少条件"], issue_claim_ids=ids)
+    assert 0 in _located_issues(decision, claims)
+
+
+@pytest.mark.parametrize("connector", ["与", "以及", "和", "及", "、", ",", "/", "&", "and"])
+def test_explicit_target_list_has_one_normalized_issue_per_exact_target(connector):
+    from deep_research.report_review import BatchDecision, _located_issues
+    from deep_research.report_repair import _target_ids
+
+    for targets in ([3, 11], [7, 12, 20]):
+        prefix = "断言 " + f" {connector} 断言 ".join(map(str, targets))
+        claim_rows = [{"claim_id": number, "text": "Reviewed original."} for number in [*targets, 30]]
+        decision = BatchDecision(passed=False, issues=[prefix + " 均遗漏实际例外。"], issue_claim_ids=list(targets))
+        assert _located_issues(decision, claim_rows) == list(targets)
+        assert decision.issues == [f"断言 {number} 均遗漏实际例外。" for number in targets]
+        assert _target_ids(decision.model_dump(), claim_rows) == list(targets)
+
+
+@pytest.mark.parametrize("reference", [
+    "（见 claims 4、13、43）", "(see Claims 4, 13 and 43)", "涉及断言4以及断言13及断言43，",
+])
+def test_shared_issue_locates_an_explicit_list_inside_the_complete_finding(reference):
+    from deep_research.report_review import BatchDecision, _located_issues
+    from deep_research.report_repair import _target_ids
+
+    claims = [{"claim_id": n, "text": "Reviewed original."} for n in (4, 13, 14, 23, 25, 27, 33, 43)]
+    before, after = "候选稿把独立实例描述为同一会话内的成员", "，但来源说明每个实例有自己的上下文；应保留独立实例这个限定。"
+    decision = BatchDecision(passed=False, issues=[before + reference + after], issue_claim_ids=[4, 13, 43])
+
+    assert _located_issues(decision, claims) == [4, 13, 43]
+    assert _target_ids(decision.model_dump(), claims) == [4, 13, 43]
+    assert all(before in issue and after in issue for issue in decision.issues)
+    assert all(issue.startswith(f"断言 {n} ") for n, issue in zip((4, 13, 43), decision.issues))
+
+
+@pytest.mark.parametrize("reference", [
+    "（见 claims 4、13、44）", "（见 claims 4、13、43、43）", "（见 claims 4、13、43 or 14）",
+    "（见 claims 4、13、43 至 44）", "（见 claims 4、13、43），另有 claim 14",
+    "（见 claims 4、13），再见 claims 13、43", "（见 claims 4–43）", "（见 claim 4）",
+])
+def test_shared_issue_with_ambiguous_embedded_targets_stays_blocked(reference):
+    from deep_research.report_review import BatchDecision, _located_issues
+
+    claims = [{"claim_id": n, "text": "Reviewed original."} for n in (4, 13, 14, 43, 44)]
+    decision = BatchDecision(passed=False, issues=["候选稿缺少限定" + reference], issue_claim_ids=[4, 13, 43])
+    assert 0 in _located_issues(decision, claims)
+
+
+def test_shared_omission_uses_only_explicit_same_version_target():
+    from deep_research.report_repair import plan_claim_revision
+    from deep_research.report_review import review_record
+
+    state, report = material()
+    approved = asyncio.run(review_report(Reviewer(), state, report))
+    decision = review_record(report, "draft", {
+        "status": "completed", "passed": False, "rejection_step": "consistency_review",
+        "issues": ["Missing prerequisite https://example.org/trial1"], "issue_claim_ids": [2, 4, 6],
+        "verified_claim_support": approved["source_support"], "source_conditions": approved["source_conditions"],
+    })
+    assert list(plan_claim_revision(state, report, decision).spans) == [4]
+    decision["source_conditions"][0]["source"]["body_sha256"] = "0" * 64
+    assert plan_claim_revision(state, report, decision) is None
+
+
 def test_stable_group_size_and_all_original_ids():
-    for size in range(9, 81):
+    for size in range(9, 161):
         rows = [{"claim_id": i, "text": f"sample [{i % 3 + 1}]"} for i in range(1, size+1)]
         groups = plan_batches(rows, {}, [], [])
         assert all((4 if size == 9 else 5) <= len(items) <= 8 for items, _ in groups)
         assert sorted(row["claim_id"] for items, _ in groups for row in items) == list(range(1, size+1))
-        assert len(groups) <= 10
+        assert len(groups) <= 20
 
 
 def test_round_timeout_closes_both_active_batches_and_does_not_start_the_queue(monkeypatch):
@@ -343,6 +680,7 @@ def test_completed_source_selection_is_saved_for_the_revised_draft_too():
     revised = report.replace("sample", "group")
     second_cache = {}
     context.saved_step = store(second_cache)
+    context.reads = context.read_limit - 3
     with pytest.raises(ReportReviewBudgetError):
         asyncio.run(review_report(model, state, revised))
     resumed = ReportReviewContext()
