@@ -107,11 +107,11 @@ export function executionMessage(receipt: SubmissionReceipt): string {
   if (receipt.status === 'rejected')
     return '此会话的提交发生冲突。请读取最新状态，或新建研究并保留当前记录。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'retry_report_review')
-    return '报告草稿已保存。可沿用已完成的研究结果，重试证据审核。'
+    return '报告稿件已保存。重新核验只审原稿，复用已完成的研究结果，不改写正文。剩余核验步骤会调用模型并按本轮配置计费。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'revise_report')
-    return '可按审核意见修订已保存的草稿并重新审核。将复用现有来源和笔记，无需重新检索。'
+    return '可按核验意见修订已保存的报告并重新核验。将复用现有来源和笔记，无需重新检索；会调用写作和核验模型，按本轮配置计费。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'add_report_evidence')
-    return '报告草稿已保存。可添加来源并重审原稿。'
+    return '报告稿件已保存。补充证据并核验会读取新来源，必要时修订正文；会调用检索及模型，按本轮配置计费。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'retry_report_generation')
     return '报告生成失败，研究笔记和来源已保存。可单独重试报告。'
   if (receipt.status !== 'interrupted') return ''

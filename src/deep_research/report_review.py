@@ -497,6 +497,72 @@ def _prepend_programmatic_issue(result, issue, count):
     result["passed"] = False
 
 
+def _append_located_issues(result, findings, count):
+    positions = _issue_positions(result, count)
+    pairs = list(findings)
+    result["issues"].extend(message for _, message in pairs)
+    result["issue_claim_ids"] = [*positions, *(cid for cid, _ in pairs)]
+
+
+def _verification_summary(report, result, claims, *, excluded_ids=(), findings=()):
+    """Describe validated support for this partition without making a release decision."""
+    if (type(result.get("passed")) is not bool or not claims or len(claims) > MAX_CLAIMS
+            or [claim["claim_id"] for claim in claims] != list(range(1, len(claims) + 1))):
+        return None
+    original = {claim["claim_id"]: claim for claim in report_claims(report)}
+    if set(original) != {claim["claim_id"] for claim in claims}:
+        return None
+    allowed = set(original)
+    proofs = [*result.get("source_support", []), *result.get("verified_claim_support", [])]
+    verified, excluded = set(), set(excluded_ids) & allowed
+    for item in proofs:
+        cid = item.get("claim_id")
+        if type(cid) is not int or cid not in allowed:
+            continue
+        semantic_hash = hashlib.sha256(claims[cid - 1]["text"].encode()).hexdigest()
+        original_hash = hashlib.sha256(original[cid]["text"].encode()).hexdigest()
+        if (item.get("claim_sha256") != semantic_hash
+                and not (item.get("group_sha256") == semantic_hash
+                         and item.get("claim_sha256") == original_hash)):
+            continue
+        if _author_note(item) or item.get("heading_for"):
+            excluded.add(cid)
+        elif not item.get("scope_candidate") and (item.get("evidence") or item.get("task_replies")):
+            # These anchors/replies were already checked by the current audit.
+            verified.add(cid)
+    pairs = [*findings, *zip(_issue_positions(result, len(claims)), result.get("issues", []))]
+    public, seen, blocked = [], set(), set()
+    for cid, message in pairs:
+        if type(cid) is not int or cid < 0 or cid not in allowed | {0} or not isinstance(message, str):
+            continue
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", message).strip()
+        text = re.sub(r"(?i)\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+)", "[已隐藏]", text)
+        text = re.sub(r"(?i)\b(?:api[_-]?key|access[_-]?token|password|secret)\s*[:=]\s*\S+",
+                      "[已隐藏]", text)[:1000]
+        if not text or (cid, text) in seen:
+            continue
+        seen.add((cid, text))
+        public.append({"claim_id": cid, "message": text})
+        if cid:
+            blocked.add(cid)
+    blocked.update(item["claim_id"] for item in result.get("rejected_source_support", [])
+                   if type(item.get("claim_id")) is int and item["claim_id"] in allowed)
+    blocked.update(item["claim_id"] for item in result.get("evidence_gaps", [])
+                   if type(item.get("claim_id")) is int and item["claim_id"] in allowed)
+    eligible = allowed - excluded
+    # A global refusal alone says nothing about how many individual claims
+    # were checked. Missing information must not become an invented zero.
+    if not eligible or not (verified or blocked):
+        return {"version": 1, "findings": public} if public else None
+    verified = verified & (eligible - blocked)
+    pending = eligible - verified
+    detailed = {item["claim_id"] for item in public}
+    public.extend({"claim_id": cid, "message": "该处尚缺充分核验依据。"}
+                  for cid in sorted(pending - detailed))
+    return {"version": 1, "eligible_ids": sorted(eligible), "verified_ids": sorted(verified),
+            "pending_ids": sorted(pending), "findings": public}
+
+
 def needs_programmatic_recheck(report, state, review):
     """Reaudit a stale program refusal without mutating its historical receipt."""
     issues = review.get("issues", [])
@@ -1290,7 +1356,7 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
     return rejected
 
 
-def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, verified_excerpts=None):
+def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, verified_excerpts=None, findings=None):
     """Bind the final review to literal quotes within the remaining read budget."""
     issues = []
     for item, record in zip(sorted(decision.support, key=lambda item: item.claim_id), support):
@@ -1319,6 +1385,8 @@ def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, ver
             start = source["text"].find(quote) if quote else -1
             if start < 0 or source["text"].find(quote, start + 1) != -1:
                 issues.append(f"断言 {item.claim_id} 核验的引文无法在所选原文中唯一定位。")
+                if findings is not None:
+                    findings.append((item.claim_id, issues[-1]))
                 break
             anchors.append(source_span(source, start, quote))
         if len(anchors) != len(record["evidence"]):
@@ -1331,6 +1399,8 @@ def bind_revised_excerpts(decision, support, evidence, rejected_excerpts, *, ver
             for anchor in anchors
         ):
             issues.append(f"断言 {item.claim_id} 仍仅使用前次核查判定不足的原文摘录。")
+            if findings is not None:
+                findings.append((item.claim_id, issues[-1]))
         record["evidence"] = anchors
     return issues
 
@@ -1486,7 +1556,9 @@ def _check_citation_labels(report, claims, result):
         if not refs or proof.get("task_replies"):
             continue
         if not refs <= labels.keys():
-            result["issues"].append(f"断言 {claim['claim_id']} 引用了来源表中不存在的编号。")
+            _append_located_issues(result, [
+                (claim["claim_id"], f"断言 {claim['claim_id']} 引用了来源表中不存在的编号。")
+            ], len(claims))
             result["passed"] = False
             continue
         matched = {normalized_url(anchor["url"]) for anchor in proof["evidence"]}
@@ -2036,13 +2108,9 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
                 extra["omission_scan_error"] = exc.diagnostics
             else:
                 for item in scan.omissions:
-                    if len(issues) >= 12:
-                        break
                     issues.append(f"条件 {item.condition_id} 未覆盖。{item.issue}")
                     positions.append(item.claim_id)
                 for item in scan.premise_issues:
-                    if len(issues) >= 12:
-                        break
                     # Keep the dependency separate from the normalized issue
                     # so legacy target checks cannot mistake its reference
                     # to the rejected claim for a second edit instruction.
@@ -2072,6 +2140,10 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
             view = next(views[i] for i, d in enumerate(decisions, 1)
                         if getattr(d, "supplemental_correction", None) is correction)
             extra["_correction_anchor"] = source_anchor(correction.source, view, "", "stop")
+        extra["_verification_findings"] = [*zip(positions, issues), *(
+            (gap.claim_id, "该处尚缺充分核验依据。")
+            for d in decisions for gap in d.evidence_gaps if gap.claim_id not in positions
+        )]
         fields = dict(passed=False, issues=issues[:12], issue_claim_ids=positions[:12],
                       warnings=_merge_notes(decisions, "warnings"), suggestions=_merge_notes(decisions, "suggestions"),
                       evidence_gaps=[gap for d in decisions for gap in d.evidence_gaps][:12])
@@ -2081,7 +2153,7 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
             extra["rejected_source_support"] = [item for item in proof if item["claim_id"] in rejected]
         if proof:
             extra["verified_claim_support"] = [item for item in proof if item["claim_id"] not in rejected
-                                               and (item["evidence"] or _author_note(item))]
+                                               and (item["evidence"] or item.get("task_replies") or _author_note(item))]
         return decision, "", "stop", [], extra
 
     # The final reader receives the actual claim -> source bindings. It must not
@@ -2444,6 +2516,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             raise ReportReviewFormatError(raw, finish_reason, ["invalid_evidence_gap"])
     result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction", "task_coverage"})
     result.update(extra)
+    complete_findings = result.pop("_verification_findings", [])
     if groups:
         result["review_batches"] = len(groups)
         if not decision.passed:
@@ -2454,7 +2527,8 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             # A later local repair still needs the proof chain for all
             # unaffected claims, including those verified on an earlier draft.
             verified = [*reused.values(), *result.get("verified_claim_support", []),
-                        *(item for item in batch_proof if item["evidence"] or _author_note(item))]
+                        *(item for item in batch_proof if item["evidence"] or item.get("task_replies")
+                          or _author_note(item))]
             if verified:
                 result["verified_claim_support"] = sorted(verified, key=lambda item: item["claim_id"])
     if repair:
@@ -2509,11 +2583,12 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         if unsupported:
             context.discard_step()
             result["passed"] = False
-            result["issues"].append(
+            issue = (
                 f"断言 {'、'.join(unsupported)} 缺少网页原文或已受理的用户补答支持。"
                 "请使用可核对的依据改写，或删去无依据的断言并明确仍缺少的信息。"
             )
-            result["issue_claim_ids"] = [int(unsupported[0])] if len(unsupported) == 1 else [0]
+            _append_located_issues(result, [(int(unsupported[0]) if len(unsupported) == 1 else 0, issue)], len(claims))
+            complete_findings.extend((int(cid), issue) for cid in unsupported)
     if grounded and result["passed"]:
         mixed = [
             str(item["claim_id"])
@@ -2524,11 +2599,13 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         ]
         if mixed:
             context.discard_step()
-            result["issues"].append(
+            issue = (
                 f"断言 {'、'.join(mixed)} 同时关联用户补答和网页。"
                 "用户独有事实须单独成句并注明来自用户补答，去掉该句的网页编号和链接；"
                 "公开事实另句引用网页。已分别写出的两类事实继续保留。"
             )
+            _append_located_issues(result, [(int(mixed[0]) if len(mixed) == 1 else 0, issue)], len(claims))
+            complete_findings.extend((int(cid), issue) for cid in mixed)
         if public_grounded and not mixed:
             scope_ids = {item["claim_id"] for item in support
                          if item.get("scope_candidate") or _author_note(item)}
@@ -2541,11 +2618,20 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                 # were checked by each batch before the consistency decision.
                 context.save_step()
             elif context.excerpts_reviewed and not any(item.get("scope_candidate") for item in fresh):
-                result["issues"].extend(bind_revised_excerpts(
+                excerpt_findings = []
+                bind_revised_excerpts(
                     decision, fresh, evidence, context.rejected_excerpts,
                     verified_excerpts={} if repair else context.verified_excerpts,
-                ))
-                result["issues"].extend(release_decision_excerpt_issues(claims, support, evidence).values())
+                    findings=excerpt_findings,
+                )
+                excerpt_findings.extend(release_decision_excerpt_issues(claims, support, evidence).items())
+                _append_located_issues(result, excerpt_findings, len(claims))
+                if excerpt_findings and not mixed:
+                    rejected_ids = {cid for cid, _ in excerpt_findings}
+                    result["verified_claim_support"] = [
+                        item for item in support if item["claim_id"] not in rejected_ids
+                        and (item["evidence"] or item.get("task_replies") or _author_note(item))
+                    ]
             else:
                 release_issues = release_decision_excerpt_issues(pending, fresh, evidence, complete=True)
                 context.save_step(checked=[item["claim_id"] for item in fresh if item.get("task_replies")])
@@ -2556,13 +2642,12 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                     item["claim_sha256"]: item["evidence"] for item in support
                     if item["evidence"] and not item.get("task_replies") and item["claim_id"] not in rejected
                 }
-                result["issues"].extend(rejected.values())
+                _append_located_issues(result, rejected.items(), len(claims))
                 if rejected:
                     if not mixed:
-                        result["issue_claim_ids"] = list(rejected)
                         result["verified_claim_support"] = [
                             item for item in support if item["claim_id"] not in rejected
-                            and (item["evidence"] or _author_note(item))
+                            and (item["evidence"] or item.get("task_replies") or _author_note(item))
                         ]
                     result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]
                     context.rejected_excerpts = {
@@ -2594,6 +2679,11 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
     if grounded and not report_citations_within_sources(
             report, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
         _prepend_programmatic_issue(result, REPORT_SOURCE_ISSUE, len(claims))
+    if grounded:
+        summary = _verification_summary(report, result, claims, excluded_ids=notes,
+                                        findings=complete_findings)
+        if summary is not None:
+            result["verification_summary"] = summary
     if not result["passed"]:
         positions = _issue_positions(result, len(claims))
         findings = list(zip(result["issues"], positions))[:12]

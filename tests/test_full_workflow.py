@@ -34,6 +34,7 @@ from deep_research.research_events import (
 )
 from deep_research.utils import format_search_output
 from deep_research.workflow_contract import extract_search_sources, merge_sources
+from tests.test_report_streaming import capture  # noqa: F401
 
 
 SOURCE = {"title": "Source A", "url": "https://example.com/research"}
@@ -803,7 +804,7 @@ def test_review_outcome_is_checkpointed_and_duplicate_turn_never_rewrites(harnes
                    "body_sha256": evidence[0]["body_sha256"], "start": 0, "end": len(evidence[0]["text"]),
                    "quote_sha256": hashlib.sha256(evidence[0]["text"].encode()).hexdigest()}}]
     full.review_report.side_effect = [
-        {"passed": False, "issues": ["Missing condition A"], "body_han_count": 0,
+        {"passed": accepted, "issues": [] if accepted else ["Missing condition A"], "body_han_count": 0,
          "body_han_bounds": [400, 650], "source_conditions": conditions},
         {"passed": accepted, "issues": [] if accepted else ["Still missing condition A"]},
     ]
@@ -811,31 +812,70 @@ def test_review_outcome_is_checkpointed_and_duplicate_turn_never_rewrites(harnes
     result = invoke(h.graph.ainvoke(payload, h.config))
     assert result["research_status"] == ("succeeded" if accepted else "partial")
     assert bool(result["final_report"]) == accepted
-    assert len(result["report_reviews"]) == 2
-    assert len({item["writing_attempt_id"] for item in result["report_reviews"]}) == 2
+    assert len(result["report_reviews"]) == 1
     if accepted:
         assert result["report_writing_attempt_id"] == result["report_reviews"][-1]["writing_attempt_id"]
-    assert full.review_report.await_count == h.writer.await_count == 2
+    assert full.review_report.await_count == h.writer.await_count == 1
     original_messages = h.writer.await_args_list[0].args[0]
-    revised_messages = h.writer.await_args_list[1].args[0]
     assert "1500–2500" not in original_messages[0].content
-    assert revised_messages[:-1] == original_messages
-    content = revised_messages[-1].content
-    feedback, _ = json.JSONDecoder().raw_decode(content[content.index('{"candidate":'):])
-    assert feedback["body_han_count"] == 0 and feedback["body_han_bounds"] == [400, 650]
-    assert feedback["target_body_han_count"] == 500 and feedback["preferred_net_change_han"] == 500
-    assert [{key: value for key, value in item.items() if key != "source_excerpt"}
-            for item in feedback["source_conditions"]] == conditions
-    assert feedback["source_conditions"][0]["source_excerpt"] == evidence[0]["text"]
     assert result["report_reviews"][0]["source_conditions"] == conditions
-    assert feedback["issues"] == ["Missing condition A"]
+    assert result["report_reviews"][0]["issues"] == ([] if accepted else ["Missing condition A"])
     again = invoke(h.graph.ainvoke(payload, h.config))
     assert again["report_reviews"] == result["report_reviews"]
-    assert full.review_report.await_count == h.writer.await_count == 2
+    assert full.review_report.await_count == h.writer.await_count == 1
+
+
+@pytest.mark.parametrize("outcome", ["passed", "rejected", "timeout"])
+def test_full_graph_delivers_body_while_review_waits_without_publishing(harness, capture, outcome):
+    from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+
+    with capture_source_evidence() as evidence:
+        record_source_evidence(SOURCE["url"], {"raw_content": "Only measured under condition A."})
+    harness.researcher.return_value["source_evidence"] = evidence
+    harness.config["configurable"]["thread_id"] = capture.identity.thread_id
+
+    async def check():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def audit(*args):
+            entered.set()
+            await release.wait()
+            if outcome == "timeout":
+                raise TimeoutError("private review failure")
+            return {"passed": outcome == "passed", "issues": [] if outcome == "passed" else ["Missing condition"]}
+
+        full.review_report.side_effect = audit
+        task = asyncio.create_task(harness.graph.ainvoke(
+            request("Compare measured findings", "research", "turn"), harness.config,
+        ))
+        try:
+            await asyncio.wait_for(entered.wait(), timeout=5)
+            assert not task.done()
+            finished = capture.events[-1]
+            assert finished["kind"] == "finished"
+            snapshot = await harness.graph.aget_state(harness.config)
+            assert snapshot.values["final_report"] == ""
+            assert snapshot.values["research_status"] == "running"
+            assert "final_report_generation" in snapshot.next
+            assert harness.writer.await_count == 1
+            release.set()
+            result = await task
+        finally:
+            release.set()
+            await task
+        assert result["research_status"] == ("succeeded" if outcome == "passed" else "partial")
+        assert bool(result["final_report"]) == (outcome == "passed")
+        assert len(result["report_reviews"]) == 1
+        assert full.review_report.await_count == harness.writer.await_count == 1
+        assert not any(event["kind"] == "failed" for event in capture.events)
+        assert result["report_reviews"][0]["report_sha256"] == finished["sha256"]
+        assert capture.journal.read(capture.identity)["sealed"]
+
+    asyncio.run(check())
 
 
 @pytest.mark.parametrize("progress", [True, False])
-def test_second_targeted_revision_only_after_progress(harness, progress):
+def test_initial_rejection_does_not_use_remaining_revision_budget(harness, progress):
     from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 
     h = harness
@@ -849,20 +889,16 @@ def test_second_targeted_revision_only_after_progress(harness, progress):
         {"passed": True, "issues": []},
     ]
     result = invoke(h.graph.ainvoke(request("Compare A and B", "revision", "turn"), h.config))
-    assert result["research_status"] == ("succeeded" if progress else "partial")
-    assert result["final_report"] == ("Verified" if progress else "")
-    assert h.writer.await_count == full.review_report.await_count == (3 if progress else 2)
+    assert result["research_status"] == "partial"
+    assert result["final_report"] == ""
+    assert h.writer.await_count == full.review_report.await_count == 1
     assert len({r["writing_attempt_id"] for r in result["report_reviews"]}) == h.writer.await_count
-    if progress:
-        messages = h.writer.await_args.args[0]
-        assert "Missing B" in messages[-1].content and "Missing A" not in messages[-1].content
-        assert "A and B are optional." in messages[1].content
-        assert "条件性建议" in messages[-1].content
+    assert result["report_reviews"][0]["issues"] == ["Missing A", "Missing B"]
     h.researcher.assert_awaited_once()
 
 
 @pytest.mark.parametrize("mode", ["suggestion", "improved", "warning", "rejected", "unavailable", "generation", "url"])
-def test_only_publish_a_fully_approved_version_when_a_minor_edit_fails(harness, mode):
+def test_warnings_and_suggestions_preserve_first_approved_draft_without_optimization(harness, mode):
     from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 
     with capture_source_evidence() as records:
@@ -882,20 +918,17 @@ def test_only_publish_a_fully_approved_version_when_a_minor_edit_fails(harness, 
         RuntimeError("Writer unavailable") if mode == "generation" else AIMessage(content=revised),
     ]
     result = invoke(harness.graph.ainvoke(request("Check result", "minor", "turn"), harness.config))
-    improved = mode in {"improved", "warning"}
     assert result["research_status"] == "succeeded" and not result["research_errors"]
-    assert result["final_report"] == (revised if improved else "Approved draft")
-    owned = result["report_reviews"][1 if improved else 0]
+    assert result["final_report"] == "Approved draft"
+    assert len(result["report_reviews"]) == 1
+    owned = result["report_reviews"][0]
     assert owned["passed"] and owned["writing_attempt_id"] == result["report_writing_attempt_id"]
     assert owned["report_sha256"] == hashlib.sha256(result["final_report"].encode()).hexdigest()
-    assert harness.writer.await_count == (1 if mode == "suggestion" else 2)
-    assert full.review_report.await_count == (1 if mode in {"suggestion", "generation"} else 2)
-    if mode != "suggestion":
-        instruction = harness.writer.await_args_list[1].args[0][-1].content
-        assert "Check label" in instruction and "More history" not in instruction
+    assert owned["warnings"] == first["warnings"] and owned["suggestions"] == first["suggestions"]
+    assert harness.writer.await_count == full.review_report.await_count == 1
 
 
-def test_empty_claim_support_revises_draft_before_publication(harness):
+def test_empty_claim_support_preserves_first_draft_and_blocks_publication(harness):
     from deep_research.report_review import review_report
     from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 
@@ -925,13 +958,12 @@ def test_empty_claim_support_revises_draft_before_publication(harness):
 
     result = invoke(h.graph.ainvoke(request("Check the measured condition", "review", "turn"), h.config))
 
-    assert result["research_status"] == "succeeded", result["report_reviews"]
-    assert result["final_report"] == supported + citation
-    first, revised = result["report_reviews"]
+    assert result["research_status"] == "partial", result["report_reviews"]
+    assert result["final_report"] == ""
+    first, = result["report_reviews"]
     assert first["passed"] is False and "断言 2 缺少网页原文" in first["issues"][0]
-    assert revised["passed"] is True and len(revised["source_support"]) == 1
-    assert "断言 2 缺少网页原文" in h.writer.await_args_list[3].args[0][-1].content
-    assert h.writer.await_count == 6
+    assert first["report_sha256"] == hashlib.sha256((supported + " " + unsupported + citation).encode()).hexdigest()
+    assert h.writer.await_count == 3  # one draft, conditions and the same-draft claim audit
     h.researcher.assert_awaited_once()
 
 
@@ -955,7 +987,7 @@ def test_invalid_review_persists_safe_diagnostics_without_committing_or_regenera
     assert full.review_report.await_count == h.writer.await_count == 1
 
 
-def test_revised_report_budget_failure_retains_results_and_safe_diagnostics(harness):
+def test_initial_report_budget_failure_retains_results_and_safe_diagnostics(harness):
     from deep_research.report_review import ReportReviewBudgetError
     from deep_research.source_evidence import capture_source_evidence, record_source_evidence
 
@@ -968,16 +1000,15 @@ def test_revised_report_budget_failure_retains_results_and_safe_diagnostics(harn
     h.writer.side_effect = [AIMessage(content=original), AIMessage(content=revised)]
     error = ReportReviewBudgetError("total_requests", limit=12, used=12,
                                    review_step="claim_review", requests=12)
-    full.review_report.side_effect = [{"passed": False, "issues": ["Missing condition A"]}, error]
+    full.review_report.side_effect = error
     result = invoke(h.graph.ainvoke(request("Check condition A", "budget", "turn"), h.config))
     assert result["research_status"] == "partial" and result["final_report"] == ""
     assert result["notes"] and result["sources"] == [SOURCE] and result["source_evidence"] == evidence
-    first, last = result["report_reviews"]
-    assert first["passed"] is False
+    last, = result["report_reviews"]
     assert last["status"] == "unavailable" and last["error_type"] == "ReportReviewBudgetError"
     assert last["diagnostics"] == error.diagnostics
-    assert last["report_sha256"] == hashlib.sha256(revised.encode()).hexdigest()
-    assert h.writer.await_count == full.review_report.await_count == 2
+    assert last["report_sha256"] == hashlib.sha256(original.encode()).hexdigest()
+    assert h.writer.await_count == full.review_report.await_count == 1
     h.researcher.assert_awaited_once()
 
 
@@ -1028,6 +1059,69 @@ def test_budget_recovery_audits_saved_revised_draft_without_generation(harness, 
     assert full.review_report.await_args.args[1]["_report_review_context"].requests == 0
     h.writer.assert_not_awaited()
     h.researcher.assert_not_awaited()
+    full.review_report.assert_awaited_once()
+
+
+@pytest.mark.parametrize("new_correction", [False, True])
+def test_same_draft_review_cannot_authorize_writing_after_a_new_rejection(harness, capture, monkeypatch, new_correction):
+    from deep_research.report_review import review_record
+    from tests.test_report_repair import DRAFT, material
+
+    source = material()["source_evidence"][0]
+    correction = {"claim_id": 1, "claim_sha256": "1" * 64,
+                  "source": {key: source[key] for key in ("url", "body_sha256", "start", "end")}}
+    previous = review_record(DRAFT, "old", {
+        "status": "unavailable", "error_type": "ReportReviewRequestError",
+        **({"required_supplemental_correction": correction} if new_correction else {}),
+    })
+    state = {**material(), **capture.state, "research_status": "partial", "research_phase": "writing",
+             "supervisor_status": "completed", "report_reviews": [previous], "notes": ["Saved notes"]}
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: DRAFT)
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: lambda *_: None)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.return_value = {"passed": False, "issues": ["Still unverified"], "issue_claim_ids": [1],
+                                     **({"supplemental_correction": correction} if new_correction else {})}
+    result = invoke(full.retry_report_review(
+        state, capture.identity.thread_id, {"run_id": "original", "attempt_id": "start"},
+        {"run_id": capture.identity.run_id},
+    ))
+    assert result["research_status"] == "partial" and not result.get("final_report")
+    assert len(result["report_reviews"]) == 2
+    assert result["report_reviews"][0] == previous
+    assert result["report_reviews"][-1]["report_sha256"] == previous["report_sha256"]
+    assert [event["kind"] for event in capture.events] == ["started", "delta", "finished"]
+    harness.writer.assert_not_awaited()
+    harness.researcher.assert_not_awaited()
+    full.review_report.assert_awaited_once()
+
+
+def test_supplemental_proof_rejection_keeps_global_issue_and_summary_paired(harness, capture, monkeypatch):
+    from deep_research.report_review import review_record
+    from tests.test_report_repair import DRAFT, material
+
+    source = material()["source_evidence"][0]
+    correction = {"claim_id": 1, "claim_sha256": "1" * 64,
+                  "source": {key: source[key] for key in ("url", "body_sha256", "start", "end")}}
+    previous = review_record(DRAFT, "old", {"status": "unavailable", "error_type": "ReportReviewRequestError",
+                                           "required_supplemental_correction": correction})
+    state = {**material(), **capture.state, "research_status": "partial", "research_phase": "writing",
+             "supervisor_status": "completed", "report_reviews": [previous], "notes": ["Saved notes"]}
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: DRAFT)
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: lambda *_: None)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.return_value = {"passed": True, "issues": [], "source_support": [], "issue_claim_ids": [],
+                                     "verification_summary": {"version": 1, "eligible_ids": [1], "verified_ids": [1],
+                                                              "pending_ids": [], "findings": []}}
+    result = invoke(full.retry_report_review(
+        state, capture.identity.thread_id, {"run_id": "original", "attempt_id": "start"},
+        {"run_id": capture.identity.run_id},
+    ))
+    latest = result["report_reviews"][-1]
+    assert result["research_status"] == "partial" and not result.get("final_report")
+    assert latest["passed"] is False and latest["issue_claim_ids"] == [0]
+    assert latest["verification_summary"]["findings"] == [{"claim_id": 0, "message": latest["issues"][0]}]
+    assert latest["verification_summary"]["verified_ids"] == [1]
+    harness.writer.assert_not_awaited()
     full.review_report.assert_awaited_once()
 
 
@@ -1110,7 +1204,7 @@ def test_explicit_revision_reuses_saved_draft_and_audits_new_text(harness, monke
     harness.researcher.assert_not_awaited()
 
 
-def test_automatic_claim_edit_rechecks_unverified_text_and_ignores_minor_rewrites(harness):
+def test_explicit_claim_edit_rechecks_unverified_text_and_ignores_minor_rewrites(harness, monkeypatch):
     from deep_research.report_review import review_report
     from tests.test_report_repair import DRAFT, FIX, UPDATED, accepted, answer, edits, material
     from tests.test_report_review_support import excerpt_checks, selection_payload
@@ -1126,6 +1220,16 @@ def test_automatic_claim_edit_rechecks_unverified_text_and_ignores_minor_rewrite
         answer({**accepted([1, 2]), "warnings": ["可改进措辞"]}), excerpt_checks(1, 2),
     ]
     result = invoke(h.graph.ainvoke(request("Check permissions", "repair", "turn"), h.config))
+    assert result["research_status"] == "partial" and result["final_report"] == ""
+    assert h.writer.await_count == 3  # initial writing and verification, without semantic editing
+    saved = {}
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: (
+        lambda key, value=None: saved.setdefault(key, value) if value is not None else saved.get(key)
+    ))
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: DRAFT)
+    result = invoke(full.retry_report_review(
+        result, "thread", {"run_id": "original", "attempt_id": "start"}, {"run_id": "revision"},
+    ))
     assert result["research_status"] == "succeeded" and result["final_report"] == UPDATED
     first, last = result["report_reviews"]
     assert last["revision_of_report_sha256"] == first["report_sha256"]

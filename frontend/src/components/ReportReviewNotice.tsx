@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import type { LiveResearch, ReportReview } from '../data/liveSchema'
+import type { LiveResearch, LiveThread, ReportReview } from '../data/liveSchema'
 import { reportDigest } from '../data/reportDigest'
 import { reasons, reviewTimeouts } from '../data/activityEvents'
 import { ReviewProgress } from './ReviewProgress'
+import { useReportDelivery } from '../state/useReportDelivery'
 import './reportReviewNotice.css'
 
 const repairFailureReasons: Partial<Record<string, string>> = {
@@ -92,8 +93,16 @@ function PublishedFeedback({ report, review }: { report: string; review: ReportR
   )
 }
 
-export function ReportReviewNotice({ research }: { research: LiveResearch }) {
+export function ReportReviewNotice({
+  research,
+  thread,
+}: {
+  research: LiveResearch
+  thread?: LiveThread
+}) {
+  const delivery = useReportDelivery(research, thread)
   if (research.status === 'running') return <ReviewProgress research={research} />
+  if (delivery) return null
   const published = research.reportReview
   if (
     research.report &&
@@ -146,7 +155,7 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
       data-review-status={review.status}
       aria-label="报告审核结果"
     >
-      <h3>{unavailable ? '报告已生成，审核暂未完成' : '报告审核未通过'}</h3>
+      <h3>{unavailable ? '核验暂未完成' : '报告审核未通过'}</h3>
       <p>{reason}研究材料和草稿已保留。</p>
       {review.status === 'completed' && !review.passed && (
         <>
@@ -169,7 +178,7 @@ export function ReportReviewNotice({ research }: { research: LiveResearch }) {
       {unavailable && research.execution?.recovery.allowed && (
         <p>
           {research.execution.recovery.reason === 'retry_report_review'
-            ? '可使用“重试审核”继续核验已保存的报告，已保存且输入一致的步骤会自动复用。'
+            ? '可使用“重新核验”继续核验已保存的报告，已保存且输入一致的步骤会自动复用。'
             : '可通过当前恢复入口继续处理。'}
         </p>
       )}

@@ -40,7 +40,7 @@ from deep_research.submission_journal import (
 )
 from deep_research.run_configuration import configured_node, selected_model
 from deep_research.report_streaming import (
-    OptionalRevision, ReportGenerationError, ReportRecorder, load_report_candidate, restore_writer_ranges,
+    ReportGenerationError, ReportRecorder, load_report_candidate, restore_writer_ranges,
     stream_final_report, write_report_draft,
 )
 from deep_research.source_evidence import (
@@ -466,22 +466,11 @@ async def final_report_generation(state: AgentState):
                 if not report_citations_within_sources(
                         candidate, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
                     raise ValueError("Report cites a source that was not consumed")
-                if (decision.get("warnings") and not report_state.get("_claim_repair") and len(reviews) < 3
-                        and not any(item.get("passed") for item in reviews[:-1])
-                        and can_verify_revision(report_state, candidate, reviews[-1])):
-                    return OptionalRevision(revision_messages(writing_messages, candidate, decision, state))
                 return None
-            if len(reviews) >= 3:
-                raise ValueError("Report revision limit reached")
-            repair = next_revision(report_state, candidate, reviews[-1],
-                                   previous=reviews[-2] if len(reviews) > 1 else None)
-            if repair:
-                repair.bind(report_state)
-                return repair
-            report_state.pop("_claim_repair", None)
-            if len(reviews) > 1:
-                return targeted_revision(report_state, candidate, decision)
-            return revision_messages(writing_messages, candidate, decision, state)
+            # None authorizes publication in stream_final_report. A completed
+            # rejected draft remains available in its journal, but may only be
+            # changed by an explicitly accepted revision or evidence request.
+            raise ValueError("Completed report has unverified findings")
 
         report, report_identity = await stream_final_report(
             selected_writer, writing_messages, report_state,
@@ -505,7 +494,7 @@ async def final_report_generation(state: AgentState):
                 research_error(
                     "report_generation_failed" if generation_failed and not reviews else "report_failed",
                     "最终报告生成失败，已保留研究笔记和来源。" if not reviews else
-                    "报告尚未通过完整核验，已保留可回读的草稿、研究笔记和来源。",
+                    "报告尚未通过完整核验，已保留完整正文、研究笔记和来源。",
                     "final_report_generation",
                 ),
             ],
@@ -613,6 +602,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
     recorder = ReportRecorder.create(state)
     recorder.start()
     published = False
+    draft_complete = False
     reviews = list(state["report_reviews"])
     context = ReportReviewContext()
     original_sha = previous.get("revision_of_report_sha256") or previous["report_sha256"]
@@ -667,7 +657,21 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 for item in decision.get("source_support", [])
             ):
                 decision["passed"] = False
-                decision["issues"].append("修订后的断言未绑定相应的补充来源。")
+                message = "修订后的断言未绑定相应的补充来源。"
+                issues = decision.get("issues", [])
+                issue_ids = decision.get("issue_claim_ids", [])
+                if len(issue_ids) != len(issues):
+                    issue_ids = [0] * len(issues)
+                decision["issues"] = [*issues, message][:12]
+                decision["issue_claim_ids"] = [*issue_ids, 0][:12]
+                if isinstance(decision.get("verification_summary"), dict):
+                    summary = dict(decision["verification_summary"])
+                    findings = list(summary.get("findings", []))
+                    finding = {"claim_id": 0, "message": message}
+                    if finding not in findings:
+                        findings.append(finding)
+                    summary["findings"] = findings
+                    decision["verification_summary"] = summary
         reviews.append(review_record(report, recorder.writing_attempt_id, {
             "status": "completed", **decision,
             **({"revision_of_report_sha256": revision_parent["report_sha256"]}
@@ -681,13 +685,16 @@ async def retry_report_review(state, thread_id, parent, attempt):
     try:
         recorder.delta(candidate)
         recorder.emit("finished", sha256=previous["report_sha256"])
+        draft_complete = True
         writer = selected_model("FINAL_REPORT", writer_model)
         decision = previous if manual and not reparse else await audit(
             candidate, supplement=attempt.get("supplemental_evidence"), correction=correction_for_revision,
         )
         first_decision = revision_parent = decision
         correction = decision.get("supplemental_correction")
-        revision_limit = 2 if manual else (1 if correction else 0)
+        # A fresh same-draft review cannot grant permission to change the text.
+        # Only the accepted supplement operation also authorizes its correction.
+        revision_limit = 2 if manual else (1 if correction and attempt.get("supplemental_evidence") else 0)
         for revision in range(revision_limit):
             if decision["passed"] or (revision and (writer_requests != 1 or not repair)):
                 break
@@ -711,6 +718,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
             if revision:
                 prefix += ":remaining"
             recorder.start()
+            draft_complete = False
             if saved := steps(prefix + ":finished"):
                 revised = saved["report"]
                 writer_requests = saved.get("writer_requests", 2)
@@ -778,6 +786,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
                     repair.bind(report_state)
             candidate = revised
             recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
+            draft_complete = True
             failure_target = "revision_review"
             decision = await audit(candidate, correction=correction)
         if decision["passed"] and report_citations_within_sources(
@@ -818,7 +827,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewBudgetError, ReportReviewFormatError, ReportReviewRequestError, InvalidClaimRepair)) else {}),
             }))
     finally:
-        if not published:
+        if not published and not draft_complete:
             recorder.emit("failed")
         recorder.close()
     return {"research_status": "partial", "research_phase": "writing", "report_reviews": reviews}

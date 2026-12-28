@@ -355,8 +355,8 @@ async def read_report_draft(model, messages, recorder, first_text, announce):
         if is_grok_model(model):
             if not finish_reason:
                 raise IncompleteModelStream("Report stream ended without a finish reason")
-            if finish_reason != success:
-                raise ValueError("Report stream did not complete successfully")
+        if finish_reason and finish_reason != success:
+            raise ValueError("Report stream did not complete successfully")
         accept(public.feed("", final=True))
         report = "".join(parts).strip()
         if repair:
@@ -411,11 +411,52 @@ async def _generate_draft(model, messages, recorder, attempts, remaining):
                 return report, attempt.retry_state.attempt_number
 
 
-async def stream_final_report(model, messages, state, *, review=None, writing_step=None):
-    """Bound application attempts across the initial draft and any revision.
+def completed_writer_receipt(step, state, targets, writing_attempts):
+    """Read an immutable completed chain without generating another version.
+
+    Older runs may have saved semantic revisions before the policy changed.
+    Their accepted input digest and contiguous receipt chain still own those
+    completed drafts; resuming must not regress to the first version or write
+    the same revision again.
+    """
+    receipts = [step(index) for index in range(3)]
+    parent_sha, generated, remaining, latest = None, 0, REPORT_TOTAL, None
+    missing = False
+    for index, saved in enumerate(receipts):
+        if saved is None:
+            missing = True
+            continue
+        if missing or not isinstance(saved, dict):
+            raise SubmissionConflict("report_revision_changed")
+        report = saved.get("report")
+        repaired = saved.get("repaired_claim_ids")
+        if (not isinstance(report, str) or len(report) > MAX_REPORT_CHARS
+                or not is_research_note(report)
+                or saved.get("parent_sha256") != parent_sha
+                or hashlib.sha256(report.encode()).hexdigest() != saved.get("sha256")
+                or not isinstance(repaired, list)
+                or any(type(item) is not int or not 1 <= item <= 160 for item in repaired)
+                or len(set(repaired)) != len(repaired)
+                or (index == 0 and repaired != targets)
+                or type(saved.get("generated")) is not int
+                or not generated < saved["generated"] <= writing_attempts
+                or type(saved.get("remaining")) not in {int, float}
+                or not 0 <= saved["remaining"] <= remaining):
+            raise SubmissionConflict("report_revision_changed")
+        restore_writer_ranges(state, saved)
+        parent_sha, generated, remaining, latest = (
+            saved["sha256"], saved["generated"], saved["remaining"], saved,
+        )
+    return latest
+
+
+async def stream_final_report(model, messages, state, *, review=None, writing_step=None, allow_revision=False):
+    """Bound transport attempts and review the first completed draft.
 
     RunnableRetry deliberately does not retry streams. Each replay of the
     generation therefore gets its own UUID here, including midstream failures.
+    The legacy revision engine is reserved for explicitly authorized callers;
+    ordinary generation and retry-generation never enable it.
     """
     recorder = ReportRecorder.create(state)
     generated = 0
@@ -427,17 +468,18 @@ async def stream_final_report(model, messages, state, *, review=None, writing_st
     approved = None
     parent_sha = None
     try:
-        for revision in range(3):
+        for revision in range(3 if allow_revision else 1):
             if remaining <= 0 or generated >= writing_attempts:
                 raise ReportGenerationError("Writing budget exhausted before revision")
             attempts = 1 if approved else writing_attempts - generated
             try:
                 repair = messages if isinstance(messages, ClaimRevision) else None
                 targets = list(repair.spans) if repair else []
-                saved = writing_step(revision) if writing_step else None
+                saved = (writing_step(revision) if allow_revision else
+                         completed_writer_receipt(writing_step, state, targets, writing_attempts)) if writing_step else None
                 if saved is not None:
                     report = saved["report"]
-                    if (saved["parent_sha256"] != parent_sha or saved["repaired_claim_ids"] != targets
+                    if allow_revision and (saved["parent_sha256"] != parent_sha or saved["repaired_claim_ids"] != targets
                             or len(report) > MAX_REPORT_CHARS or not is_research_note(report)
                             or hashlib.sha256(report.encode()).hexdigest() != saved["sha256"]
                             or not generated < saved["generated"] <= generated + attempts
@@ -477,6 +519,8 @@ async def stream_final_report(model, messages, state, *, review=None, writing_st
             }
             try:
                 revised_messages = await review(report, recorder.writing_attempt_id) if review else None
+                if not allow_revision and revised_messages is not None:
+                    raise ValueError("Completed report requires explicit revision before publication")
                 if isinstance(revised_messages, OptionalRevision):
                     if approved or revision == 2 or generated >= writing_attempts or remaining <= 0:
                         return current
@@ -489,7 +533,9 @@ async def stream_final_report(model, messages, state, *, review=None, writing_st
                 ):
                     raise ValueError("Report failed review within the available writing budget")
             except BaseException:
-                recorder.emit("failed")
+                # The finished Markdown remains complete if its verification
+                # fails, times out or is cancelled. Only generation failures
+                # above emit a writer-failed event.
                 raise
             if revised_messages is None:
                 return current

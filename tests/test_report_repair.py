@@ -284,7 +284,7 @@ def test_only_merged_markdown_reaches_report_journal(capture, bad):
     async def review(report, _):
         return plan if report == DRAFT else None
 
-    run = stream_final_report(SimpleNamespace(astream=stream), [], capture.state, review=review)
+    run = stream_final_report(SimpleNamespace(astream=stream), [], capture.state, review=review, allow_revision=True)
     if bad:
         with pytest.raises(InvalidClaimRepair):
             asyncio.run(run)

@@ -224,7 +224,8 @@ test('report review shows independent live steps and restores the same counters 
   const refresh = page.getByRole('button', { name: '刷新状态', exact: true })
   await refresh.click()
   const progress = page.getByTestId('review-progress')
-  await expect(progress).toContainText('已核验断言 6/17')
+  await expect(progress).toContainText('已处理断言 6/17')
+  await expect(progress).toContainText('处理进度包含待核实断言')
   await expect(progress).toContainText('来源条件提取 · 已复用')
   await expect(progress).toContainText('引用证据复核 · 第 2/3 批')
   await expect(progress).toContainText('报告断言核验 · 第 3/3 批')
@@ -232,7 +233,7 @@ test('report review shows independent live steps and restores the same counters 
   await expect(progress).toContainText('有效输出 3,246 字符')
   await expect(progress).toContainText('最近数据')
   await page.reload()
-  await expect(progress).toContainText('已核验断言 6/17')
+  await expect(progress).toContainText('已处理断言 6/17')
   await expect(progress.getByRole('listitem')).toHaveCount(3)
   sealed = true
   fake.change({ research_status: 'partial', research_phase: 'writing' }, 'success')

@@ -692,3 +692,64 @@ def test_completed_source_selection_is_saved_for_the_revised_draft_too():
     result = asyncio.run(review_report(approved, {**state, "_report_review_context": resumed}, revised))
     assert result["passed"] and approved.calls["selection"] == 0
     assert result["review_requests"] == 4
+
+
+@pytest.mark.parametrize("count,pending,excerpt_only", [
+    (107, {20, 40, 51, 52, 61, 65, 70, 74, 77, 82, 85, 90, 106}, 77),
+    (23, {3, 8, 19, 22}, 8),
+])
+def test_verification_summary_keeps_all_pending_claims_before_compatibility_truncation(count, pending, excerpt_only):
+    class SummaryReader(Reviewer):
+        async def ainvoke(self, messages):
+            content = messages[-1].content
+            if "<Indexed source evidence>" in content and "<Claims to check>" in content:
+                group = items(content, "Claims to check")
+                self.calls["claim", group[0]["claim_id"]] += 1
+                visible = re.findall(r'^Source (\d+): ', content, re.M)
+                assert len(group) <= 8 and visible
+                passage = {"source_id": int(visible[0]), "start_line": 1, "end_line": 2}
+                data = {"passed": True, "issues": [], "support": [
+                    {"claim_id": claim["claim_id"], "evidence": [passage]} for claim in group
+                ]}
+                ids = [claim["claim_id"] for claim in group
+                       if claim["claim_id"] in pending - {excerpt_only}]
+                if ids:
+                    data.update(passed=False, issues=[f"断言 {cid} 的计费周期缺少依据。" for cid in ids],
+                                issue_claim_ids=ids)
+            elif "<Claim source excerpts>" in content:
+                group = items(content, "Claim source excerpts")
+                self.calls["excerpt", group[0]["claim_id"]] += 1
+                data = {"checks": [{"claim_id": item["claim_id"], "issue":
+                                   "该摘录尚未给出完整的适用条件。" if item["claim_id"] == excerpt_only else ""}
+                                  for item in group]}
+            else:
+                return await super().ainvoke(messages)
+            return AIMessage(content=json.dumps(data), response_metadata={"status": "completed"})
+
+    state, report = material(count)
+    model = SummaryReader()
+    result = asyncio.run(review_report(model, state, report))
+    summary = result["verification_summary"]
+    assert not result["passed"] and "source_support" not in result
+    assert len(result["issues"]) == len(result["issue_claim_ids"]) == min(12, len(pending))
+    assert summary["eligible_ids"] == list(range(1, count + 1))
+    assert summary["verified_ids"] == sorted(set(range(1, count + 1)) - pending)
+    assert summary["pending_ids"] == sorted(pending)
+    assert {item["claim_id"] for item in summary["findings"]} == pending
+    assert any(item["claim_id"] == excerpt_only for item in summary["findings"])
+    assert all(0 < len(item["message"]) <= 1000 for item in summary["findings"])
+    assert "_verification_findings" not in result and model.calls["whole"] == 0
+    from deep_research.report_review import review_record
+    serialized = json.loads(json.dumps(review_record(report, "saved-writing-attempt", {
+        "status": "completed", **result,
+    })))
+    assert serialized["verification_summary"] == summary and not serialized["passed"]
+
+
+def test_whole_report_refusal_does_not_become_pass_when_all_individual_claims_are_verified():
+    state, report = material(17)
+    result = asyncio.run(review_report(Reviewer("whole"), state, report))
+    summary = result["verification_summary"]
+    assert not result["passed"] and result["rejection_step"] == "consistency_review"
+    assert summary["verified_ids"] == list(range(1, 18)) and summary["pending_ids"] == []
+    assert summary["findings"] == [{"claim_id": 0, "message": "Contradictory conclusions"}]

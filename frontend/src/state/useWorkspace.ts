@@ -421,14 +421,17 @@ function reducer(state: Workspace, action: Action): Workspace {
     }
     case 'live-report-events': {
       const target = state.threads.find((item) => item.id === action.threadId)
-      const existing = target?.live?.researches.at(-1)
+      const existing = target?.live?.researches.find(
+        (research) => research.id === action.researchId,
+      )
       if (
         !target?.live ||
         target.live.serverUrl !== action.serverUrl ||
         !existing ||
         existing.id !== action.researchId ||
         existing.turns.at(-1)?.id !== action.turnId ||
-        existing.turns.at(-1)?.runId !== action.runId
+        (existing.turns.at(-1)?.runId !== action.runId &&
+          !existing.execution?.attempts.some((attempt) => attempt.run_id === action.runId))
       )
         return state
       const reportStreams = mergeReportEvents(
@@ -437,6 +440,7 @@ function reducer(state: Workspace, action: Action): Workspace {
         action.events,
         action.cursor,
         action.replay,
+        action.runId,
       )
       if (reportStreams === existing.reportStreams) return state
       return update({

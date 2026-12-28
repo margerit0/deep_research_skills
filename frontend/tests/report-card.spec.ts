@@ -265,20 +265,44 @@ test('card: saved review metadata cannot annotate a changed report or a mismatch
   await expect(card.locator('[data-reviewed]')).toHaveCount(0)
 })
 
-test('card: copy and download hand over the original Markdown', async ({ page, context }) => {
+test('card: unverified copy and download include a notice and the complete original Markdown', async ({
+  page,
+  context,
+}) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
   const card = await finishWith(page, longReport)
   await card.getByRole('button', { name: '复制 Markdown' }).click()
   await expect(card.getByRole('button', { name: '已复制' })).toBeVisible()
   // The Windows clipboard reads text back with CRLF line endings.
   const copied = await page.evaluate(() => navigator.clipboard.readText())
-  expect(copied.replace(/\r\n/g, '\n')).toBe(longReport)
+  const exported = copied.replace(/\r\n/g, '\n')
+  expect(exported).toContain('核验提示')
+  expect(exported).toContain('暂无核验记录')
+  expect(exported.endsWith(longReport)).toBe(true)
+  expect(exported).not.toMatch(/#verification-claim-|#reviewed-|writing_attempt|report_sha256/)
   const [download] = await Promise.all([
     page.waitForEvent('download'),
     card.getByRole('button', { name: '下载 Markdown' }).click(),
   ])
   expect(download.suggestedFilename()).toBe('长篇研究报告.md')
-  expect(readFileSync(await download.path(), 'utf8')).toBe(longReport)
+  expect(readFileSync(await download.path(), 'utf8')).toBe(exported)
+})
+
+test('card: a matching passed publication exports the original without a notice', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const card = await finishWith(page, reviewedMarkdown, { review, sources: [acceptedSource] })
+  await expect(card.getByTestId('report-verification')).toContainText('核验通过')
+  await card.getByRole('button', { name: '复制 Markdown' }).click()
+  const copied = await page.evaluate(() => navigator.clipboard.readText())
+  expect(copied.replace(/\r\n/g, '\n')).toBe(reviewedMarkdown)
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    card.getByRole('button', { name: '下载 Markdown' }).click(),
+  ])
+  expect(readFileSync(await download.path(), 'utf8')).toBe(reviewedMarkdown)
 })
 
 test('card: recorded playback shows the whole card, not a shrunken flex item', async ({ page }) => {

@@ -167,7 +167,7 @@ def test_claim_repair_validation_failure_is_safely_recorded_as_unavailable(harne
 
 
 @pytest.mark.parametrize("budget", [True, False])
-def test_first_automatic_revision_needs_room_to_finish_audit(harness, budget):
+def test_first_complete_draft_is_not_automatically_revised_even_with_budget(harness, budget):
     harness.researcher.return_value.update(material())
     harness.writer.side_effect = [AIMessage(content=DRAFT), AIMessage(content=edits((2, FIX)))]
 
@@ -182,9 +182,10 @@ def test_first_automatic_revision_needs_room_to_finish_audit(harness, budget):
 
     full.review_report.side_effect = audit
     result = invoke(harness.graph.ainvoke(request("Check conditions", "r", "t"), harness.config))
-    assert result["research_status"] == ("succeeded" if budget else "partial")
-    assert harness.writer.await_count == full.review_report.await_count == (2 if budget else 1)
-    assert result["final_report"] == (UPDATED if budget else "")
+    assert result["research_status"] == "partial"
+    assert harness.writer.await_count == full.review_report.await_count == 1
+    assert result["final_report"] == ""
+    assert result["report_reviews"][0]["report_sha256"] == refusal()["report_sha256"]
 
 
 @pytest.mark.parametrize("classification", ["legacy", "paragraph", "missing", "identity", "known", "ordinary"])
@@ -268,7 +269,7 @@ def test_failed_full_revision_preserves_owned_draft_and_review_recovery(journal,
     assert submission_api.report_review_boundary(*args)["reason"] == "revise_report"
 
 
-def test_resume_replays_automatic_writes_with_original_ranges_and_new_ownership(
+def test_resume_replays_latest_legacy_write_with_original_ranges_and_new_ownership(
         journal, harness, monkeypatch):
     record, snapshot = snapshot_fixture(journal, **material())
     state = snapshot.values
@@ -281,7 +282,7 @@ def test_resume_replays_automatic_writes_with_original_ranges_and_new_ownership(
     harness.writer.side_effect = [AIMessage(content=DRAFT), AIMessage(content=edits((2, FIX)))]
     checked = []
 
-    def run(record):
+    def run(record, *, legacy=False):
         attempt = record["attempts"][-1]
         config = {"configurable": {"thread_id": thread_id, "run_id": attempt["run_id"]},
                   "metadata": {"atlas_attempt_id": attempt["attempt_id"]}}
@@ -300,10 +301,12 @@ def test_resume_replays_automatic_writes_with_original_ranges_and_new_ownership(
             if len(checked) == 2:
                 raise asyncio.CancelledError
 
-        return invoke(streaming.stream_final_report(full.writer_model, [], state, review=review, writing_step=step))
+        return invoke(streaming.stream_final_report(
+            full.writer_model, [], state, review=review, writing_step=step, allow_revision=legacy,
+        ))
 
     with pytest.raises(asyncio.CancelledError):
-        run(record)
+        run(record, legacy=True)
     assert harness.writer.await_count == 2
     state["_writer_ranges"] = []
     resumed = journal.reserve_recovery(record, str(uuid4()), record["attempts"][-1]["run_id"],
@@ -312,8 +315,8 @@ def test_resume_replays_automatic_writes_with_original_ranges_and_new_ownership(
     journal.enter_node(final["run_id"], thread_id, "final_report_generation", state)
     report, owner = run(resumed)
     assert report == UPDATED and harness.writer.await_count == 2
-    assert [text for text, _ in checked] == [DRAFT, UPDATED, DRAFT, UPDATED]
-    assert len({attempt for _, attempt in checked}) == 4
+    assert [text for text, _ in checked] == [DRAFT, UPDATED, UPDATED]
+    assert len({attempt for _, attempt in checked}) == 3
     assert owner["report_run_id"] == final["run_id"] and owner["report_attempt_id"] == final["attempt_id"]
     identity = streaming.EventIdentity(thread_id, final["run_id"], record["research_id"], record["turn_id"])
     assert streaming.load_report_candidate(
@@ -324,3 +327,44 @@ def test_resume_replays_automatic_writes_with_original_ranges_and_new_ownership(
     for changed in ({"body_sha256": "0" * 64}, {"start": -1}, {"end": source["end"] + 1}):
         with pytest.raises(submission_journal.SubmissionConflict):
             streaming.restore_writer_ranges(state, {"writer_ranges": [{**ranges[0], **changed}]})
+
+
+@pytest.mark.parametrize("conflict", ["missing_initial", "hash", "parent", "targets", "requests", "ranges"])
+def test_conflicting_legacy_writer_receipt_chain_never_calls_model_or_review(capture, conflict):
+    import hashlib
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    first = {
+        "report": DRAFT, "sha256": hashlib.sha256(DRAFT.encode()).hexdigest(), "parent_sha256": None,
+        "repaired_claim_ids": [], "generated": 1, "remaining": 700, "writer_ranges": [],
+    }
+    second = {
+        "report": UPDATED, "sha256": hashlib.sha256(UPDATED.encode()).hexdigest(),
+        "parent_sha256": first["sha256"], "repaired_claim_ids": [2], "generated": 2,
+        "remaining": 680, "writer_ranges": [],
+    }
+    receipts = {0: first, 1: second}
+    if conflict == "missing_initial":
+        receipts.pop(0)
+    elif conflict == "hash":
+        second["sha256"] = "0" * 64
+    elif conflict == "parent":
+        second["parent_sha256"] = "0" * 64
+    elif conflict == "targets":
+        second["repaired_claim_ids"] = [0]
+    elif conflict == "requests":
+        second["generated"] = streaming.MAX_WRITING_ATTEMPTS + 1
+    else:
+        second["writer_ranges"] = [{"url": "https://unowned.example/", "body_sha256": "0" * 64,
+                                   "start": 0, "end": 10}]
+    writer, review = AsyncMock(), AsyncMock()
+    with pytest.raises(streaming.ReportGenerationError) as failed:
+        invoke(streaming.stream_final_report(
+            SimpleNamespace(ainvoke=writer), [], capture.state, review=review,
+            writing_step=lambda index, value=None: receipts.get(index),
+        ))
+    assert isinstance(failed.value.__cause__, submission_journal.SubmissionConflict)
+    writer.assert_not_awaited()
+    review.assert_not_awaited()
+    assert not any(event["kind"] == "finished" for event in capture.events)

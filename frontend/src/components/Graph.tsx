@@ -9,6 +9,7 @@ import { StatusMark } from './StatusMark'
 import { currentLiveNode, livePhaseText, liveStatusText } from '../data/live'
 import { currentResearcherNode } from '../data/researchEvents'
 import { WorkflowRunGraph } from './workflow/WorkflowRunGraph'
+import { useReportDelivery } from '../state/useReportDelivery'
 
 interface Wire {
   d: string
@@ -28,6 +29,7 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
   const { state, dispatch, run, inspectNode, nodes, demo, isLive, liveRun, live, thread } =
     controller
   const actualMode = isLive || Boolean(demo.recording)
+  const delivery = useReportDelivery(isLive ? liveRun : undefined, thread.live)
   const recordedInterruption =
     Boolean(demo.recording?.observationEnded) && demo.scene.id === 'record-result'
   const flow = useRef<HTMLDivElement>(null)
@@ -150,7 +152,7 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
             ? recordedInterruption
               ? '记录中断'
               : liveRun
-                ? liveStatusText[liveRun.status]
+                ? (delivery?.presentation.mainLabel ?? liveStatusText[liveRun.status])
                 : '未开始'
             : demo.active && demo.scene.id === 'brief'
               ? '生成简报'
@@ -176,7 +178,7 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
             ? recordedInterruption
               ? '报告写作时中断 · 终态未确认'
               : liveRun
-                ? livePhaseText[liveRun.phase]
+                ? (delivery?.presentation.verificationLabel ?? livePhaseText[liveRun.phase])
                 : '等待提交研究问题'
             : demo.active && run?.stage === 'research'
               ? '协作研究 · 并行演示'

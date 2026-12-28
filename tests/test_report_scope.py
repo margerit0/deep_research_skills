@@ -234,7 +234,7 @@ def test_scoped_edit_emits_new_markdown_and_still_requires_audit(capture):
         calls.append(report)
         return plan if len(calls) == 1 else None
 
-    text, _ = asyncio.run(stream_final_report(writer, [], capture.state, review=review))
+    text, _ = asyncio.run(stream_final_report(writer, [], capture.state, review=review, allow_revision=True))
     assert calls == [draft, draft.replace(LIMIT, NOTE)]
     assert report_claims(text)[1]["text"] == NOTE
     writer.ainvoke.assert_awaited_once()
@@ -258,6 +258,8 @@ def test_inline_heading_is_part_of_the_semantic_check_and_keeps_original_ids(rej
     ]))
     result = asyncio.run(review_report(model, review_state(), report))
     assert result["passed"] is not reject
+    assert result["verification_summary"]["eligible_ids"] == [2]
+    assert result["verification_summary"]["pending_ids"] == ([2] if reject else [])
     prompt = model.ainvoke.await_args_list[1].args[0][-1].content.split("<Claims to check>")[1].split("</Claims")[0]
     import json
     assert json.loads(prompt) == [{"claim_id": 2, "text": title + " " + FACT}]
@@ -268,6 +270,7 @@ def test_inline_heading_is_part_of_the_semantic_check_and_keeps_original_ids(rej
         assert fact["evidence"] and note["scope_note"]
         assert fact["claim_sha256"] == hashlib.sha256(FACT.encode()).hexdigest()
         assert fact["group_sha256"] == hashlib.sha256((title + " " + FACT).encode()).hexdigest()
+        assert result["verification_summary"]["verified_ids"] == [2]
 
 
 def test_inline_link_is_not_applied_to_an_independent_paragraph_or_a_bold_claim_with_citations():

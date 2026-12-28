@@ -156,20 +156,23 @@ for (const withReport of [false, true]) {
       notes: ['保留下来的有效研究笔记'],
       research_errors: [
         {
-          code: 'report_failed',
+          code: withReport ? 'researcher_failed' : 'report_failed',
           message: '部分任务失败，已保留有效结果。',
-          node: 'final_report_generation',
+          node: withReport ? 'researcher' : 'final_report_generation',
         },
       ],
     })
     await refresh(page)
     await expect(status(page)).toHaveAttribute('data-status', 'partial')
     await expect(page.locator('.cw-research-errors')).toContainText('部分任务失败')
-    if (withReport) await expect(page.getByTestId('live-report')).toContainText('部分完成')
-    else await expect(page.locator('details')).toContainText('保留下来的有效研究笔记')
+    if (withReport) {
+      await expect(page.getByTestId('live-report')).toContainText('报告已生成')
+      await expect(status(page)).toContainText('研究范围受限')
+      await expect(page.getByTestId('live-report')).not.toContainText('部分完成')
+    } else await expect(page.locator('details')).toContainText('保留下来的有效研究笔记')
     await expect(
       page.getByRole('complementary', { name: '运行图谱' }).getByRole('status'),
-    ).toHaveText('部分完成')
+    ).toHaveText(withReport ? '报告已生成' : '部分完成')
   })
 }
 

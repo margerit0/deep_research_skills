@@ -1,5 +1,5 @@
-import { lazy, memo, Suspense, useEffect, useId, useRef, useState } from 'react'
-import type { LiveResearch, SubmissionReceipt } from '../data/liveSchema'
+import { lazy, memo, Suspense, useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import type { LiveResearch, LiveThread, SubmissionReceipt } from '../data/liveSchema'
 import { activityCaption } from '../data/activityEvents'
 import type { WorkspaceController } from '../state/useWorkspace'
 import {
@@ -18,6 +18,7 @@ import { ScopeCard, ScopeClues } from './ScopeCard'
 import { Icon } from './Icon'
 import { ReportReviewNotice, hasUnpublishedReview } from './ReportReviewNotice'
 import { LiveReport } from './LiveReport'
+import { useReportDelivery } from '../state/useReportDelivery'
 import './researchTasks.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
@@ -32,6 +33,80 @@ const StableReport = memo(
     prev.thread.threadId === next.thread.threadId &&
     prev.thread.serverUrl === next.thread.serverUrl,
 )
+
+function ResearchStatus({ research: run, thread }: { research: LiveResearch; thread: LiveThread }) {
+  const delivery = useReportDelivery(run, thread)
+  const label =
+    delivery?.presentation.mainLabel ??
+    (run.execution?.status === 'interrupted'
+      ? '执行已中断'
+      : run.execution?.status === 'blocked'
+        ? '执行状态待核实'
+        : run.status === 'awaiting_input' && run.turns.at(-1)?.proposal
+          ? proposalGenerationFailed(run.turns.at(-1))
+            ? '等待重试'
+            : run.turns.at(-1)?.proposal?.status === 'ready'
+              ? '等待确认'
+              : '等待补充'
+          : liveStatusText[run.status])
+  return (
+    <span>
+      {label}
+      {delivery && (
+        <>
+          <span
+            className="cw-verification-state"
+            data-state={delivery.presentation.verificationState}
+          >
+            {delivery.presentation.verificationLabel}
+          </span>
+          {delivery.presentation.scopeIssues.length > 0 && (
+            <span className="cw-verification-state">研究范围受限</span>
+          )}
+        </>
+      )}
+    </span>
+  )
+}
+
+function ResearchErrors({ research, thread }: { research: LiveResearch; thread: LiveThread }) {
+  const delivery = useReportDelivery(research, thread)
+  const errors = research.errors.filter(
+    (error) => error.code !== 'report_failed' || (!delivery && !hasUnpublishedReview(research)),
+  )
+  return errors.length > 0 ? (
+    <div className="cw-research-errors" role="status">
+      {errors.map((error, index) => (
+        <p key={`${error.code}-${index}`}>{error.message}</p>
+      ))}
+    </div>
+  ) : null
+}
+
+function ExecutionRecoveryNote({
+  research,
+  thread,
+  children,
+}: {
+  research: LiveResearch
+  thread: LiveThread
+  children: (hasCompleteReport: boolean, receipt: SubmissionReceipt) => ReactNode
+}) {
+  const delivery = useReportDelivery(research, thread)
+  const receipt = research.execution
+  if (!receipt) return null
+  const message =
+    delivery && receipt.recovery.reason === 'retry_report_generation'
+      ? '完整报告已保留。请回读当前核验与恢复状态，引用前核对待核实内容。'
+      : executionMessage(receipt)
+  if (!message) return null
+  return (
+    <div className="cw-connection-alert" role="status" data-testid="execution-recovery-note">
+      <p>{message}</p>
+      {children(!!delivery, receipt)}
+    </div>
+  )
+}
 
 function taskTitle(topic: string) {
   const text = topic.trim() || '研究任务'
@@ -376,19 +451,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                 <div className="cw-activity" data-testid="live-status" data-status={run.status}>
                   <div className="cw-activity-title" role="status">
                     <Icon name="activity" />
-                    <span>
-                      {run.execution?.status === 'interrupted'
-                        ? '执行已中断'
-                        : run.execution?.status === 'blocked'
-                          ? '执行状态待核实'
-                          : run.status === 'awaiting_input' && run.turns.at(-1)?.proposal
-                            ? proposalGenerationFailed(run.turns.at(-1))
-                              ? '等待重试'
-                              : run.turns.at(-1)?.proposal?.status === 'ready'
-                                ? '等待确认'
-                                : '等待补充'
-                            : liveStatusText[run.status]}
-                    </span>
+                    <ResearchStatus research={run} thread={thread.live!} />
                   </div>
                   <p className="cw-muted">
                     {run.status === 'awaiting_input' &&
@@ -423,6 +486,15 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     <Icon name="external" />
                   </button>
                 </div>
+                <StableReport
+                  thread={thread.live!}
+                  research={run}
+                  replayState={
+                    live.reportReplayStates[thread.id]?.runId === run.turns.at(-1)?.runId
+                      ? live.reportReplayStates[thread.id]?.state
+                      : undefined
+                  }
+                />
                 {!!run.execution?.tasks?.length && (
                   <ul className="cw-task-list" aria-label="研究任务">
                     {run.execution.tasks.map((task) => (
@@ -435,92 +507,96 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                   </ul>
                 )}
                 {run.execution && executionMessage(run.execution) && (
-                  <div
-                    className="cw-connection-alert"
-                    role="status"
-                    data-testid="execution-recovery-note"
-                  >
-                    <p>{executionMessage(run.execution)}</p>
-                    {run.id === researches.at(-1)?.id && (
-                      <>
-                        {run.execution.retry_allowed && (
-                          <button
-                            type="button"
-                            className="cw-quiet"
-                            disabled={recoveryDisabled}
-                            onClick={() => void live.retrySubmission(thread.id)}
-                          >
-                            重试同一提交
-                          </button>
-                        )}
-                        {run.execution.recovery.allowed &&
-                          run.execution.recovery.reason === 'add_report_evidence' &&
-                          !run.turns.at(-1)?.recoveryRequest && (
-                            <form
-                              className="cw-report-evidence-form"
-                              onSubmit={(event) => {
-                                event.preventDefault()
-                                const url = new FormData(event.currentTarget).get('source-url')
-                                if (typeof url === 'string')
-                                  void live.recoverExecution(thread.id, url.trim())
-                              }}
-                            >
-                              <label>
-                                补充证据链接
-                                <input
-                                  name="source-url"
-                                  type="url"
-                                  pattern="https://.+"
-                                  required
-                                  maxLength={2048}
-                                />
-                              </label>
-                              <button
-                                type="submit"
-                                className="cw-quiet"
-                                disabled={recoveryDisabled}
-                              >
-                                添加证据并重审
-                              </button>
-                            </form>
-                          )}
-                        {run.execution.recovery.allowed &&
-                          (run.execution.recovery.reason !== 'add_report_evidence' ||
-                            run.turns.at(-1)?.recoveryRequest) && (
+                  <ExecutionRecoveryNote research={run} thread={thread.live!}>
+                    {(hasCompleteReport, receipt) =>
+                      run.id === researches.at(-1)?.id ? (
+                        <>
+                          {receipt.retry_allowed && (
                             <button
                               type="button"
                               className="cw-quiet"
                               disabled={recoveryDisabled}
-                              onClick={() => void live.recoverExecution(thread.id)}
+                              onClick={() => void live.retrySubmission(thread.id)}
                             >
-                              {run.turns.at(-1)?.recoveryRequest
-                                ? '重试恢复请求'
-                                : run.execution.recovery.reason === 'retry_report_review'
-                                  ? '重试审核'
-                                  : run.execution.recovery.reason === 'revise_report'
-                                    ? '继续修订报告'
-                                    : run.execution.recovery.reason === 'retry_report_generation'
-                                      ? '重试生成报告'
-                                      : run.execution.recovery.node === 'final_report_generation'
-                                        ? interruptedReview(run.execution)
-                                          ? '继续审核报告'
-                                          : '继续生成报告'
-                                        : run.execution.recovery.reason ===
-                                            'continue_without_unknown_tasks'
-                                          ? '跳过回执未知的任务并继续'
-                                          : '从检查点继续'}
+                              重试同一提交
                             </button>
                           )}
-                        <button
-                          type="button"
-                          className="cw-quiet"
-                          onClick={() => controller.dispatch({ type: 'new', source: 'live' })}
-                        >
-                          新建研究并保留记录
-                        </button>
-                      </>
-                    )}
-                  </div>
+                          {receipt.recovery.allowed &&
+                            receipt.recovery.reason === 'add_report_evidence' &&
+                            !run.turns.at(-1)?.recoveryRequest && (
+                              <form
+                                className="cw-report-evidence-form"
+                                onSubmit={(event) => {
+                                  event.preventDefault()
+                                  const url = new FormData(event.currentTarget).get('source-url')
+                                  if (typeof url === 'string')
+                                    void live.recoverExecution(thread.id, url.trim())
+                                }}
+                              >
+                                <p>
+                                  将读取补充来源，必要时据此修订报告并核验。此操作会调用模型及检索服务，按本轮配置计费。
+                                </p>
+                                <label>
+                                  补充证据链接
+                                  <input
+                                    name="source-url"
+                                    type="url"
+                                    pattern="https://.+"
+                                    required
+                                    maxLength={2048}
+                                  />
+                                </label>
+                                <button
+                                  type="submit"
+                                  className="cw-quiet"
+                                  disabled={recoveryDisabled}
+                                >
+                                  补充证据并核验
+                                </button>
+                              </form>
+                            )}
+                          {receipt.recovery.allowed &&
+                            !(
+                              hasCompleteReport &&
+                              receipt.recovery.reason === 'retry_report_generation'
+                            ) &&
+                            (receipt.recovery.reason !== 'add_report_evidence' ||
+                              run.turns.at(-1)?.recoveryRequest) && (
+                              <button
+                                type="button"
+                                className="cw-quiet"
+                                disabled={recoveryDisabled}
+                                onClick={() => void live.recoverExecution(thread.id)}
+                              >
+                                {run.turns.at(-1)?.recoveryRequest
+                                  ? '重试恢复请求'
+                                  : receipt.recovery.reason === 'retry_report_review'
+                                    ? '重新核验'
+                                    : receipt.recovery.reason === 'revise_report'
+                                      ? '修订报告'
+                                      : receipt.recovery.reason === 'retry_report_generation'
+                                        ? '重试生成报告'
+                                        : receipt.recovery.node === 'final_report_generation'
+                                          ? interruptedReview(receipt)
+                                            ? '继续审核报告'
+                                            : '继续生成报告'
+                                          : receipt.recovery.reason ===
+                                              'continue_without_unknown_tasks'
+                                            ? '跳过回执未知的任务并继续'
+                                            : '从检查点继续'}
+                              </button>
+                            )}
+                          <button
+                            type="button"
+                            className="cw-quiet"
+                            onClick={() => controller.dispatch({ type: 'new', source: 'live' })}
+                          >
+                            新建研究并保留记录
+                          </button>
+                        </>
+                      ) : null
+                    }
+                  </ExecutionRecoveryNote>
                 )}
                 {(run.eventRecovery?.gap ||
                   (live.replayStates[thread.id] &&
@@ -552,29 +628,8 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     <Icon name="next" />
                   </button>
                 )}
-                <ReportReviewNotice research={run} />
-                {run.errors.some(
-                  (error) => error.code !== 'report_failed' || !hasUnpublishedReview(run),
-                ) && (
-                  <div className="cw-research-errors" role="status">
-                    {run.errors
-                      .filter(
-                        (error) => error.code !== 'report_failed' || !hasUnpublishedReview(run),
-                      )
-                      .map((error, index) => (
-                        <p key={`${error.code}-${index}`}>{error.message}</p>
-                      ))}
-                  </div>
-                )}
-                <StableReport
-                  thread={thread.live!}
-                  research={run}
-                  replayState={
-                    live.reportReplayStates[thread.id]?.runId === run.turns.at(-1)?.runId
-                      ? live.reportReplayStates[thread.id]?.state
-                      : undefined
-                  }
-                />
+                <ReportReviewNotice research={run} thread={thread.live!} />
+                <ResearchErrors research={run} thread={thread.live!} />
               </div>
             </div>
           </article>

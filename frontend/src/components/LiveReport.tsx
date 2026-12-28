@@ -6,6 +6,7 @@ import { LazyReportCard } from './LazyReportCard'
 import { DeferredDetails } from './DeferredDetails'
 import { Icon } from './Icon'
 import { RetrievedSources } from './RetrievedSources'
+import { useReportDelivery } from '../state/useReportDelivery'
 import './researchMaterials.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
@@ -25,6 +26,10 @@ export function LiveReport({
   research: LiveResearch
   replayState?: 'ready' | 'pending' | 'retrying' | 'incomplete'
 }) {
+  const delivery = useReportDelivery(research, thread)
+  const reportKey = research.report
+    ? research.reportIdentity?.writingAttemptId || `published-${research.id}`
+    : delivery?.report.writingAttemptId
   const stream = savedReportStream(thread, research)
   const attempts = stream ? writingDrafts(stream) : []
   const active = attempts.at(-1)
@@ -33,12 +38,16 @@ export function LiveReport({
     .filter(
       (draft) => draft.id !== active?.id && draft.id !== research.reportIdentity?.writingAttemptId,
     )
+    .filter(
+      (draft, index, drafts) =>
+        drafts.findIndex((item) => item.id === draft.id && item.text === draft.text) === index,
+    )
   const state =
     active?.state === 'writing' && research.status !== 'running' ? 'unconfirmed' : active?.state
-  const notes = research.status === 'partial' && !research.report ? research.notes : []
+  const notes = research.notes
   return (
     <>
-      {active && state && !research.report && (
+      {active && state && !delivery && (
         <LazyReportCard
           key={active.id}
           testId="live-report-draft"
@@ -47,7 +56,7 @@ export function LiveReport({
           draft={{ id: active.id, label: labels[state] }}
         />
       )}
-      {!research.report &&
+      {!delivery &&
         (['pending', 'retrying', 'incomplete'].includes(replayState ?? '') ||
           (stream && reportHasGap(stream))) && (
           <p className="cw-sync-note" role="status" data-testid="report-recovery-note">
@@ -58,10 +67,29 @@ export function LiveReport({
                 : '写作记录暂时无法回读，正在重试；已收到的草稿会保留。'}
           </p>
         )}
-      {research.report && (
+      {delivery && (
         <LazyReportCard
           {...reportDetails(research)}
-          markdown={research.report}
+          key={reportKey}
+          markdown={delivery?.report.text ?? research.report}
+          status={delivery ? 'done' : reportDetails(research).status}
+          completedTasks={
+            research.execution?.tasks?.filter((task) => task.status === 'completed').length
+          }
+          reportReview={
+            delivery?.report.review?.status === 'completed' && delivery.report.review.passed
+              ? delivery.report.review
+              : undefined
+          }
+          presentation={delivery.presentation}
+          verification={delivery.verification}
+          versionLabel={
+            (active && active.id !== delivery.report.writingAttemptId) ||
+            (research.status === 'running' &&
+              delivery.report.runId !== research.turns.at(-1)?.runId)
+              ? '上一版完整报告'
+              : undefined
+          }
           testId="live-report"
           disclaimer="报告由模型自动生成，事实与引用请以来源原文为准。"
         />

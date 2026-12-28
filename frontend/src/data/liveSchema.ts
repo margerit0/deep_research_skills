@@ -126,57 +126,164 @@ const reviewFeedback = {
   repaired_claim_ids: claimIds,
   reused_claim_ids: claimIds,
 }
-export const reportReviewSchema = z.object({
-  ...reviewFeedback,
-  status: z.literal('completed'),
-  passed: z.literal(true),
-  writing_attempt_id: z.string().min(1),
-  report_sha256: digestSchema,
-  claim_parser_version: z.number().int().positive().optional(),
-  claim_context_version: z.number().int().positive().optional(),
-  claim_locations: z
-    .array(z.object({
+const claimLocations = z
+  .array(
+    z.object({
       start: z.number().int().nonnegative(),
       end: z.number().int().positive(),
       sha256: digestSchema,
       kind: z.string().optional(),
-    }))
-    .max(160)
+    }),
+  )
+  .max(160)
+  .optional()
+  .catch(undefined)
+const scopeProofSchema = presentationProofSchema.omit({
+  kind: true,
+  presentation_report_characters: true,
+})
+const supportAnchor = z.object({
+  url: z.string(),
+  body_sha256: digestSchema.optional(),
+  quote_sha256: digestSchema.optional(),
+  start: z.number().int().nonnegative().optional(),
+  end: z.number().int().positive().optional(),
+})
+const minimalClaimSupport = z.object({
+  claim_id: z.number().int().min(1).max(160),
+  claim_sha256: digestSchema,
+  group_sha256: digestSchema.optional(),
+  evidence: z.array(supportAnchor).max(8),
+  heading_for: z.number().int().min(1).max(160).optional(),
+  scope_note: z.literal(true).optional(),
+  scope_candidate: z.literal(true).optional(),
+  scope_verification: scopeProofSchema.optional().catch(undefined),
+  presentation_note: z.literal(true).optional(),
+  presentation_verification: presentationProofSchema.optional().catch(undefined),
+  task_replies: z
+    .array(z.object({ task_id: z.string().min(1), turn_id: z.string().min(1) }))
+    .max(4)
     .optional(),
-  source_support: z
-    .array(
-      z.object({
-        claim_id: z.number().int().positive(),
-        claim_sha256: digestSchema,
-        evidence: z.array(z.object({ url: z.string() })).max(8),
-        presentation_note: z.literal(true).optional(),
-        presentation_verification: presentationProofSchema.optional(),
-        task_replies: z
-          .array(z.object({ task_id: z.string().min(1), turn_id: z.string().min(1) }))
-          .max(4)
-          .optional(),
-      }),
-    )
-    .min(1)
-    .max(160),
-}).superRefine((review, ctx) => {
-  for (const [index, support] of review.source_support.entries()) {
-    const proof = support.presentation_verification
-    if (support.presentation_note || proof) {
-      if (!support.presentation_note || !proof || proof.report_sha256 !== review.report_sha256 ||
-        support.evidence.length || support.task_replies?.length ||
-        ![proof.claim_step_sha256, 'validated_review_v1:' + proof.claim_step_sha256].includes(proof.claim_receipt_key) ||
-        ![proof.excerpt_step_sha256, 'validated_review_v1:' + proof.excerpt_step_sha256].includes(proof.excerpt_receipt_key)) {
-        ctx.addIssue({ code: 'custom', path: ['source_support', index], message: '报告展示证明与当前报告不匹配' })
+})
+const verificationIds = z.array(z.number().int().min(1).max(160)).max(160)
+export const verificationSummarySchema = z
+  .object({
+    version: z.literal(1),
+    eligible_ids: verificationIds.optional(),
+    verified_ids: verificationIds.optional(),
+    pending_ids: verificationIds.optional(),
+    findings: z
+      .array(
+        z.object({
+          claim_id: z.number().int().min(0).max(160),
+          message: z.string().min(1).max(1000),
+        }),
+      )
+      .max(1000),
+  })
+  .superRefine((summary, ctx) => {
+    const arrays = [summary.eligible_ids, summary.verified_ids, summary.pending_ids]
+    if (arrays.every((value) => value === undefined)) return
+    if (arrays.some((value) => value === undefined)) {
+      ctx.addIssue({ code: 'custom', message: '核验集合缺失' })
+      return
+    }
+    const eligible = new Set(summary.eligible_ids)
+    const verified = new Set(summary.verified_ids)
+    const pending = new Set(summary.pending_ids)
+    if (
+      [...verified].some((id) => pending.has(id) || !eligible.has(id)) ||
+      [...pending].some((id) => !eligible.has(id)) ||
+      eligible.size !== verified.size + pending.size ||
+      [...eligible].some((id) => !verified.has(id) && !pending.has(id))
+    ) {
+      ctx.addIssue({ code: 'custom', message: '核验集合不一致' })
+    }
+  })
+const verificationMetadata = {
+  verification_summary: verificationSummarySchema.optional().catch(undefined),
+  claim_parser_version: z.number().int().positive().optional().catch(undefined),
+  claim_context_version: z.number().int().positive().optional().catch(undefined),
+  claim_locations: claimLocations,
+  verified_claim_support: z.array(minimalClaimSupport).max(160).optional().catch(undefined),
+  rejected_source_support: z.array(minimalClaimSupport).max(160).optional().catch(undefined),
+  issue_claim_ids: z.array(z.number().int().min(0).max(160)).max(12).optional().catch(undefined),
+}
+export const reportReviewSchema = z
+  .object({
+    ...reviewFeedback,
+    ...verificationMetadata,
+    status: z.literal('completed'),
+    passed: z.literal(true),
+    writing_attempt_id: z.string().min(1),
+    report_sha256: digestSchema,
+    claim_parser_version: z.number().int().positive().optional(),
+    claim_context_version: z.number().int().positive().optional(),
+    claim_locations: z
+      .array(
+        z.object({
+          start: z.number().int().nonnegative(),
+          end: z.number().int().positive(),
+          sha256: digestSchema,
+          kind: z.string().optional(),
+        }),
+      )
+      .max(160)
+      .optional(),
+    source_support: z
+      .array(
+        z.object({
+          claim_id: z.number().int().positive(),
+          claim_sha256: digestSchema,
+          group_sha256: digestSchema.optional(),
+          evidence: z.array(supportAnchor).max(8),
+          heading_for: z.number().int().min(1).max(160).optional(),
+          scope_note: z.literal(true).optional(),
+          scope_candidate: z.literal(true).optional(),
+          scope_verification: scopeProofSchema.optional().catch(undefined),
+          presentation_note: z.literal(true).optional(),
+          presentation_verification: presentationProofSchema.optional(),
+          task_replies: z
+            .array(z.object({ task_id: z.string().min(1), turn_id: z.string().min(1) }))
+            .max(4)
+            .optional(),
+        }),
+      )
+      .min(1)
+      .max(160),
+  })
+  .superRefine((review, ctx) => {
+    for (const [index, support] of review.source_support.entries()) {
+      const proof = support.presentation_verification
+      if (support.presentation_note || proof) {
+        if (
+          !support.presentation_note ||
+          !proof ||
+          proof.report_sha256 !== review.report_sha256 ||
+          support.evidence.length ||
+          support.task_replies?.length ||
+          ![proof.claim_step_sha256, 'validated_review_v1:' + proof.claim_step_sha256].includes(
+            proof.claim_receipt_key,
+          ) ||
+          ![proof.excerpt_step_sha256, 'validated_review_v1:' + proof.excerpt_step_sha256].includes(
+            proof.excerpt_receipt_key,
+          )
+        ) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['source_support', index],
+            message: '报告展示证明与当前报告不匹配',
+          })
+        }
       }
     }
-  }
-})
+  })
 export type ReportReview = z.infer<typeof reportReviewSchema>
-const reportReviewResultSchema = z.union([
+export const reportReviewResultSchema = z.union([
   reportReviewSchema,
   z.object({
     ...reviewFeedback,
+    ...verificationMetadata,
     status: z.literal('completed'),
     passed: z.literal(false),
     revision_failure: z
@@ -224,10 +331,19 @@ const reportReviewResultSchema = z.union([
       .object({
         http_status: z.number().int().min(100).max(599).nullish(),
         budget_kind: z
-          .enum(['step_attempts', 'total_requests', 'logical_steps', 'format_retries', 'review_seconds'])
+          .enum([
+            'step_attempts',
+            'total_requests',
+            'logical_steps',
+            'format_retries',
+            'review_seconds',
+          ])
           .optional(),
         timeout: z.enum(['idle', 'no_text', 'attempt', 'round']).optional(),
-        reason: z.enum(['reasoning_loop', 'timeout', 'connection', 'incomplete']).optional().catch(undefined),
+        reason: z
+          .enum(['reasoning_loop', 'timeout', 'connection', 'incomplete'])
+          .optional()
+          .catch(undefined),
         limit: z.number().int().nonnegative().optional(),
         used: z.number().int().nonnegative().optional(),
         review_requests: z.number().int().nonnegative().optional(),
@@ -449,10 +565,12 @@ export const submissionReceiptSchema = z.object({
   reason: z.string(),
   retry_allowed: z.boolean(),
   tasks: z.array(researchTaskSchema).optional(),
-  task_work: z.record(
-    z.string(),
-    z.object({ previous: taskWorkSchema.optional(), current: taskWorkSchema.optional() }),
-  ).optional(),
+  task_work: z
+    .record(
+      z.string(),
+      z.object({ previous: taskWorkSchema.optional(), current: taskWorkSchema.optional() }),
+    )
+    .optional(),
   attempts: z
     .array(
       z.object({
@@ -521,6 +639,10 @@ export const liveResearchSchema = z.object({
   report: z.string(),
   reportReview: reportReviewSchema.optional().catch(undefined),
   reportReviewResult: reportReviewResultSchema.optional().catch(undefined),
+  reportReviews: z
+    .array(reportReviewResultSchema.nullish().transform((review) => review ?? undefined))
+    .optional()
+    .catch(undefined),
   notes: z.array(z.string()),
   sources: z.array(sourceSchema),
   errors: z.array(errorSchema),
@@ -574,9 +696,11 @@ export const graphValuesSchema = z.object({
   report_reviews: z
     .array(z.unknown())
     .transform((reviews) =>
-      reviews.flatMap((review) => {
+      reviews.map((review) => {
         const parsed = reportReviewResultSchema.safeParse(review)
-        return parsed.success ? [parsed.data] : []
+        // Keep the slot of an invalid last decision. Filtering it out would
+        // silently attach the preceding draft's decision to this terminal run.
+        return parsed.success ? parsed.data : undefined
       }),
     )
     .optional()

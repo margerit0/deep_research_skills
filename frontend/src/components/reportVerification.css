@@ -1,0 +1,95 @@
+.cw-verification {
+  margin: 0 0 18px;
+  border: 1px solid rgb(128 128 128 / 24%);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.cw-verification summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.cw-verification-state,
+.cw-verification-marker {
+  color: #805b13;
+  background: #fff3d8;
+  border-radius: 5px;
+  padding: 2px 7px;
+  font-size: 12px;
+}
+.cw-verification-state[data-state='passed'] {
+  color: #17643b;
+  background: #eaf7ee;
+}
+.cw-verification-state[data-state='checking'] {
+  color: #4b5a74;
+  background: #edf1f7;
+}
+.cw-verification-counts {
+  font-weight: 400;
+}
+.cw-verification-toggle {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 400;
+}
+.cw-verification-risk,
+.cw-verification-scope,
+.cw-verification-details {
+  margin: 0;
+  padding: 0 14px 12px;
+  line-height: 1.7;
+}
+.cw-verification-details h4 {
+  margin: 10px 0 6px;
+}
+.cw-verification-findings {
+  padding: 0;
+  list-style: none;
+}
+.cw-verification-findings li {
+  margin: 8px 0;
+  padding: 10px;
+  border-radius: 6px;
+  background: rgb(128 128 128 / 5%);
+  scroll-margin-block: 100px;
+}
+.cw-verification-findings blockquote {
+  margin: 6px 0;
+  padding-left: 10px;
+  border-left: 2px solid #d3b37a;
+  max-height: 180px;
+  overflow: auto;
+}
+.cw-verification-findings p {
+  margin: 6px 0;
+}
+.cw-verification-marker {
+  display: inline;
+  border: 1px solid #d4b474;
+  cursor: pointer;
+  line-height: 1.5;
+  vertical-align: baseline;
+}
+.cw-verification-marker:focus-visible,
+.cw-verification-findings li:focus-visible {
+  outline: 2px solid #9a6816;
+  outline-offset: 3px;
+}
+.cw-verification-findings li[data-highlight='true'],
+.cw-verification-marker[data-highlight='true'] {
+  background: #ffe5aa;
+}
+.cw-report-markdown p:has(.cw-verification-marker[data-highlight='true']),
+.cw-report-markdown td:has(.cw-verification-marker[data-highlight='true']) {
+  background: #fff7e4;
+}
+.cw-report-status[data-tone='neutral'] {
+  color: #4b5361;
+  background: #f0f1f3;
+}

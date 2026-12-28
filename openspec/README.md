@@ -18,6 +18,8 @@
 
 大体积本地历史保存与切换另见 [workspace-storage.spec.ts](../frontend/tests/workspace-storage.spec.ts) 和 [history-performance.spec.ts](../frontend/tests/history-performance.spec.ts)；长报告按需展示见 [report-card.spec.ts](../frontend/tests/report-card.spec.ts)。它们分别核对提交恢复与研究会话规范。
 
+完整报告提前交付、核验标记与带提示导出见 [report-delivery.spec.ts](../frontend/tests/report-delivery.spec.ts)，历史候选稿及逐项证明恢复见 [report-review-recovery.spec.ts](../frontend/tests/report-review-recovery.spec.ts)。后端的裁剪前核验摘要见 [test_review_batches.py](../tests/test_review_batches.py) 和 [test_report_revision_gates.py](../tests/test_report_revision_gates.py)。操作说明见 [报告阅读与证据核验](../frontend/docs/report-delivery.md)。
+
 ## 如何使用原有文档
 
 - [工作台接口](../frontend/docs/backend-contract.md)保留请求、回执、事件字段和原生测试步骤。[流程契约](../docs/graph-canvas-editor-contract.md)保留节点目录、约束、错误码和事务细节，[JSON Schema](../docs/contracts/workflow-v1.schema.json)由契约代码生成。

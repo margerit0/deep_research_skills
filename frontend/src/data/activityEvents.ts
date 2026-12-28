@@ -237,7 +237,7 @@ export function nodeActivity(
             : `最多 ${e.max_attempts} 次应用层请求`,
           e.http_status ? `HTTP ${e.http_status}` : '',
           activityReason(e),
-          e.review && e.review.total ? `已核验 ${e.review.checked}/${e.review.total} 条断言` : '',
+          e.review && e.review.total ? `已处理 ${e.review.checked}/${e.review.total} 条断言` : '',
           e.review?.characters ? `有效输出 ${e.review.characters} 字符` : '',
         ]
           .filter(Boolean)

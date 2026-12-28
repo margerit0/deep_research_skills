@@ -106,6 +106,18 @@ export function applySnapshot(
     (!turn.selection || sameSelection(turn.selection, values.effective_config?.selection))
   const apiFailed = ['error', 'timeout', 'interrupted'].includes(server.status)
   const apiRunning = ['pending', 'running'].includes(server.status)
+  const previousReportOwned =
+    !!run.report &&
+    !!run.reportIdentity &&
+    run.reportIdentity.turnId === turn.id &&
+    (!!run.execution?.attempts.some(
+      (attempt) =>
+        attempt.run_id === run.reportIdentity?.runId &&
+        attempt.attempt_id === run.reportIdentity?.attemptId,
+    ) ||
+      (run.reportIdentity.runId === server.run_id &&
+        run.reportIdentity.attemptId ===
+          (expectedAttemptId ?? run.execution?.attempt_id ?? server.run_id)))
   const next = {
     ...run,
     turns: run.turns.map((t) =>
@@ -163,6 +175,13 @@ export function applySnapshot(
             writingAttemptId: values.report_writing_attempt_id!,
           }
         : undefined
+    // A user-requested revision can start a new run on the same accepted turn.
+    // Keep the already published version readable while that attempt writes;
+    // this is local history only and never fills the server's final_report.
+    if (previousReportOwned && (apiRunning || apiFailed || !next.report)) {
+      next.report = run.report
+      next.reportIdentity = run.reportIdentity
+    }
     const messages = (values.messages ?? []).flatMap((message, i) =>
       ['human', 'ai'].includes(message.type) && message.name !== 'final_report'
         ? [
@@ -209,7 +228,8 @@ export function applySnapshot(
   }
   if (apiFailed) {
     next.status = matches && next.notes.length ? 'partial' : 'failed'
-    next.report = ''
+    next.report = matches && previousReportOwned ? run.report : ''
+    next.reportIdentity = next.report ? run.reportIdentity : undefined
     next.errors = [
       ...next.errors,
       {
@@ -238,15 +258,21 @@ export function applySnapshot(
   if (matches || !next.report) {
     const review =
       next.report && next.reportIdentity
-        ? values.report_reviews?.find(
-            (review) => review.writing_attempt_id === next.reportIdentity?.writingAttemptId,
-          )
+        ? values.report_reviews
+            ?.slice()
+            .reverse()
+            .find((review) => review?.writing_attempt_id === next.reportIdentity?.writingAttemptId)
         : undefined
     const parsed = reportReviewSchema.safeParse(review)
-    next.reportReview = parsed.success ? parsed.data : undefined
+    next.reportReview = parsed.success
+      ? parsed.data
+      : !review && next.report === run.report && previousReportOwned
+        ? run.reportReview
+        : undefined
   }
   next.reportReviewResult =
     matches && !apiRunning && !apiFailed ? values.report_reviews?.at(-1) : undefined
+  next.reportReviews = matches ? values.report_reviews : undefined
   next.errors = next.errors.filter(
     (error, index, errors) =>
       errors.findIndex(

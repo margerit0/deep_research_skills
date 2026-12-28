@@ -1,11 +1,14 @@
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
 import type {
   GraphValues,
   LiveResearch,
   LiveThread,
+  ReportEvent,
   SubmissionReceipt,
 } from '../src/data/liveSchema'
+import { reportScope } from '../src/data/reportEvents'
 import { fakeLangGraph } from './langgraph-fixture'
 
 async function managedBackend(page: Page) {
@@ -19,6 +22,7 @@ async function managedBackend(page: Page) {
     dropRecovery: false,
     interrupted: false,
     revise: false,
+    generation: false,
     recoverable: true,
     wrongIdentity: false,
     unavailable: false,
@@ -77,10 +81,16 @@ async function managedBackend(page: Page) {
       tasks: tasks.get(entry.turn),
       attempts: entry.attempts,
       recovery:
-        (control.interrupted || control.revise) && control.recoverable && !missing
+        (control.interrupted || control.revise || control.generation) &&
+        control.recoverable &&
+        !missing
           ? {
               allowed: true,
-              reason: control.revise ? 'revise_report' : 'model_call_may_repeat',
+              reason: control.generation
+                ? 'retry_report_generation'
+                : control.revise
+                  ? 'revise_report'
+                  : 'model_call_may_repeat',
               node: control.node,
               checkpoint_id: checkpoint,
             }
@@ -120,7 +130,8 @@ async function managedBackend(page: Page) {
         if (control.dropRecovery) return route.abort()
         if (!entry) return reply({}, 404)
         if (!entry.attempts.some((attempt) => attempt.attempt_id === recoveryId)) {
-          if ((!control.interrupted && !control.revise) || !control.recoverable) return reply({}, 409)
+          if ((!control.interrupted && !control.revise) || !control.recoverable)
+            return reply({}, 409)
           const runId = crypto.randomUUID()
           entry.attempts.push({
             attempt_id: recoveryId,
@@ -237,6 +248,84 @@ async function prepared(page: Page) {
   return fake
 }
 
+test('a verified complete local candidate hides a stale generation retry without changing its receipt', async ({
+  page,
+}) => {
+  const fake = await managedBackend(page)
+  await send(page)
+  await expect.poll(() => fake.runs.length).toBe(1)
+  const text = '# 已完整保存的报告\n\n已有材料支持这份完整稿。'
+  const writingAttemptId = crypto.randomUUID()
+  const sha256 = createHash('sha256').update(text).digest('hex')
+  fake.control.generation = true
+  fake.change({
+    research_status: 'partial',
+    research_phase: 'writing',
+    notes: ['已有研究材料'],
+    report_reviews: [
+      {
+        status: 'unavailable',
+        writing_attempt_id: writingAttemptId,
+        report_sha256: sha256,
+        error_type: 'ReportReviewBudgetError',
+      },
+    ],
+  })
+  await refresh(page)
+  await expect(page.getByRole('button', { name: '重试生成报告', exact: true })).toBeEnabled()
+
+  const thread = await cached(page)
+  const selected = thread.researches.at(-1)!
+  const scope = reportScope(thread, selected)
+  const base: ReportEvent = {
+    version: 1,
+    id: crypto.randomUUID(),
+    thread_id: scope.threadId,
+    research_id: scope.researchId,
+    turn_id: scope.turnId,
+    run_id: scope.runId,
+    attempt_id: scope.attemptId,
+    writing_attempt_id: writingAttemptId,
+    sequence: 1,
+    at: '2026-12-28T12:00:00Z',
+    kind: 'started',
+    offset: 0,
+  }
+  const offset = Buffer.byteLength(text)
+  const events: ReportEvent[] = [
+    base,
+    { ...base, id: crypto.randomUUID(), sequence: 2, kind: 'delta', text },
+    { ...base, id: crypto.randomUUID(), sequence: 3, kind: 'finished', offset, sha256 },
+    { ...base, id: crypto.randomUUID(), sequence: 4, kind: 'failed', offset },
+  ]
+  await page.evaluate(
+    async (stream) => {
+      const storage = await import(`${location.origin}/src/data/workspaceStorage.ts`)
+      const workspace = storage.readWorkspace()
+      const selected = workspace.threads.find(
+        (item: { id: string }) => item.id === workspace.activeThreadId,
+      )
+      selected.live.researches.at(-1).reportStreams = [stream]
+      storage.writeWorkspace(workspace)
+    },
+    { ...scope, events, sequence: events.length, sealed: true },
+  )
+  await page.reload()
+  await expect(page.getByTestId('live-report')).toContainText('已有材料支持这份完整稿')
+  await expect(page.getByRole('button', { name: '重试生成报告', exact: true })).toHaveCount(0)
+  await expect(note(page)).toContainText('完整报告已保留')
+  const retained = await research(page)
+  expect(retained.status).toBe('partial')
+  expect(retained.report).toBe('')
+  expect(retained.execution?.recovery).toMatchObject({
+    allowed: true,
+    reason: 'retry_report_generation',
+  })
+  expect(fake.posts).toHaveLength(1)
+  expect(fake.recoveries).toHaveLength(0)
+  expect(fake.runs).toHaveLength(1)
+})
+
 test('explicit revision reuses the accepted turn without a new submission', async ({ page }) => {
   const fake = await managedBackend(page)
   await send(page)
@@ -260,7 +349,7 @@ test('explicit revision reuses the accepted turn without a new submission', asyn
   await expect(note(page)).toContainText('无需重新检索')
   await expect(page.getByTestId('report-review-notice')).toContainText('日期缺少依据')
   await page.reload()
-  const revise = page.getByRole('button', { name: '继续修订报告', exact: true })
+  const revise = page.getByRole('button', { name: '修订报告', exact: true })
   await expect(revise).toBeEnabled()
   expect(fake.recoveries).toHaveLength(0)
   await revise.click()
@@ -1015,7 +1104,7 @@ for (const pending of [false, true]) {
     await page
       .getByRole('button', { name: pending ? '重试恢复请求' : '继续生成报告', exact: true })
       .click()
-    await expect(page.getByRole('button', { name: '继续修订报告', exact: true })).toBeEnabled()
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toBeEnabled()
     expect(fake.recoveries).toHaveLength(pending ? 1 : 0)
     expect(fake.runs).toHaveLength(1)
     expect((await research(page)).turns.at(-1)?.recoveryRequest).toBeUndefined()

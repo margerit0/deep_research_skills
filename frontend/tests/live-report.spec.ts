@@ -1,4 +1,6 @@
 import { expect, test } from '@playwright/test'
+import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import type { Page } from '@playwright/test'
 import type { LiveResearch, ReportEvent } from '../src/data/liveSchema'
 import type { ServerRun } from '../src/api/langgraph'
@@ -647,3 +649,90 @@ for (const width of [1440, 320]) {
     expect(fake.runs).toHaveLength(1)
   })
 }
+
+test('report: a paused review leaves the complete manuscript readable and exportable in the original run', async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  const { fake, run, control } = await setup(page)
+  const markdown =
+    '# 提前交付的完整报告 🐳\n\n原始结论与来源已写完 [1]。\n\n## 来源\n[1] 测试来源 https://example.com/a'
+  const hash = createHash('sha256').update(markdown).digest('hex')
+  control.events = start(run, markdown)
+  const writing = control.events[0].writing_attempt_id
+  control.events.push({
+    ...event(run, writing, 3, 'finished', new TextEncoder().encode(markdown).length),
+    sha256: hash,
+  })
+  let releaseReview!: () => void
+  const reviewGate = new Promise<void>((resolve) => {
+    releaseReview = resolve
+  })
+  const reviewed = reviewGate.then(() => {
+    control.sealed = true
+    fake.change(
+      {
+        research_status: 'succeeded',
+        research_phase: 'complete',
+        final_report: markdown,
+        report_research_id: String(run.metadata.atlas_research_id),
+        report_run_id: run.run_id,
+        report_turn_id: String(run.metadata.atlas_turn_id),
+        report_attempt_id: run.run_id,
+        report_writing_attempt_id: writing,
+        report_reviews: [
+          {
+            status: 'completed',
+            passed: true,
+            writing_attempt_id: writing,
+            report_sha256: hash,
+            warnings: ['引用限定供参考。'],
+            source_support: [
+              {
+                claim_id: 1,
+                claim_sha256: createHash('sha256')
+                  .update(markdown.split('\n\n## 来源')[0])
+                  .digest('hex'),
+                evidence: [{ url: 'https://example.com/a' }],
+              },
+            ],
+          },
+        ],
+      },
+      'success',
+    )
+  })
+  await refresh(page)
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('报告已生成')
+  await expect(card).toContainText('核验中')
+  await expect(card).toContainText('原始结论与来源已写完')
+  await expect(draft(page)).toHaveCount(0)
+  await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'running')
+  await expect(page.getByRole('button', { name: '发送消息' })).toBeDisabled()
+  expect((await saved(page)).report).toBe('')
+  expect(control.sealed).toBe(false)
+  await card.getByRole('button', { name: '复制 Markdown' }).click()
+  const exported = (await page.evaluate(() => navigator.clipboard.readText())).replace(
+    /\r\n/g,
+    '\n',
+  )
+  expect(exported).toContain('核验提示')
+  expect(exported).toContain('核验中')
+  expect(exported.endsWith(markdown)).toBe(true)
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    card.getByRole('button', { name: '下载 Markdown' }).click(),
+  ])
+  expect(readFileSync(await download.path(), 'utf8')).toBe(exported)
+  releaseReview()
+  await reviewed
+  await refresh(page)
+  await expect(card).toContainText('核验通过')
+  await expect(card).not.toContainText('核验提示')
+  await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'succeeded')
+  expect(control.events.filter((event) => event.kind === 'started')).toHaveLength(1)
+  expect(fake.submissions).toHaveLength(1)
+  expect(fake.runs).toHaveLength(1)
+})

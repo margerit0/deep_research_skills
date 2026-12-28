@@ -1,17 +1,23 @@
 import type { LiveResearch, LiveThread, ReportEvent, ReportStream } from './liveSchema'
 
-export function reportScope(thread: LiveThread, research: LiveResearch): ReportStream {
+export function reportScope(
+  thread: LiveThread,
+  research: LiveResearch,
+  runId?: string,
+): ReportStream {
   const turn = research.turns.at(-1)!
+  const reportRunId = runId ?? turn.runId!
   return {
     serverUrl: thread.serverUrl,
     threadId: thread.threadId,
     researchId: research.id,
     turnId: turn.id,
-    runId: turn.runId!,
+    runId: reportRunId,
     attemptId:
-      research.execution && research.execution.run_id === turn.runId
+      research.execution?.attempts.find((attempt) => attempt.run_id === reportRunId)?.attempt_id ??
+      (research.execution && research.execution.run_id === reportRunId
         ? research.execution.attempt_id
-        : turn.runId!,
+        : reportRunId),
     events: [],
     sequence: 0,
     gap: false,
@@ -32,8 +38,8 @@ export function sameReportScope(a: ReportStream, b: ReportStream) {
   )
 }
 
-export function savedReportStream(thread: LiveThread, research: LiveResearch) {
-  const scope = reportScope(thread, research)
+export function savedReportStream(thread: LiveThread, research: LiveResearch, runId?: string) {
+  const scope = reportScope(thread, research, runId)
   return research.reportStreams
     ?.slice()
     .reverse()
@@ -65,9 +71,11 @@ export function mergeReportEvents(
   incoming: ReportEvent[],
   cursor?: string,
   replay?: ReportReplay,
+  runId?: string,
 ): ReportStream[] {
-  const scope = reportScope(thread, research)
-  const saved = savedReportStream(thread, research)
+  const scope = reportScope(thread, research, runId)
+  if (incoming.some((event) => !ownsReportEvent(scope, event))) return research.reportStreams ?? []
+  const saved = savedReportStream(thread, research, runId)
   const replaced = !!saved && !!replay?.reset && saved.journalId !== replay.journalId
   const stream = { ...(replaced ? scope : (saved ?? scope)) }
   const first = incoming[0]
@@ -133,6 +141,8 @@ export type WritingDraft = {
   offset: number
   state: 'writing' | 'finished' | 'failed' | 'unconfirmed'
   sequence: number
+  sha256?: string
+  failedAfterFinish?: boolean
 }
 
 // Only immutable streams are cached. A reset, conflict, gap or replacement
@@ -173,8 +183,13 @@ export function writingDrafts(stream: ReportStream): WritingDraft[] {
   let current: WritingDraft | undefined
   for (const event of stream.events) {
     // Never concatenate past a missing/conflicting event, even if SSE arrived later.
-    if (event.sequence !== expected || stream.conflicts.includes(event.sequence)) {
-      if (current) current.state = 'unconfirmed'
+    if (
+      !ownsReportEvent(stream, event) ||
+      event.sequence !== expected ||
+      stream.conflicts.includes(event.sequence)
+    ) {
+      if (current && (current.state === 'writing' || stream.conflicts.includes(event.sequence)))
+        current.state = 'unconfirmed'
       break
     }
     expected++
@@ -191,6 +206,19 @@ export function writingDrafts(stream: ReportStream): WritingDraft[] {
       }
       drafts.push(current)
     } else {
+      // Older servers reused the writing channel for a later review failure.
+      // Keep the successful writing boundary; delivery still verifies its hash
+      // and requires the matching review before accepting this legacy sequence.
+      if (
+        current?.state === 'finished' &&
+        event.kind === 'failed' &&
+        current.id === event.writing_attempt_id &&
+        event.offset === current.offset
+      ) {
+        current.failedAfterFinish = true
+        current.sequence = event.sequence
+        continue
+      }
       if (
         !current ||
         current.id !== event.writing_attempt_id ||
@@ -204,7 +232,10 @@ export function writingDrafts(stream: ReportStream): WritingDraft[] {
       if (event.kind === 'delta') {
         current.text += event.text!
         current.offset += encoder.encode(event.text!).length
-      } else current.state = event.kind === 'failed' ? 'failed' : 'finished'
+      } else {
+        current.state = event.kind === 'failed' ? 'failed' : 'finished'
+        if (event.kind === 'finished') current.sha256 = event.sha256
+      }
     }
   }
   if (

@@ -227,15 +227,13 @@ def test_review_time_does_not_spend_writer_budget(capture, monkeypatch):
         yield AIMessageChunk(content="Revised report" if messages else "Initial report")
 
     async def review(report, _):
-        if report == "Initial report":
-            await asyncio.sleep(0.35)
-            return ["Revise"]
+        await asyncio.sleep(0.35)
         return None
 
     text, _ = asyncio.run(reports.stream_final_report(
         SimpleNamespace(astream=stream), [], capture.state, review=review,
     ))
-    assert text == "Revised report"
+    assert text == "Initial report"
 
 
 def test_writer_progress_publishes_only_safe_phases(capture):
@@ -390,7 +388,7 @@ def test_two_concurrent_writers_keep_distinct_identities(capture, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", ["pass", "reject", "unavailable", "transport"])
-def test_review_preserves_drafts_and_shares_generation_budget(capture, mode):
+def test_review_preserves_first_complete_draft_without_automatic_revision(capture, mode):
     calls, decisions = [], []
 
     async def stream(messages):
@@ -404,22 +402,96 @@ def test_review_preserves_drafts_and_shares_generation_budget(capture, mode):
         decisions.append((report, attempt_id))
         if mode == "unavailable":
             raise RuntimeError("review unavailable")
-        if len(decisions) == 1 or mode == "reject":
+        if mode in {"reject", "transport"}:
             return ["Revise using source conditions"]
         return None
 
     async def run():
         return await reports.stream_final_report(SimpleNamespace(astream=stream), [], capture.state, review=review)
 
-    if mode in {"reject", "unavailable"}:
+    if mode in {"reject", "unavailable", "transport"}:
         with pytest.raises((ValueError, RuntimeError)):
             asyncio.run(run())
     else:
         report, owner = asyncio.run(run())
-        assert report == "修订稿"
+        assert report == "原稿"
         assert owner["report_writing_attempt_id"] == decisions[-1][1]
-    assert len(calls) == (3 if mode == "transport" else 1 if mode == "unavailable" else 2)
-    assert len(decisions) <= 2
+    assert len(calls) == (2 if mode == "transport" else 1)
+    assert len(decisions) == 1
     assert len({item["writing_attempt_id"] for item in capture.events if item["kind"] == "started"}) == len(calls)
     assert any(item.get("text") == "原稿" for item in capture.events)
+    assert capture.events[-1]["kind"] == "finished"
+    assert sum(item["kind"] == "failed" for item in capture.events) == (1 if mode == "transport" else 0)
     assert capture.journal.read(capture.identity)["sealed"]
+
+
+@pytest.mark.parametrize("outcome", ["passed", "rejected", "timeout", "cancelled"])
+def test_finished_body_is_delivered_before_same_run_review_and_survives_it(capture, outcome):
+    import hashlib
+
+    body = " \r\n# 原始报告 🌌\r\n\r\n证据与结论。\r\n "
+    calls = []
+
+    async def check():
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def stream(_):
+            calls.append("write")
+            yield AIMessageChunk(content=body, response_metadata={"finish_reason": "stop"})
+
+        async def review(candidate, writing_attempt_id):
+            assert candidate == body.strip()
+            assert writing_attempt_id == capture.events[-1]["writing_attempt_id"]
+            entered.set()
+            await release.wait()
+            if outcome == "rejected":
+                return ["Explicit revision required"]
+            if outcome == "timeout":
+                raise TimeoutError("private timeout")
+
+        task = asyncio.create_task(reports.stream_final_report(
+            SimpleNamespace(astream=stream), [], capture.state, review=review,
+        ))
+        await entered.wait()
+        assert not task.done()
+        finished = capture.events[-1]
+        assert finished["kind"] == "finished"
+        assert finished["offset"] == len(body.encode("utf-8"))
+        assert finished["sha256"] == hashlib.sha256(body.strip().encode()).hexdigest()
+        assert {event["run_id"] for event in capture.events} == {capture.identity.run_id}
+        assert not capture.journal.read(capture.identity)["sealed"]
+        if outcome == "cancelled":
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        else:
+            release.set()
+            if outcome in {"rejected", "timeout"}:
+                with pytest.raises(ValueError if outcome == "rejected" else TimeoutError):
+                    await task
+            else:
+                report, _ = await task
+                assert report == body.strip()
+
+    asyncio.run(check())
+    assert calls == ["write"]
+    assert [event["kind"] for event in capture.events] == ["started", "delta", "finished"]
+    assert capture.journal.read(capture.identity)["sealed"]
+
+
+def test_explicitly_truncated_non_grok_body_is_never_finished_or_reviewed(capture):
+    calls, reviewed = [], []
+
+    async def stream(_):
+        calls.append("write")
+        yield AIMessageChunk(content="Unfinished report", response_metadata={"finish_reason": "length"})
+
+    async def review(*args):
+        reviewed.append(args)
+
+    with pytest.raises(reports.ReportGenerationError):
+        asyncio.run(reports.stream_final_report(
+            SimpleNamespace(astream=stream), [], capture.state, review=review,
+        ))
+    assert len(calls) == reports.MAX_WRITING_ATTEMPTS and reviewed == []
+    assert not any(event["kind"] == "finished" for event in capture.events)

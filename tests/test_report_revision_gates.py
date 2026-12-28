@@ -159,6 +159,49 @@ def test_truncation_preserves_pairs_instead_of_shifting_claims():
     assert not result["passed"] and len(result["issues"]) == len(result["issue_claim_ids"]) == 12
     assert result["issues"] == [REPORT_SOURCE_ISSUE, *decision["issues"][:11]]
     assert result["issue_claim_ids"] == [0, *decision["issue_claim_ids"][:11]]
+    findings = result["verification_summary"]["findings"]
+    assert {item["message"] for item in findings} >= {REPORT_SOURCE_ISSUE, *decision["issues"]}
+    assert sum(item["claim_id"] == 2 for item in findings) == 12
+    assert result["verification_summary"]["pending_ids"] == [1, 2]
+
+
+def test_global_refusal_without_individual_information_omits_counts():
+    report = report_with("事实 1。[1]\n\n事实 2。[1]")
+    result = audit(installation_material(), report, {"passed": False, "issues": ["缺少用户要求的比较对象。"],
+                                                    "issue_claim_ids": [0]})
+    assert result["verification_summary"] == {
+        "version": 1, "findings": [{"claim_id": 0, "message": "缺少用户要求的比较对象。"}],
+    }
+
+
+def test_summary_rejects_wrong_claim_hash_and_deduplicates_current_findings():
+    from deep_research.report_review import _verification_summary
+
+    report = report_with("事实 1。[1]\n\n事实 2。[1]")
+    state = installation_material()
+    passed = audit(state, report, supported(report))
+    proofs = deepcopy(passed["source_support"])
+    proofs[0]["claim_sha256"] = "0" * 64
+    result = {"passed": False, "issues": ["本项缺少条件。"] * 2, "issue_claim_ids": [2, 2],
+              "verified_claim_support": proofs, "rejected_source_support": [proofs[1]]}
+    summary = _verification_summary(report, result, report_claims(report))
+    assert summary["verified_ids"] == [] and summary["pending_ids"] == [1, 2]
+    assert summary["findings"] == [{"claim_id": 2, "message": "本项缺少条件。"},
+                                   {"claim_id": 1, "message": "该处尚缺充分核验依据。"}]
+
+
+def test_verification_summary_does_not_copy_private_payloads_or_credentials():
+    from deep_research.report_review import _verification_summary
+
+    report = report_with("事实 1。[1]")
+    result = {"passed": False, "issues": ["请核对条件。"], "issue_claim_ids": [1],
+              "diagnostics": {"raw_response": "PRIVATE_PAYLOAD"}, "internal_prompt": "PRIVATE_PROMPT"}
+    summary = _verification_summary(report, result, report_claims(report), findings=[
+        (1, "sk-abcdefghijklmnop " + "待核实" * 500),
+    ])
+    encoded = json.dumps(summary, ensure_ascii=False)
+    assert not any(value in encoded for value in ("PRIVATE_PAYLOAD", "PRIVATE_PROMPT", "sk-abcdefghijklmnop"))
+    assert all(len(item["message"]) <= 1000 for item in summary["findings"])
 
 
 def test_single_unsupported_claim_retains_its_location_with_global_errors():

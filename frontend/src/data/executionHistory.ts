@@ -283,7 +283,7 @@ function callStep(calls: Call[], running: boolean): HistoryStep {
         e.http_status !== undefined && 'HTTP ' + e.http_status,
         activityReason(e),
         e.review?.characters ? `有效输出 ${e.review.characters} 字符` : '',
-        e.review?.total ? `已核验 ${e.review.checked}/${e.review.total} 条断言` : '',
+        e.review?.total ? `已处理 ${e.review.checked}/${e.review.total} 条断言` : '',
       ),
     ]
   })

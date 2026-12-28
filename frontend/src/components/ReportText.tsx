@@ -7,6 +7,7 @@ import type { ReviewedReferences } from '../data/reviewedReport'
 type MdNode = { type: string; value?: string; url?: string; children?: MdNode[] }
 
 const CITE_HREF = /^#cite-(\d+)$/
+const VERIFICATION_HREF = /^#verification-claim-(\d+)$/
 
 // Turns bare "[3]" markers in prose into links the card resolves against its source list.
 function remarkCitations() {
@@ -41,10 +42,14 @@ function ReportText({
   children,
   citations,
   references,
+  pendingClaims,
+  selectedClaim,
 }: {
   children: string
   citations?: ReadonlySet<string>
   references?: ReviewedReferences
+  pendingClaims?: ReadonlySet<number>
+  selectedClaim?: number
 }) {
   return (
     <div className="cw-report-markdown">
@@ -52,12 +57,29 @@ function ReportText({
         remarkPlugins={citations ? [remarkGfm, remarkCitations] : [remarkGfm]}
         skipHtml
         urlTransform={(url) =>
-          references?.has(url) || (citations && CITE_HREF.test(url))
+          references?.has(url) ||
+          (citations && CITE_HREF.test(url)) ||
+          pendingClaims?.has(Number(url.match(VERIFICATION_HREF)?.[1]))
             ? url
             : (safeHttpUrl(url) ?? '')
         }
         components={{
           a: ({ href, children: label }) => {
+            const pending = href?.match(VERIFICATION_HREF)
+            const claimId = Number(pending?.[1])
+            if (pending && pendingClaims?.has(claimId))
+              return (
+                <button
+                  type="button"
+                  className="cw-verification-marker"
+                  data-verification-claim={claimId}
+                  data-highlight={selectedClaim === claimId}
+                  aria-label={`第 ${claimId} 项待核实，查看意见`}
+                  aria-pressed={selectedClaim === claimId}
+                >
+                  待核实
+                </button>
+              )
             const reference = href ? references?.get(href) : undefined
             if (reference?.kind === 'user')
               return (

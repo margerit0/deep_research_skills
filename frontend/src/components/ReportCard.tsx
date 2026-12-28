@@ -3,6 +3,10 @@ import { safeHttpUrl, type ReportStatus } from '../data/live'
 import type { ReportReview, ResearchSource } from '../data/liveSchema'
 import { outlineReport } from '../data/reportOutline'
 import { decorateReviewedReport } from '../data/reviewedReport'
+import { annotatePendingReport } from '../data/reportAnnotations'
+import { exportReport, type ReportPresentation } from '../data/reportPresentation'
+import type { ReportVerification as Verification } from '../state/useReportDelivery'
+import { ReportVerification } from './ReportVerification'
 import { Icon } from './Icon'
 import ReportText from './ReportText'
 
@@ -43,6 +47,7 @@ export type ReportCardProps = {
   draft?: { id: string; label: string }
   topic?: string
   lanes?: number
+  completedTasks?: number
   retrievedCount?: number
   duration?: string
   model?: string
@@ -52,6 +57,9 @@ export type ReportCardProps = {
   ariaLabel?: string
   reportReview?: ReportReview
   reviewedSources?: ResearchSource[]
+  presentation?: ReportPresentation
+  verification?: Verification
+  versionLabel?: string
   children?: ReactNode
 }
 
@@ -75,6 +83,7 @@ export default function ReportCard({
   draft,
   topic,
   lanes,
+  completedTasks,
   retrievedCount = 0,
   duration,
   model,
@@ -84,6 +93,9 @@ export default function ReportCard({
   ariaLabel,
   reportReview,
   reviewedSources,
+  presentation,
+  verification,
+  versionLabel,
   children,
 }: ReportCardProps) {
   const [decoration, setDecoration] = useState<{
@@ -117,7 +129,12 @@ export default function ReportCard({
     decoration.sources === reviewedSources
       ? decoration.result
       : undefined
-  const displayMarkdown = display?.markdown ?? markdown
+  const annotations = useMemo(
+    () =>
+      annotatePendingReport(markdown, display?.markdown ?? markdown, verification?.findings ?? []),
+    [markdown, display?.markdown, verification?.findings],
+  )
+  const displayMarkdown = annotations.markdown
   const mode = draft ? 'draft' : 'report'
   const outline = useMemo(() => outlineReport(displayMarkdown, mode), [displayMarkdown, mode])
   const { lead, conclusion, sources } = outline
@@ -133,13 +150,20 @@ export default function ReportCard({
   const [allSources, setAllSources] = useState(false)
   const [copied, setCopied] = useState<'done' | 'failed'>()
   const [flash, setFlash] = useState<{ index: string; at: number }>()
+  const [verificationOpen, setVerificationOpen] = useState(false)
+  const [selectedClaim, setSelectedClaim] = useState<number>()
+  const [locating, setLocating] = useState<{
+    claimId: number
+    target: 'text' | 'finding'
+    at: number
+  }>()
   const card = useRef<HTMLElement>(null)
   const open = expanded || !collapsible
   const highlight = summary ?? (!open ? conclusion : undefined)
   const excerpt = highlight && (open ? highlight.body : preview(highlight.body, SUMMARY_CHARS))
   const visibleSections = open ? sections : sections.slice(0, summary ? 0 : 1)
   const hiddenSections = sections.length - visibleSections.length + (conclusion ? 1 : 0)
-  const sourceCount = sources.length || retrievedCount
+  const sourceCount = sources.length
   const shownSources = allSources ? sources : sources.slice(0, SOURCES_SHOWN)
 
   // The target row only exists once the longer source list has rendered.
@@ -158,7 +182,25 @@ export default function ReportCard({
     return () => clearTimeout(timer)
   }, [copied])
 
+  useEffect(() => {
+    if (!locating) return
+    const selector =
+      locating.target === 'text' ? 'data-verification-claim' : 'data-verification-finding'
+    const target = card.current?.querySelector<HTMLElement>(`[${selector}="${locating.claimId}"]`)
+    target?.scrollIntoView({ block: 'center', behavior: scrollMotion() })
+    target?.focus({ preventScroll: true })
+  }, [locating, open, verificationOpen, displayMarkdown])
+
   const followCitation = (event: MouseEvent) => {
+    const pending = (event.target as HTMLElement).closest<HTMLElement>('[data-verification-claim]')
+    if (pending) {
+      const claimId = Number(pending.dataset.verificationClaim)
+      if (!annotations.claims.has(claimId)) return
+      setVerificationOpen(true)
+      setSelectedClaim(claimId)
+      setLocating({ claimId, target: 'finding', at: Date.now() })
+      return
+    }
     const cite = (event.target as HTMLElement).closest<HTMLElement>('[data-cite]')
     if (!cite) return
     event.preventDefault()
@@ -167,13 +209,16 @@ export default function ReportCard({
     setAllSources(true)
     setFlash({ index, at: Date.now() })
   }
+  const exportMarkdown = exportReport(markdown, presentation, verification?.findings)
   const copy = () =>
-    navigator.clipboard.writeText(markdown).then(
+    navigator.clipboard.writeText(exportMarkdown).then(
       () => setCopied('done'),
       () => setCopied('failed'),
     )
   const download = () => {
-    const url = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))
+    const url = URL.createObjectURL(
+      new Blob([exportMarkdown], { type: 'text/markdown;charset=utf-8' }),
+    )
     const link = document.createElement('a')
     link.href = url
     link.download = fileName(title)
@@ -191,7 +236,9 @@ export default function ReportCard({
   )
   const pill = draft
     ? [status === 'writing' ? 'active' : 'warn', draft.label]
-    : statusLabels[status]
+    : presentation
+      ? ['neutral', presentation.mainLabel]
+      : statusLabels[status]
   return (
     <section
       ref={card}
@@ -215,6 +262,7 @@ export default function ReportCard({
             )}
           </div>
           {draft && <span className="cw-report-hint">内容以最终确认的报告为准。</span>}
+          {versionLabel && <span className="cw-report-hint">{versionLabel}</span>}
           {!draft && status !== 'writing' && (
             <div className="cw-report-actions">
               <button
@@ -242,15 +290,28 @@ export default function ReportCard({
         {topic && topic !== title && <p className="cw-report-topic">{topic}</p>}
         {!draft && (
           <ul className="cw-report-meta">
-            {!!lanes && (
+            {completedTasks !== undefined ? (
               <li>
                 <Icon name="branch" />
-                {lanes} 个研究方向
+                已完成 {completedTasks} 个研究任务
+              </li>
+            ) : (
+              !!lanes && (
+                <li>
+                  <Icon name="branch" />
+                  {presentation ? `已委派 ${lanes} 个研究任务` : `${lanes} 个研究方向`}
+                </li>
+              )
+            )}
+            {retrievedCount > 0 && (
+              <li>
+                <Icon name="link" />
+                检索来源 {retrievedCount} 条
               </li>
             )}
             <li>
               <Icon name="link" />
-              {sourceCount ? `${sourceCount} 条来源` : '暂无来源'}
+              {sourceCount ? `报告引用 ${sourceCount} 条` : '暂无报告引用'}
             </li>
             {duration && (
               <li>
@@ -267,6 +328,21 @@ export default function ReportCard({
           </ul>
         )}
       </header>
+      {presentation && verification && (
+        <ReportVerification
+          presentation={presentation}
+          verification={verification}
+          open={verificationOpen}
+          selectedClaim={selectedClaim}
+          locatable={annotations.claims}
+          onOpen={setVerificationOpen}
+          onLocate={(finding) => {
+            setExpanded(true)
+            setSelectedClaim(finding.claimId)
+            setLocating({ claimId: finding.claimId, target: 'text', at: Date.now() })
+          }}
+        />
+      )}
       {children}
       {highlight && excerpt && (
         <aside className="cw-report-summary" aria-label={highlight.heading}>
@@ -275,7 +351,12 @@ export default function ReportCard({
             {highlight.heading}
             {excerpt !== highlight.body && <small>节选</small>}
           </h4>
-          <ReportText citations={citations} references={display?.references}>
+          <ReportText
+            citations={citations}
+            references={display?.references}
+            pendingClaims={annotations.claims}
+            selectedClaim={selectedClaim}
+          >
             {excerpt}
           </ReportText>
         </aside>
@@ -283,7 +364,12 @@ export default function ReportCard({
       <div className="cw-report-body">
         {lead && (
           <div className="cw-report-lead">
-            <ReportText citations={citations} references={display?.references}>
+            <ReportText
+              citations={citations}
+              references={display?.references}
+              pendingClaims={annotations.claims}
+              selectedClaim={selectedClaim}
+            >
               {open ? lead : preview(lead)}
             </ReportText>
           </div>
@@ -296,7 +382,12 @@ export default function ReportCard({
               </span>
               {section.heading}
             </h4>
-            <ReportText citations={citations} references={display?.references}>
+            <ReportText
+              citations={citations}
+              references={display?.references}
+              pendingClaims={annotations.claims}
+              selectedClaim={selectedClaim}
+            >
               {open ? section.body : preview(section.body)}
             </ReportText>
           </section>
@@ -306,7 +397,12 @@ export default function ReportCard({
             <Icon name="target" />
             <div>
               <b>{conclusion.heading}</b>
-              <ReportText citations={citations} references={display?.references}>
+              <ReportText
+                citations={citations}
+                references={display?.references}
+                pendingClaims={annotations.claims}
+                selectedClaim={selectedClaim}
+              >
                 {conclusion.body}
               </ReportText>
             </div>

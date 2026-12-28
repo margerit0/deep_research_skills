@@ -7,6 +7,7 @@ import { Icon } from '../Icon'
 import { Inspector } from '../Inspector'
 import { StatusMark } from '../StatusMark'
 import './workflow-run.css'
+import { useReportDelivery } from '../../state/useReportDelivery'
 
 const RESEARCHERS_PER_GROUP = 20
 
@@ -17,6 +18,7 @@ export function WorkflowRunGraph({ controller }: { controller: WorkspaceControll
 
 function WorkflowRunGraphForTurn({ controller }: { controller: WorkspaceController }) {
   const { state, dispatch, liveRun, thread, nodes, inspectNode, live } = controller
+  const delivery = useReportDelivery(liveRun, thread.live)
   const revision = liveRun?.workflow ?? thread.live!.workflow!
   const selected = nodes.find((node) => node.id === state.selectedNode) ?? nodes[0]
   const researchers = nodes.filter((node) => node.researcher)
@@ -101,7 +103,8 @@ function WorkflowRunGraphForTurn({ controller }: { controller: WorkspaceControll
         <span>运行图谱</span>
         <span className="cw-spacer" />
         <span className="cw-label" role="status">
-          {liveRun ? liveStatusText[liveRun.status] : '未开始'}
+          {delivery?.presentation.mainLabel ??
+            (liveRun ? liveStatusText[liveRun.status] : '未开始')}
         </span>
         <button
           type="button"

@@ -63,10 +63,13 @@ function ReviewClock({ calls, last }: { calls: ActivityEvent[]; last: ActivityEv
         {review.total > 0 && (
           <>
             {' '}
-            · 已核验断言 {review.checked}/{review.total}
+            · 已处理断言 {review.checked}/{review.total}
           </>
         )}
       </h3>
+      {review.total > 0 && (
+        <p className="cw-muted">处理进度包含待核实断言，核验结论以报告中的证据核验为准。</p>
+      )}
       <ul>{current.map(row)}</ul>
       {complete.length > 4 ? (
         <details>

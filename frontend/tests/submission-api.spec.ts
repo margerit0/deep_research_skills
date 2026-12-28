@@ -823,7 +823,8 @@ test('super agent: recover a saved audit after compression times out and review 
     ])
     expect(original.recovery).toMatchObject({ allowed: true, reason: 'retry_report_review' })
     const report = page.getByTestId('live-report')
-    await expect(report).toHaveCount(0)
+    await expect(report).toBeVisible()
+    await expect(report.getByTestId('report-verification')).toContainText('核验暂未完成')
     const calls = await f.counts()
     expect(calls).toMatchObject({
       'worker-A': 1, 'worker-B': 2, 'search-A': 1, 'search-B': 1,
@@ -834,7 +835,7 @@ test('super agent: recover a saved audit after compression times out and review 
     const retry = page.waitForRequest(
       (request) => request.method() === 'POST' && request.url().includes('/recoveries/'),
     )
-    await page.getByRole('button', { name: '重试审核', exact: true }).click()
+    await page.getByRole('button', { name: '重新核验', exact: true }).click()
     const request = await retry
     const recoveryPath = new URL(request.url()).pathname.replace(/^\/api/, '')
     const body = request.postDataJSON()
@@ -854,7 +855,7 @@ test('super agent: recover a saved audit after compression times out and review 
     expect(pending.attempts.at(-1)).toMatchObject({
       attempt_id: recoveryPath.split('/').at(-1), kind: 'review',
     })
-    await expect(report).toHaveCount(0)
+    await expect(report).toBeVisible()
     expect(await f.counts()).toEqual(calls)
     await page.getByRole('button', { name: '重试同一提交', exact: true }).click()
     const delivered = await f.completed(path)
@@ -1313,7 +1314,7 @@ test('report native: resume a timed-out review without rewriting or researching'
   await checkReviewRecovery(page, info, 'fail-excerpt-review')
 })
 
-test('report native: retry invalid JSON once and recover the same draft', async ({ page }, info) => {
+test('report native: retry invalid JSON within limits and recover the same draft', async ({ page }, info) => {
   await checkReviewRecovery(page, info, 'invalid-review-json')
 })
 
@@ -1359,23 +1360,27 @@ async function checkReviewRecovery(
     })
     expect(original.tasks?.map((task) => task.status)).toEqual(['completed', 'completed'])
     expect(original.recovery.reason).toBe('retry_report_review')
-    await expect(page.getByTestId('report-review-notice')).toContainText('报告已生成，审核暂未完成')
+    const report = page.getByTestId('live-report')
+    await expect(report).toContainText(sample.claims.publicB)
+    await expect(report.getByTestId('report-verification')).toContainText('核验暂未完成')
+    await expect(page.getByTestId('report-review-notice')).toHaveCount(0)
     const before = await f.counts()
-    if (failure === 'invalid-review-json') expect(before['excerpt-review']).toBe(2)
+    if (failure === 'invalid-review-json') expect(before['excerpt-review']).toBe(3) // initial read and two format corrections
     await f.stop()
     await f.start()
     await f.release(failure)
     await page.reload()
-    await expect(page.getByTestId('live-report')).toHaveCount(0)
-    await expect(page.getByTestId('report-review-notice')).toBeVisible()
+    await expect(report).toContainText(sample.claims.publicB)
+    await expect(report.getByTestId('report-verification')).toContainText('核验暂未完成')
     const retry = page.waitForRequest(
       (request) => request.method() === 'POST' && request.url().includes('/recoveries/'),
     )
-    await page.getByRole('button', { name: '重试审核', exact: true }).click()
+    await page.getByRole('button', { name: '重新核验', exact: true }).click()
     const request = await retry
     await expect(page.getByTestId('live-report')).toContainText(sample.claims.publicB)
     await expect(page.getByTestId('report-review-notice')).toHaveCount(0)
     const result = await f.completed(path)
+    await expect(report.getByTestId('report-verification')).toContainText('核验通过')
     const state = (
       await (await f.get(`/threads/${live.threadId}/state/${result.checkpoint_id}`)).json()
     ).values
@@ -1430,7 +1435,7 @@ test('report native: supplement survives source failure, interrupted acceptance 
     const before = await f.counts()
 
     const supplementInput = page.getByLabel('补充证据链接')
-    const addEvidence = page.getByRole('button', { name: '添加证据并重审' })
+    const addEvidence = page.getByRole('button', { name: '补充证据并核验' })
     await f.pause('report-source')
     await supplementInput.fill(url)
     const failed = page.waitForResponse((response) => response.url().includes('/recoveries/') && response.status() === 422)
@@ -1528,13 +1533,13 @@ for (const mode of ['after-write-restart', 'mid-write-restart', 'rejected'] as c
       await f.pause(pausePoint)
       await page.getByLabel('补充证据链接').fill(url)
       const request = page.waitForRequest((item) => item.method() === 'POST' && item.url().includes('/recoveries/'))
-      await page.getByRole('button', { name: '添加证据并重审' }).click()
+      await page.getByRole('button', { name: '补充证据并核验' }).click()
       const supplement = await request
       const recoveryPath = new URL(supplement.url()).pathname.replace(/^\/api/, '')
       let replayPath = recoveryPath
       let replayBody = supplement.postDataJSON()
       await f.entered(pausePoint)
-      await expect(page.getByTestId('live-report')).toHaveCount(0)
+      await expect(page.getByTestId('live-report')).toBeVisible()
       if (mode !== 'rejected') {
         await f.stop()
         await f.release(pausePoint)
@@ -1545,7 +1550,7 @@ for (const mode of ['after-write-restart', 'mid-write-restart', 'rejected'] as c
         await page.reload()
         const resumed = page.waitForRequest((item) => item.method() === 'POST' && item.url().includes('/recoveries/'))
         const resumeLabel = interrupted.recovery.reason === 'retry_report_review'
-          ? '重试审核'
+          ? '重新核验'
           : interrupted.recovery.reason === 'retry_report_generation'
             ? '重试生成报告'
             : interruptedReview(interrupted) ? '继续审核报告' : '继续生成报告'
@@ -1581,7 +1586,8 @@ for (const mode of ['after-write-restart', 'mid-write-restart', 'rejected'] as c
         expect(last.passed).toBe(false)
         if (mode === 'rejected') expect(last.revision_of_report_sha256).toBe(originalSha)
         else expect(last.revision_failure.reason).toBe('report_revision_receipt_unknown')
-        await expect(page.getByTestId('live-report')).toHaveCount(0)
+        await expect(page.getByTestId('live-report')).toBeVisible()
+        await expect(page.getByTestId('live-report').getByTestId('report-verification')).toContainText('有待核实内容')
       }
       const after = await f.counts()
       expect(after).toMatchObject({

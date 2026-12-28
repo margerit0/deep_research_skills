@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from '../api/langgraph'
 import * as submissions from '../api/submissions'
-import type { BackendConfig, LiveResearch, ResearchEvent, ReportEvent, RunSelection } from '../data/liveSchema'
+import type {
+  BackendConfig,
+  LiveResearch,
+  ResearchEvent,
+  ReportEvent,
+  RunSelection,
+} from '../data/liveSchema'
 import type { Thread, Workspace } from '../data/schema'
 import { applySnapshot } from '../data/live'
 import { applyReceipt } from '../data/executionRecovery'
@@ -144,6 +150,8 @@ export function useLiveResearch(
   const syncRetries = useRef(new Map<string, Retry>())
   const reportReplays = useRef(new Map<string, AbortController>())
   const reportRetries = useRef(new Map<string, Retry>())
+  const historicalReads = useRef(new Set<string>())
+  const historicalSnapshots = useRef(new Set<string>())
   const workflowReplays = useRef(new Map<string, AbortController>())
   const workflowRetries = useRef(new Map<string, Retry>())
   const [workflowReplayStates, setWorkflowReplayStates] = useState<Record<string, ReplayState>>({})
@@ -432,6 +440,79 @@ export function useLiveResearch(
 
   async function recoverReports(thread: Thread, research: LiveResearch, force: boolean) {
     const turn = research.turns.at(-1)!
+    const runIds = [
+      ...new Set([
+        ...(research.execution?.attempts.map((attempt) => attempt.run_id) ?? []),
+        ...(turn.runId ? [turn.runId] : []),
+      ]),
+    ]
+    for (const runId of runIds) {
+      const replayResearch =
+        runId === turn.runId
+          ? research
+          : {
+              ...research,
+              turns: research.turns.map((item) =>
+                item.id === turn.id ? { ...item, runId } : item,
+              ),
+            }
+      await recoverReportRun(thread, replayResearch, force)
+    }
+  }
+
+  async function recoverHistoricalReports(thread: Thread, force: boolean) {
+    const live = thread.live
+    if (!live || current.current.activeThreadId !== thread.id) return
+    for (const old of live.researches.slice(0, -1)) {
+      const turn = old.turns.at(-1)!
+      const key = `${live.serverUrl}:${live.threadId}:${old.id}:${turn.id}:${turn.runId}`
+      if (historicalReads.current.has(key)) continue
+      historicalReads.current.add(key)
+      let research = old
+      try {
+        // An earlier research must never be paired with /state's latest study.
+        // Re-read its accepted fixed checkpoint even if an older browser kept
+        // the report body but stripped rejection locations and proof metadata.
+        if (turn.submissionVersion === 1 && !historicalSnapshots.current.has(key)) {
+          const receipt = await submissions.getReceipt(live, old)
+          if (receipt.run && receipt.checkpoint_id) {
+            const snapshot = await api.getState(live, receipt.checkpoint_id)
+            const currentThread = current.current.threads.find((item) => item.id === thread.id)
+            const latest = currentThread?.live?.researches.find((item) => item.id === old.id)
+            if (
+              !mounted.current ||
+              !latest ||
+              currentThread?.live?.serverUrl !== live.serverUrl ||
+              currentThread.live.threadId !== live.threadId ||
+              latest.turns.at(-1)?.id !== turn.id ||
+              latest.turns.at(-1)?.runId !== turn.runId
+            )
+              continue
+            submissions.validateReceipt(live, latest, receipt)
+            research = applyReceipt(latest, receipt, snapshot.values)
+            if (
+              !commitRef.current(
+                { type: 'live', threadId: thread.id, research, refresh: true },
+                true,
+              )
+            ) {
+              commitRef.current({ type: 'live', threadId: thread.id, research, refresh: true })
+            } else historicalSnapshots.current.add(key)
+          }
+        }
+        await recoverReports(thread, research, force)
+      } catch {
+        // Saved verified copies remain readable. Missing/expired history is
+        // a read failure, never permission to submit, review or generate.
+        await recoverReports(thread, research, force)
+      } finally {
+        historicalReads.current.delete(key)
+      }
+    }
+  }
+
+  async function recoverReportRun(thread: Thread, research: LiveResearch, force: boolean) {
+    const turn = research.turns.at(-1)!
     const saved = savedReportStream(thread.live!, research)
     // Research SSE cursors do not establish that writing has started.
     if (!saved?.events.length && !['writing', 'complete'].includes(research.phase)) {
@@ -451,11 +532,12 @@ export function useLiveResearch(
         capabilities.current.get(thread.live!.serverUrl)?.report_event_replay_version !== 1)
     )
       return
-    if (reportReplays.current.has(thread.id)) return
+    const replayKey = `${thread.id}:${research.id}:${turn.runId}`
+    if (reportReplays.current.has(replayKey)) return
     const retry = reportRetries.current.get(turn.runId)
     if (!force && retry && retry.at > Date.now()) return
     const controller = new AbortController()
-    reportReplays.current.set(thread.id, controller)
+    reportReplays.current.set(replayKey, controller)
     let after = saved?.sequence ?? 0
     let journalId = saved?.journalId
     const state = (value: ReportReplayState['state']) => {
@@ -494,12 +576,16 @@ export function useLiveResearch(
         )
         const latest = current.current.threads
           .find((item) => item.id === thread.id)
-          ?.live?.researches.at(-1)
+          ?.live?.researches.find((item) => item.id === research.id)
         if (
           !mounted.current ||
           controller.signal.aborted ||
           latest?.id !== research.id ||
-          latest.turns.at(-1)?.runId !== turn.runId
+          latest.turns.at(-1)?.id !== turn.id ||
+          (latest.turns.at(-1)?.runId !== turn.runId &&
+            !latest.execution?.attempts.some((attempt) => attempt.run_id === turn.runId)) ||
+          current.current.threads.find((item) => item.id === thread.id)?.live?.serverUrl !==
+            thread.live!.serverUrl
         )
           return
         const pending =
@@ -573,8 +659,8 @@ export function useLiveResearch(
       reportRetries.current.set(turn.runId, { failures, at: Date.now() + retryDelay(failures) })
       state('retrying')
     } finally {
-      if (reportReplays.current.get(thread.id) === controller)
-        reportReplays.current.delete(thread.id)
+      if (reportReplays.current.get(replayKey) === controller)
+        reportReplays.current.delete(replayKey)
     }
   }
 
@@ -973,6 +1059,7 @@ export function useLiveResearch(
         recoverActivities(thread, research),
       ])
     } finally {
+      await recoverHistoricalReports(thread, force)
       syncing.current.delete(threadId)
       if (mounted.current) setRefreshing(new Set(syncing.current))
     }
@@ -1438,8 +1525,16 @@ export function useLiveResearch(
       for (const thread of current.current.threads) {
         const last = thread.live?.researches.at(-1)
         const runId = last?.turns.at(-1)?.runId
+        const historicalReportPending =
+          thread.id === current.current.activeThreadId &&
+          thread.live?.researches.some((research) =>
+            research.execution?.attempts.some((attempt) =>
+              reportRetries.current.has(attempt.run_id),
+            ),
+          )
         if (
           last?.status === 'running' ||
+          historicalReportPending ||
           (runId &&
             (replayRetries.current.has(runId) ||
               reportRetries.current.has(runId) ||
