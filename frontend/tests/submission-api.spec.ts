@@ -1,6 +1,5 @@
 import { expect, test } from '@playwright/test'
 import type { APIRequestContext, Page, Request as BrowserRequest, TestInfo } from '@playwright/test'
-import { interruptedReview } from '../src/data/executionRecovery'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
@@ -8,6 +7,7 @@ import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
 import sample from '../../tests/fixtures/super-agent-acceptance.json' with { type: 'json' }
+import { interruptedReview } from '../src/data/executionRecovery'
 import type {
   BackendConfig,
   LiveThread,
@@ -284,6 +284,107 @@ async function assertBrowserSubmissionAccepted(request: BrowserRequest) {
     research_id: request.postDataJSON().research_id,
   })
 }
+
+test('native proposal requests object clues before offering direction edits', async ({ page }, info) => {
+  const f = await fixture(page.request, info, false, false, false, false, undefined, true)
+  try {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/')
+    const input = page.getByRole('textbox', { name: '研究问题或补充要求' })
+    const card = page.getByRole('region', { name: '研究范围提案' })
+    const retry = card.getByRole('button', { name: '重新生成提案' })
+    const confirm = card.getByRole('button', { name: '确认并开始研究' })
+    const clue = card.getByRole('textbox', { name: '补充研究对象' })
+    const sendClue = card.getByRole('button', { name: '发送线索' })
+    await input.fill('对比 Claude Code 和 Orca 的区别')
+    await expect(page.getByRole('button', { name: '发送消息' })).toBeEnabled()
+    await input.press('Enter')
+    await expect(retry).toBeEnabled({ timeout: 30000 })
+    await expect(card).toContainText('请提供 Orca 的全名或链接')
+    await expect(card).toContainText('Claude Code')
+    await expect(card.getByRole('link')).toHaveCount(1)
+    await expect(card.getByText('研究方向')).toHaveCount(0)
+    await expect(card.getByLabel('自定义研究方向')).toHaveCount(0)
+    await expect(confirm).toHaveCount(0)
+    await expect(clue).toBeEditable()
+    await expect(sendClue).toBeDisabled()
+    await expect(page.getByTestId('live-status').last()).toContainText('等待补充')
+    await page.setViewportSize({ width: 1440, height: 1050 })
+    await card.scrollIntoViewIfNeeded()
+    await card.screenshot({ path: info.outputPath('proposal-card.png'), animations: 'disabled' })
+    await page.setViewportSize({ width: 390, height: 844 })
+    let release!: () => void
+    const hold = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    await page.route('**/atlas/threads/*/submissions/*', async (route) => {
+      if (route.request().method() === 'POST') await hold
+      await route.continue()
+    })
+    try {
+      await retry.click()
+      const draft = page.getByRole('region', { name: '补充线索草稿' })
+      await draft.getByRole('textbox').fill('Orca')
+      await draft.getByRole('textbox').press('Enter')
+      await expect(input).toHaveValue('Orca')
+      await expect(draft.getByRole('button', { name: '发送线索' })).toBeDisabled()
+      await expect(page.locator('details.scope-card textarea')).toHaveCount(0)
+      await draft.screenshot({ path: info.outputPath('proposal-pending.png'), animations: 'disabled' })
+    } finally {
+      release()
+    }
+    await expect(card).toContainText('第 2 版', { timeout: 20000 })
+    await expect(input).toHaveAttribute('placeholder', /全名、链接/)
+    await expect(clue).toHaveValue('Orca')
+    await input.fill('Orca Editor')
+    await expect(clue).toHaveValue('Orca Editor')
+    await clue.fill('我指的是 Orca Editor')
+    await expect(input).toHaveValue('我指的是 Orca Editor')
+    await expect(retry).toBeDisabled()
+    await page.reload()
+    await expect(input).toHaveValue('我指的是 Orca Editor')
+    await expect(retry).toBeDisabled()
+    await expect(clue).toHaveValue('我指的是 Orca Editor')
+    await expect(sendClue).toBeEnabled({ timeout: 15000 })
+    expect(await card.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true)
+    await card.screenshot({ path: info.outputPath('proposal-clue.png'), animations: 'disabled' })
+    await sendClue.click()
+    await expect(confirm).toBeEnabled({ timeout: 20000 })
+    await expect(card).toContainText('第 3 版')
+    await expect(card.getByLabel('自定义研究方向')).toBeEditable()
+    await expect(retry).toHaveCount(0)
+    const live = await cache(page)
+    const turns = live.researches[0].turns
+    expect(turns.map((t) => t.scope?.action)).toEqual(['start', 'revise', 'revise'])
+    expect(turns[2].text).toBe('我指的是 Orca Editor')
+    expect(turns[2].scope).toMatchObject({
+      base_turn_id: turns[1].id,
+      selection: { objects: { left: 'cc' }, custom_directions: [] },
+    })
+    expect((await f.counts()).brief ?? 0).toBe(0)
+    expect(await f.runs(live.threadId)).toHaveLength(3)
+    const direction = card.getByLabel('自定义研究方向')
+    await direction.fill('集成方式')
+    await direction.press('Enter')
+    await input.fill('模拟提案生成失败')
+    await input.press('Enter')
+    await expect(card).toContainText('提案生成失败', { timeout: 20000 })
+    await expect(card).toContainText('集成方式')
+    await expect(card.getByRole('checkbox').first()).toBeDisabled()
+    await expect(clue).toBeEditable()
+    await expect(retry).toBeEnabled()
+    await clue.fill('https://example.org/orca')
+    await expect(sendClue).toBeEnabled()
+    await expect(retry).toBeDisabled()
+    await expect(input).toHaveValue('https://example.org/orca')
+    await card.screenshot({ path: info.outputPath('proposal-failed.png'), animations: 'disabled' })
+    await expect(confirm).toHaveCount(0)
+    await expect(page.getByTestId('live-status').last()).toContainText('等待重试')
+    expect((await f.counts()).brief ?? 0).toBe(0)
+  } finally {
+    await f.finish()
+  }
+})
 
 test('native proposal waits for explicit confirmation across switch, revision and reload', async ({
   page,

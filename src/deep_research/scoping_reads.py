@@ -16,6 +16,7 @@ from deep_research.call_retries import retry_async_read, transient_read
 from deep_research.activity_events import activity_tool
 from deep_research.research_requirements import _PageText, _SourceScope, normalized_url
 from deep_research.scoping_contract import Source, public_url
+from deep_research.run_configuration import selected_tavily_client
 
 
 def safe_query(text):
@@ -34,7 +35,9 @@ def safe_query(text):
 
 
 async def search_once(query, timeout):
-    client = AsyncTavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None)
+    client = selected_tavily_client(
+        AsyncTavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None), asynchronous=True,
+    )
     try:
         data = await client.search(
             safe_query(query), max_results=3, include_raw_content=False, timeout=timeout
@@ -220,10 +223,14 @@ class Reads:
                 self.add(item, "read")
 
     def evidence(self):
+        """Reserve room for each source within the shared excerpt limit."""
         remaining = 16000
         rows = []
-        for source in sorted(self.sources.values(), key=lambda s: s.via != "read"):
-            content = self.material.get(source.id, "")[: min(4000, remaining)]
+        sources = sorted(self.sources.values(), key=lambda s: s.via != "read")
+        for index, source in enumerate(sources):
+            # Leave space for later disambiguation hits even after long first-round excerpts.
+            limit = min(4000, remaining // (len(sources) - index))
+            content = self.material.get(source.id, "")[:limit]
             rows.append({**source.model_dump(), "content": content})
             remaining -= len(content)
         return rows

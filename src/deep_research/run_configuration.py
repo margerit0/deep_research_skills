@@ -1,4 +1,4 @@
-"""Server-owned, immutable model/Skills revisions and per-execution context.
+"""Server-owned model, Skills and Tavily revisions with per-execution context.
 
 Only public revision IDs cross the HTTP boundary. Archived definitions contain
 endpoint and credential *environment names*, never credentials. Retain this
@@ -82,6 +82,7 @@ class Selection(BaseModel):
     version: int = Field(ge=1, le=1)
     models: dict[str, str]
     skills: SkillsSelection
+    tavily_provider: Literal["official", "ivanli"] | None = None
 
 
 def revision(value):
@@ -187,6 +188,30 @@ def archived_skills():
         return [(key, item) for key, raw in rows if revision(item := json.loads(raw)) == key]
 
 
+def tavily_definition(provider):
+    """Describe a server-owned endpoint without retaining its credential."""
+    if provider == "official":
+        base_url = os.getenv("TAVILY_API_URL") or "https://api.tavily.com"
+        key_env = "TAVILY_API_KEY"
+    elif provider == "ivanli":
+        base_url = os.getenv("TAVILY_IVANLI_API_URL") or "https://tavily.ivanli.cc/api/tavily"
+        key_env = "TAVILY_IVANLI_API_KEY"
+    else:
+        raise ConfigurationError("tavily_configuration_unknown")
+    return {
+        "kind": "tavily", "provider": provider,
+        "base_url": base_url.rstrip("/"), "key_env": key_env,
+    }
+
+
+def tavily_catalog():
+    return [
+        {"id": provider, "label": label,
+         "available": bool(os.getenv(tavily_definition(provider)["key_env"]))}
+        for provider, label in (("official", "官方"), ("ivanli", "第三方 · Ivanli"))
+    ]
+
+
 def catalog():
     from deep_research.skills_loader import SKILLS_METADATA
 
@@ -238,11 +263,13 @@ def catalog():
                         if value.get("reasoning_effort")}} if profiles else {}),
         "defaults": dict(_defaults),
         "skills": deepcopy(SKILLS_METADATA),
+        "tavily_providers": tavily_catalog(),
     }
 
 
 def normalize_selection(value):
-    value = Selection.model_validate(value).model_dump()
+    # Do not add a field to legacy payloads: their durable hashes must stay stable.
+    value = Selection.model_validate(value).model_dump(exclude_none=True)
     if set(value["models"]) != set(ROLES):
         raise ConfigurationError("configuration_roles_invalid")
     allowed = value["skills"]["allowed"]
@@ -279,6 +306,12 @@ def resolve_selection(value=None):
     )
     if any(name not in SKILLS_BODY for name in names):
         raise ConfigurationError("skill_configuration_unknown")
+    provider = selection.get("tavily_provider", "official")
+    if not any(item["id"] == provider and item["available"] for item in directory["tavily_providers"]):
+        raise ConfigurationError("tavily_configuration_unavailable")
+    definition = tavily_definition(provider)
+    tavily_id = revision(definition)
+    archive(tavily_id, definition)
     skills = {}
     for name in names:
         definition = {
@@ -291,7 +324,8 @@ def resolve_selection(value=None):
         skills[name] = identifier
     snapshot = public_model_config(include_catalog=False)
     snapshot.update(
-        configuration_version=1, selection=selection, skill_revisions=skills
+        configuration_version=1, selection=selection, skill_revisions=skills,
+        tavily_config_id=tavily_id,
     )
     snapshot["models"] = [
         {
@@ -335,6 +369,13 @@ def validate_snapshot(snapshot):
     for name, identifier in skills.items():
         if archive(identifier).get("metadata", {}).get("name") != name:
             raise ConfigurationError("skills_snapshot_mismatch")
+    if identifier := snapshot.get("tavily_config_id"):
+        definition = archive(identifier)
+        if (definition.get("kind") != "tavily"
+                or definition.get("provider") != selection.get("tavily_provider", "official")):
+            raise ConfigurationError("tavily_snapshot_mismatch")
+    elif selection.get("tavily_provider") is not None:
+        raise ConfigurationError("tavily_snapshot_mismatch")
 
 
 @contextmanager
@@ -372,6 +413,24 @@ def configured_node(function):
 def active_model_revision(role):
     snapshot = _active.get()
     return (snapshot["selection"]["models"] if snapshot else _defaults).get(role)
+
+
+def selected_tavily_client(fallback, *, asynchronous=False):
+    """Use this run's archived endpoint and its own current backend credential."""
+    snapshot = _active.get()
+    identifier = snapshot.get("tavily_config_id") if snapshot else None
+    if identifier is None:
+        return fallback
+    definition = archive(identifier)
+    credential = os.getenv(definition["key_env"])
+    if not credential:
+        raise ConfigurationError("tavily_credential_unavailable")
+    if (not asynchronous and fallback.base_url == definition["base_url"] and fallback.api_key == credential):
+        return fallback
+    from tavily import AsyncTavilyClient, TavilyClient
+
+    client_type = AsyncTavilyClient if asynchronous else TavilyClient
+    return client_type(api_key=credential, api_base_url=definition["base_url"])
 
 
 def selected_model(role, fallback, *, tools=None, retry=False):

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { initialWorkspace, models, modelName, skills, skillInfo } from '../data/mock'
+import { proposalGenerationFailed } from '../data/scoping'
 import type { ModelId, SkillId } from '../data/schema'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { Icon } from './Icon'
@@ -9,6 +10,9 @@ import { BackendControls } from './BackendControls'
 export function Composer({ controller }: { controller: WorkspaceController }) {
   const { state, thread, dispatch, demo, isLive, live, storageError } = controller
   const lastLive = thread.live?.researches.at(-1)
+  const lastTurn = lastLive?.turns.at(-1)
+  const proposal = lastTurn?.proposal
+  const needsClue = proposal?.status === 'needs_input' && !proposalGenerationFailed(lastTurn)
   const pending =
     lastLive?.execution?.tasks?.filter((task) => task.status === 'awaiting_input') ?? []
   const [selectedTask, setSelectedTask] = useState('')
@@ -27,10 +31,10 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
         !liveBusy &&
         !storageError &&
         (!thread.live?.workflow || live.connection.config.workflow_execution_version === 1)))
-  const [localOpen, setLocalOpen] = useState<'model' | 'skill' | null>(null)
+  const [localOpen, setLocalOpen] = useState<'model' | 'skill' | 'tavily' | null>(null)
   const open = demo.active ? demo.menu : localOpen
-  const setOpen = (value: 'model' | 'skill' | null) =>
-    demo.active ? demo.setMenu(value) : setLocalOpen(value)
+  const setOpen = (value: 'model' | 'skill' | 'tavily' | null) =>
+    demo.active ? demo.setMenu(value === 'tavily' ? null : value) : setLocalOpen(value)
   const demoPrompt = initialWorkspace().threads[0].runs[0].prompt
   const form = useRef<HTMLFormElement>(null)
   const composing = useRef(false)
@@ -69,12 +73,14 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
                   ? recovery
                     ? '请打开任务选择恢复方式'
                     : '回答待答子任务'
-                  : lastLive.turns.at(-1)?.proposal
-                    ? '发送修改意见后将更新提案'
-                    : '回答澄清问题，继续本轮研究'
+                  : needsClue
+                    ? '发送补充线索后将更新提案'
+                    : proposal
+                      ? '发送修改意见后将更新提案'
+                      : '回答澄清问题，继续本轮研究'
                 : lastLive?.status === 'running'
                   ? '研究进行中，可先保存补充草稿'
-                  : '选择本次研究的模型与 Skills'
+                  : '选择本次研究的模型、Skills 与搜索供应商'
               : thread.runs.length
                 ? '可以继续补充研究要求'
                 : '模型与 Skills 用于本次研究'}
@@ -157,9 +163,11 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
                   ? recovery
                     ? '在任务详情中恢复或使用已有材料继续'
                     : `回答 ${pending.find((task) => task.id === taskId)?.topic} 的问题…`
-                  : lastLive.turns.at(-1)?.proposal
-                    ? '修改研究方向或补充对象线索…'
-                    : '回答研究助手的澄清问题…'
+                  : needsClue
+                    ? '输入研究对象的全名、链接或其他线索…'
+                    : proposal
+                      ? '修改研究方向或补充对象线索…'
+                      : '回答研究助手的澄清问题…'
                 : '你想研究什么？'
               : thread.runs.length
                 ? '补充研究要求，或追问一个问题…'
@@ -204,6 +212,8 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
               locked={!!liveBusy || lastLive?.status === 'awaiting_input'}
               skillOpen={open === 'skill'}
               onSkillOpen={(yes) => setOpen(yes ? 'skill' : null)}
+              tavilyOpen={open === 'tavily'}
+              onTavilyOpen={(yes) => setOpen(yes ? 'tavily' : null)}
               onChange={(selection) => dispatch({ type: 'live-config', selection })}
               open={open === 'model'}
               onOpen={(yes) => setOpen(yes ? 'model' : null)}

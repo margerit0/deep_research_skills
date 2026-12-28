@@ -1,24 +1,19 @@
 import { useState } from 'react'
-import type { ReactNode } from 'react'
+import type { ComponentPropsWithoutRef, ReactNode } from 'react'
 
 export function DeferredDetails({
   summary,
   children,
-  className,
   defaultOpen = false,
-}: {
-  summary: string
+  ...props
+}: Omit<ComponentPropsWithoutRef<'details'>, 'open' | 'onToggle' | 'children'> & {
+  summary: ReactNode
   children: () => ReactNode
-  className?: string
   defaultOpen?: boolean
 }) {
   const [open, setOpen] = useState(defaultOpen)
   return (
-    <details
-      className={className}
-      open={open}
-      onToggle={(event) => setOpen(event.currentTarget.open)}
-    >
+    <details {...props} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>{summary}</summary>
       {open && children()}
     </details>

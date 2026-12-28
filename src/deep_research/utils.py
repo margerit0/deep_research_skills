@@ -22,7 +22,7 @@ from deep_research.model_config import get_chat_model, get_agent_rate_limiter
 from deep_research.model_transport import (
     complete_research_message, is_compatible_model, is_grok_model, IncompleteModelStream,
 )
-from deep_research.run_configuration import selected_model
+from deep_research.run_configuration import selected_model, selected_tavily_client
 from deep_research.tavily_transport import synchronous_search_client
 from deep_research.structured_output_fallback import (
     invoke_with_structured_output_fallback,
@@ -65,14 +65,13 @@ def get_current_dir() -> Path:
 # 摘要 (Summarization) 与研究员 (researcher) 共用 agent 侧的 RPM 预算 (同一个网关端点)；
 # 摘要另有独立的进程级线程池和等待上限。
 summarization_model = get_chat_model("SUMMARIZATION", rate_limiter=get_agent_rate_limiter())
-# 配置了 TAVILY_API_URL 环境变量时走第三方网关, 未配置时 api_base_url 为 None,
-# TavilyClient 内部回落到官方 https://api.tavily.com; key 仍从 TAVILY_API_KEY 读取.
+# 旧调用和官方选项沿用既有配置；按次选择通过执行作用域使用独立供应商客户端。
 tavily_client = TavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None)
 
 def _tavily_search_with_retry(query: str, **kwargs) -> dict:
     """每个查询独立退避，不重放已完成的搜索或页面摘要。"""
     from deep_research.activity_events import activity_tool
-    client = synchronous_search_client(tavily_client)
+    client = synchronous_search_client(selected_tavily_client(tavily_client))
     with activity_tool("search"):
         return retry_read(
             lambda: client.search(query, **kwargs),

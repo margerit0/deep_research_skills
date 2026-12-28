@@ -127,15 +127,20 @@ test('card: long reports collapse behind a conclusion summary and expand in plac
   await expect(card.getByRole('complementary', { name: '结论' })).toContainText('长报告的结论摘要')
   await expect(card.locator('.cw-report-body')).not.toContainText('长报告的结论摘要')
   const toggle = card.getByRole('button', { name: /展开全文/ })
+  await expect(card.locator('.cw-report-section')).toHaveCount(1)
+  await expect(card.locator('.cw-report-body')).not.toContainText('第 8 节')
   await expect(toggle).toContainText(/还有 \d+ 节/)
   await toggle.click()
   await expect(card).toHaveAttribute('data-collapsed', 'false')
+  await expect(card.locator('.cw-report-section')).toHaveCount(8)
   await expect(card.getByRole('complementary', { name: '结论' })).toHaveCount(0)
   await expect(card.locator('.cw-report-body')).toContainText('长报告的结论摘要')
   await expect(card.getByRole('button', { name: '收起全文' })).toHaveAttribute(
     'aria-expanded',
     'true',
   )
+  await card.getByRole('button', { name: '收起全文' }).click()
+  await expect(card.locator('.cw-report-section')).toHaveCount(1)
 })
 
 test('card: citations jump to their source, revealing the full list', async ({ page }) => {
@@ -155,6 +160,45 @@ test('card: citations stay plain text when the report lists no sources', async (
   await expect(card).toContainText('[1]')
   await expect(card.locator('[data-cite]')).toHaveCount(0)
   await expect(card.getByRole('region', { name: '报告引用来源' })).toHaveCount(0)
+})
+
+test('card: opening summary takes priority and only matching citations navigate', async ({
+  page,
+}) => {
+  const markdown = [
+    '# 两种开发方案的比较',
+    '## 结论摘要',
+    '首要区别 [1][2][20]，代码 `[1]` 和 [示例](https://example.com/) 保持原样。',
+    '需要核对的条件。'.repeat(60),
+    '摘要末尾。',
+    '## 具体比较',
+    '| 维度 | 方案一 | 方案二 |\n| --- | --- | --- |\n| 条件 | 独立操作 | 多人协作 |',
+    '## 最终建议\n\n结尾的独立建议。',
+    '## 来源\n\n[1] 第一项: https://example.com/1\n[2] 第二项: https://example.com/2',
+  ].join('\n\n')
+  const card = await finishWith(page, markdown)
+  const summary = card.getByRole('complementary', { name: '结论摘要' })
+  await expect(summary).toContainText('首要区别')
+  await expect(summary.getByText('节选')).toBeVisible()
+  await expect(card).not.toContainText('摘要末尾')
+  await expect(card).not.toContainText('结尾的独立建议')
+  await expect(summary.locator('[data-cite]')).toHaveCount(2)
+  await expect(summary.locator('code')).toHaveText('[1]')
+  await expect(summary.getByRole('link', { name: '示例' })).toHaveAttribute(
+    'href',
+    'https://example.com/',
+  )
+  await expect(summary.locator('.cw-report-marker')).toHaveText('[20]')
+  await summary.getByRole('link', { name: '来源 2' }).click()
+  await expect(card.locator('[data-source-index="2"]')).toHaveAttribute('data-flash', 'true')
+  await card.getByRole('button', { name: /展开全文/ }).click()
+  await expect(summary).toContainText('摘要末尾')
+  await expect(summary.getByText('节选')).toHaveCount(0)
+  await expect(card.getByText('结论摘要', { exact: true })).toHaveCount(1)
+  await expect(card.getByRole('table')).toBeVisible()
+  await expect(card).toContainText('结尾的独立建议')
+  await card.getByRole('button', { name: '收起全文' }).click()
+  await expect(card).not.toContainText('摘要末尾')
 })
 
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')

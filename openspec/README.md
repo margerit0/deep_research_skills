@@ -16,6 +16,8 @@
 | [分层评估与结果回读](specs/evaluation/spec.md) | `evaluation` | [run_scoping_eval.py](../scripts/scoping/run_scoping_eval.py)、[fetch_last_eval.py](../scripts/scoping/fetch_last_eval.py)、[test_eval_retry.py](../tests/test_eval_retry.py) |
 | [Skill 优化实验](specs/skill-evolution/spec.md) | `skill-evolution` | [test_skill_evolution.py](../tests/test_skill_evolution.py)、[test_skill_evolution_api.py](../tests/test_skill_evolution_api.py)、[skill-evolution.spec.ts](../frontend/tests/skill-evolution.spec.ts)、[skill_evolution.py](../scripts/research_agent/skill_evolution.py) |
 
+大体积本地历史保存与切换另见 [workspace-storage.spec.ts](../frontend/tests/workspace-storage.spec.ts) 和 [history-performance.spec.ts](../frontend/tests/history-performance.spec.ts)；长报告按需展示见 [report-card.spec.ts](../frontend/tests/report-card.spec.ts)。它们分别核对提交恢复与研究会话规范。
+
 ## 如何使用原有文档
 
 - [工作台接口](../frontend/docs/backend-contract.md)保留请求、回执、事件字段和原生测试步骤。[流程契约](../docs/graph-canvas-editor-contract.md)保留节点目录、约束、错误码和事务细节，[JSON Schema](../docs/contracts/workflow-v1.schema.json)由契约代码生成。

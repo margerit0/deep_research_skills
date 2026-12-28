@@ -63,6 +63,216 @@ def selection(directory, index=0, allowed=None):
     }
 
 
+@pytest.fixture
+def tavily_directory(directory, monkeypatch):
+    monkeypatch.setenv("TAVILY_API_URL", "https://official-search.invalid")
+    monkeypatch.setenv("TAVILY_API_KEY", "official-test-key")
+    monkeypatch.setenv("TAVILY_IVANLI_API_URL", "https://ivanli-search.invalid/api/tavily")
+    monkeypatch.setenv("TAVILY_IVANLI_API_KEY", "ivanli-test-key")
+    return directory
+
+
+def test_tavily_default_preserves_legacy_payload_and_hides_private_configuration(tavily_directory):
+    from deep_research.submission_api import Submission
+
+    chosen = selection(tavily_directory)
+    body = {"research_id": "research", "text": "Question", "expected_turn_id": None,
+            "selection": chosen}
+    assert Submission.model_validate(body).payload() == body
+    assert config.normalize_selection(chosen) == chosen
+    snapshot = config.resolve_selection(chosen)
+    assert snapshot["selection"] == chosen
+    definition = config.archive(snapshot["tavily_config_id"])
+    assert definition == {"kind": "tavily", "provider": "official",
+                          "base_url": "https://official-search.invalid", "key_env": "TAVILY_API_KEY"}
+    directory = config.catalog()
+    assert directory["tavily_providers"] == [
+        {"id": "official", "label": "官方", "available": True},
+        {"id": "ivanli", "label": "第三方 · Ivanli", "available": True},
+    ]
+    public = json.dumps([directory, snapshot])
+    for private in ("official-search.invalid", "ivanli-search.invalid", "test-key", "TAVILY_API_KEY", "TAVILY_IVANLI_API_KEY"):
+        assert private not in public
+
+
+@pytest.mark.parametrize("bad", [{"tavily_provider": "unknown"}, {"tavily_base_url": "https://arbitrary.invalid"}])
+def test_tavily_rejects_unknown_provider_and_client_endpoint(tavily_directory, bad):
+    with pytest.raises(ValueError):
+        config.resolve_selection({**selection(tavily_directory), **bad})
+
+
+def test_unconfigured_tavily_provider_is_disabled_and_rejected(tavily_directory, monkeypatch):
+    monkeypatch.delenv("TAVILY_IVANLI_API_KEY")
+    assert config.catalog()["tavily_providers"][1]["available"] is False
+    with pytest.raises(config.ConfigurationError, match="tavily_configuration_unavailable"):
+        config.resolve_selection({**selection(tavily_directory), "tavily_provider": "ivanli"})
+
+
+@pytest.mark.parametrize("provider", ["official", "ivanli"])
+def test_tavily_routes_http_request_with_own_bearer_and_original_parameters(tavily_directory, monkeypatch, provider):
+    snapshot = config.resolve_selection({**selection(tavily_directory), "tavily_provider": provider})
+    response = {"results": [{"url": "https://source.invalid", "title": "Source", "content": "Evidence"}]}
+    post = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: response))
+    monkeypatch.setattr("requests.post", post)
+    with config.configuration_scope(snapshot):
+        assert utils.tavily_search_multiple(["a specific fact"], max_results=5, topic="news", include_raw_content=True) == [response]
+    expected = config.archive(snapshot["tavily_config_id"])
+    assert post.call_args.args == (expected["base_url"] + "/search",)
+    assert post.call_args.kwargs["headers"]["Authorization"] == f"Bearer {provider}-test-key"
+    assert json.loads(post.call_args.kwargs["data"]) == {
+        "query": "a specific fact", "max_results": 5, "topic": "news", "include_raw_content": True,
+    }
+
+
+def test_parallel_tavily_searches_keep_provider_context_in_tool_threads(tavily_directory, monkeypatch):
+    snapshots = {provider: config.resolve_selection({**selection(tavily_directory), "tavily_provider": provider})
+                 for provider in ("official", "ivanli")}
+    initial = (utils.tavily_client.base_url, utils.tavily_client.api_key)
+    calls = {}
+
+    def post(url, **kwargs):
+        provider = json.loads(kwargs["data"])["query"]
+        calls[provider] = (url, kwargs["headers"]["Authorization"])
+        return SimpleNamespace(status_code=200, json=lambda: {"results": []})
+
+    monkeypatch.setattr("requests.post", post)
+
+    async def run(provider):
+        with config.configuration_scope(snapshots[provider]):
+            await asyncio.sleep(0.01)
+            return await asyncio.to_thread(utils.tavily_search_multiple, [provider], 1)
+
+    async def both():
+        return await asyncio.gather(run("official"), run("ivanli"))
+
+    assert asyncio.run(both()) == [[{"results": []}], [{"results": []}]]
+    assert calls == {
+        "official": ("https://official-search.invalid/search", "Bearer official-test-key"),
+        "ivanli": ("https://ivanli-search.invalid/api/tavily/search", "Bearer ivanli-test-key"),
+    }
+    assert (utils.tavily_client.base_url, utils.tavily_client.api_key) == initial
+
+
+@pytest.mark.parametrize("provider", ["official", "ivanli"])
+def test_scoping_tavily_uses_archived_provider_async_endpoint_and_bearer(tavily_directory, monkeypatch, provider):
+    import httpx
+    from deep_research import scoping_reads
+
+    snapshot = config.resolve_selection({**selection(tavily_directory), "tavily_provider": provider})
+    definition = config.archive(snapshot["tavily_config_id"])
+    monkeypatch.setenv("TAVILY_IVANLI_API_URL", "https://changed-search.invalid")
+    calls = []
+    hits = [{"url": "https://source.invalid", "title": "Source", "content": "Evidence"}]
+
+    def reply(request):
+        calls.append(request)
+        return httpx.Response(200, json={"results": hits})
+
+    original_client = httpx.AsyncClient
+
+    def client(*args, **kwargs):
+        kwargs.update(transport=httpx.MockTransport(reply), trust_env=False)
+        kwargs.pop("mounts", None)
+        return original_client(*args, **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", client)
+    with config.configuration_scope(snapshot):
+        assert asyncio.run(scoping_reads.search_once("a specific fact", 10)) == hits
+    assert len(calls) == 1
+    assert str(calls[0].url) == definition["base_url"] + "/search"
+    assert calls[0].headers["Authorization"] == f"Bearer {provider}-test-key"
+    assert json.loads(calls[0].content) == {"query": "a specific fact", "max_results": 3, "include_raw_content": False}
+
+
+def test_tavily_archive_restores_original_endpoint_and_reads_current_own_credential(tavily_directory, monkeypatch, tmp_path):
+    chosen = {**selection(tavily_directory), "tavily_provider": "ivanli"}
+    snapshot = config.resolve_selection(chosen)
+    body = {"research_id": "research", "text": "Question", "expected_turn_id": None, "selection": chosen}
+    path = tmp_path / "submissions.sqlite3"
+    SubmissionJournal(path).reserve("thread", "turn", body, snapshot)
+    monkeypatch.setattr(config, "_definitions", {})
+    monkeypatch.setattr(config, "_defaults", {})
+    monkeypatch.setenv("TAVILY_IVANLI_API_URL", "https://new-search.invalid")
+    monkeypatch.setenv("TAVILY_IVANLI_API_KEY", "rotated-ivanli-test-key")
+    restored = SubmissionJournal(path).get("thread", "turn")["configuration"]
+    assert restored == snapshot
+    post = Mock(return_value=SimpleNamespace(status_code=200, json=lambda: {"results": []}))
+    monkeypatch.setattr("requests.post", post)
+    with config.configuration_scope(restored):
+        utils.tavily_search_multiple(["resumed query"])
+    assert post.call_args.args == ("https://ivanli-search.invalid/api/tavily/search",)
+    assert post.call_args.kwargs["headers"]["Authorization"] == "Bearer rotated-ivanli-test-key"
+    assert "test-key" not in json.dumps(config.archive(restored["tavily_config_id"]))
+
+
+def test_missing_tavily_credential_on_restore_never_uses_official(tavily_directory, monkeypatch):
+    snapshot = config.resolve_selection({**selection(tavily_directory), "tavily_provider": "ivanli"})
+    monkeypatch.delenv("TAVILY_IVANLI_API_KEY")
+    post = Mock()
+    monkeypatch.setattr("requests.post", post)
+    with config.configuration_scope(snapshot), pytest.raises(config.ConfigurationError, match="tavily_credential_unavailable"):
+        utils.tavily_search_multiple(["resumed query"])
+    post.assert_not_called()
+
+
+def test_legacy_tavily_snapshot_uses_original_client_and_forged_provider_is_rejected(tavily_directory):
+    snapshot = config.resolve_selection(selection(tavily_directory))
+    snapshot.pop("tavily_config_id")
+    with config.configuration_scope(snapshot):
+        assert config.selected_tavily_client(utils.tavily_client) is utils.tavily_client
+    snapshot["selection"]["tavily_provider"] = "ivanli"
+    with pytest.raises(config.ConfigurationError, match="tavily_snapshot_mismatch"):
+        config.validate_snapshot(snapshot)
+    official = config.resolve_selection(selection(tavily_directory))
+    snapshot["tavily_config_id"] = official["tavily_config_id"]
+    with pytest.raises(config.ConfigurationError, match="tavily_snapshot_mismatch"):
+        config.validate_snapshot(snapshot)
+
+
+def test_ivanli_retries_only_current_query_with_original_provider(tavily_directory, monkeypatch):
+    import requests
+    from deep_research import call_retries
+
+    def response(status):
+        value = requests.Response()
+        value.status_code = status
+        value._content = b'{"results": []}'
+        return value
+
+    snapshot = config.resolve_selection({**selection(tavily_directory), "tavily_provider": "ivanli"})
+    post = Mock(side_effect=[response(200), *[response(503) for _ in range(5)], response(200)])
+    monkeypatch.setattr("requests.post", post)
+    sleep = Mock()
+    monkeypatch.setattr(call_retries.time, "sleep", sleep)
+    with config.configuration_scope(snapshot):
+        assert utils.tavily_search_multiple(["first fact", "second fact"]) == [{"results": []}, {"results": []}]
+    queries = [json.loads(call.kwargs["data"])["query"] for call in post.call_args_list]
+    assert queries == ["first fact", *["second fact"] * 6]
+    assert all(call.args == ("https://ivanli-search.invalid/api/tavily/search",) for call in post.call_args_list)
+    assert sleep.call_count == 5
+
+
+@pytest.mark.parametrize("status", [401, 429])
+def test_ivanli_permanent_errors_do_not_retry_or_switch(tavily_directory, monkeypatch, status):
+    import requests
+    from tavily.errors import InvalidAPIKeyError, UsageLimitExceededError
+    from deep_research import call_retries
+
+    snapshot = config.resolve_selection({**selection(tavily_directory), "tavily_provider": "ivanli"})
+    response = requests.Response()
+    response.status_code = status
+    response._content = b'{"detail": {"error": "rejected"}}'
+    post = Mock(return_value=response)
+    monkeypatch.setattr("requests.post", post)
+    sleep = Mock()
+    monkeypatch.setattr(call_retries.time, "sleep", sleep)
+    with config.configuration_scope(snapshot), pytest.raises(InvalidAPIKeyError if status == 401 else UsageLimitExceededError):
+        utils.tavily_search_multiple(["a fact"])
+    post.assert_called_once()
+    assert post.call_args.args == ("https://ivanli-search.invalid/api/tavily/search",)
+    sleep.assert_not_called()
+
+
 def test_snapshot_archive_survives_defaults_skills_and_process_memory_changes(
     directory, monkeypatch
 ):

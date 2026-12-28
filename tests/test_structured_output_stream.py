@@ -212,6 +212,51 @@ def test_grok_scoping_retry_preserves_search_and_correction_budget(grok_wire, mo
     assert sent[-1]["response_format"]["type"] == "json_object"
 
 
+def test_grok_504_format_follows_proposal_across_search_but_not_concurrent_proposals(grok_wire, monkeypatch):
+    import asyncio
+
+    from deep_research import scoping_reads, scoping_service
+    from tests.test_scoping_service import HITS, LOOKUP, READY, START, STATE
+
+    model, replies, sent = grok_wire
+    replies.extend([
+        504, grok_stream(json.dumps(LOOKUP)),
+        grok_stream(json.dumps(LOOKUP)), grok_stream(json.dumps(READY)),
+        *([503] * 4), grok_stream(json.dumps({**READY, "directions": []})), grok_stream(json.dumps(READY)),
+    ])
+    monkeypatch.setattr(scoping_service, "decide",
+                        lambda schema, prompt: invoke_with_validated_output(model, schema, prompt))
+    searches = []
+
+    async def run():
+        resume = asyncio.Event()
+        waiting = asyncio.Event()
+
+        async def search(query, timeout):
+            searches.append(query)
+            if len(searches) == 1:
+                waiting.set()
+                await resume.wait()
+            return HITS
+
+        monkeypatch.setattr(scoping_reads, "search_once", search)
+        first = asyncio.create_task(scoping_service.generate(STATE, START, Mock()))
+        await asyncio.wait_for(waiting.wait(), 5)
+        other = await scoping_service.generate({**STATE, "active_turn_id": "other"}, START, Mock())
+        resume.set()
+        assert (await first).status == other.status == "ready"
+
+    asyncio.run(run())
+    assert searches == ["Orca coding", "Orca coding"]
+    assert [p["response_format"]["type"] for p in sent] == [
+        "json_schema", "json_object", "json_schema", "json_schema", *(["json_object"] * 6),
+    ]
+    assert all(p["reasoning_effort"] == "high" and p["stream"] for p in sent)
+    prompt = sent[-1]["messages"][0]["content"]
+    assert "JSON Schema" in prompt and "Orca Systems 文档" in prompt
+    assert "directions：ready 必须提供至少一个具体研究方向" in prompt
+
+
 def test_json_object_uses_one_streamed_request_and_keeps_model_options():
     requests = []
     def handler(request):

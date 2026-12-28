@@ -36,6 +36,7 @@
     font-size: 13px;
   }
   .scope-row,
+  .scope-actions,
   .scope-add,
   label {
     display: flex;
@@ -45,6 +46,35 @@
   .scope-row {
     flex-wrap: wrap;
     justify-content: space-between;
+  }
+  .scope-clues label {
+    font-weight: 600;
+  }
+  .scope-clues textarea {
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 64px;
+    padding: 10px 12px;
+    border: 1px solid var(--cw-edge);
+    border-radius: 10px;
+    background: var(--cw-input);
+    color: inherit;
+    font: inherit;
+    resize: vertical;
+  }
+  .scope-clues textarea:focus {
+    outline: 2px solid var(--cw-accent);
+    outline-offset: 1px;
+  }
+  .scope-actions {
+    margin-top: 10px;
+    flex-wrap: wrap;
+  }
+  .scope-actions button:first-child {
+    background: var(--cw-accent-text);
+    color: var(--cw-bg);
+    padding: 8px 16px;
   }
   .scope-option {
     border: 1px solid var(--cw-line);

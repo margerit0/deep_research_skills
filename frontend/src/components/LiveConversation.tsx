@@ -1,5 +1,5 @@
-import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react'
-import type { LiveResearch } from '../data/liveSchema'
+import { lazy, memo, Suspense, useEffect, useId, useRef, useState } from 'react'
+import type { LiveResearch, SubmissionReceipt } from '../data/liveSchema'
 import { activityCaption } from '../data/activityEvents'
 import type { WorkspaceController } from '../state/useWorkspace'
 import {
@@ -7,31 +7,122 @@ import {
   runningCaption,
   livePhaseText,
   liveStatusText,
-  reportDetails,
   safeHttpUrl,
   roleLabels,
 } from '../data/live'
 import { executionMessage, interruptedReview } from '../data/executionRecovery'
 import { taskStatusCaption } from '../data/researchEvents'
+import { proposalGenerationFailed } from '../data/scoping'
 import { Composer } from './Composer'
-import { ScopeCard } from './ScopeCard'
+import { ScopeCard, ScopeClues } from './ScopeCard'
 import { Icon } from './Icon'
 import { ReportReviewNotice, hasUnpublishedReview } from './ReportReviewNotice'
-import { LazyReportCard } from './LazyReportCard'
-import { LiveReportDraft } from './LiveReportDraft'
+import { LiveReport } from './LiveReport'
+import './researchTasks.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
 
 // A new live thread object is created for every delta. Older reports only
 // consume the thread's scope and their own immutable research and replay state.
 const StableReport = memo(
-  LiveReportDraft,
+  LiveReport,
   (prev, next) =>
     prev.research === next.research &&
     prev.replayState === next.replayState &&
     prev.thread.threadId === next.thread.threadId &&
     prev.thread.serverUrl === next.thread.serverUrl,
 )
+
+function taskTitle(topic: string) {
+  const text = topic.trim() || '研究任务'
+  const prefix = text.match(/^.{1,40}/u)![0]
+  if (prefix === text) return text
+  const subject = text.match(/^研究对象\s*[:：]\s*([^（(。；;\r\n]{1,40})(?=[（(。；;\r\n])/u)
+  return subject?.[1].trim() || prefix.match(/^.{8,}?[。；]/u)?.[0] || `${prefix.trimEnd()}…`
+}
+
+type Task = NonNullable<SubmissionReceipt['tasks']>[number]
+
+function ResearchTask({ task, href }: { task: Task; href: string }) {
+  const topic = task.topic.trim()
+  const title = taskTitle(topic)
+  const panelId = useId()
+  const [expanded, setExpanded] = useState<string>()
+  const materials = [
+    {
+      label: '任务说明',
+      available: !!topic && title !== topic,
+      render: () => <p className="cw-task-description">{task.topic}</p>,
+    },
+    {
+      label: '研究结论',
+      available: !!task.note,
+      render: () => task.note && <ReportText>{task.note}</ReportText>,
+    },
+    {
+      label: '来源原文',
+      available: task.source_evidence.length > 0,
+      render: () =>
+        task.source_evidence.map(({ url, text }, index) => (
+          <div className="cw-task-evidence" key={`${url}-${index}`}>
+            {safeHttpUrl(url) && (
+              <a href={url} target="_blank" rel="noreferrer">
+                {url}
+              </a>
+            )}
+            <blockquote>{text}</blockquote>
+          </div>
+        )),
+    },
+  ].filter((item) => item.available)
+  const selected = materials.find((item) => item.label === expanded)
+  return (
+    <li className="cw-task" data-testid="research-task" data-status={task.status}>
+      <div className="cw-task-header">
+        <h3>
+          {title}{' '}
+          <span className="cw-task-status">
+            <span aria-hidden="true">·</span> {taskStatusCaption(task)}
+          </span>
+        </h3>
+        {task.sources.length > 0 && (
+          <span className="cw-task-count">
+            <Icon name="link" />
+            已保存 {task.sources.length} 个来源
+          </span>
+        )}
+        {(task.status === 'awaiting_input' || task.status === 'completed') && (
+          <a href={href}>
+            打开任务 <Icon name="external" />
+          </a>
+        )}
+      </div>
+      {task.question && <p className="cw-task-question">{task.question}</p>}
+      {materials.length > 0 && (
+        <>
+          <div className="cw-task-actions">
+            {materials.map(({ label }) => (
+              <button
+                type="button"
+                key={label}
+                aria-expanded={expanded === label}
+                aria-controls={panelId}
+                onClick={() => setExpanded(expanded === label ? undefined : label)}
+              >
+                <span className="cw-sr-only">查看</span>
+                {label}
+                <Icon name="chevron" />
+              </button>
+            ))}
+          </div>
+          <div className="cw-task-material" id={panelId} hidden={!selected}>
+            {selected?.render()}
+          </div>
+        </>
+      )}
+    </li>
+  )
+}
 
 function ResearchProgress({ run }: { run: LiveResearch }) {
   const [now, setNow] = useState(Date.now)
@@ -75,9 +166,11 @@ function ResearchProgress({ run }: { run: LiveResearch }) {
       </p>
       {paused.map((e) => (
         <p role="status" key={e.id}>
-          {run.execution?.tasks?.find((t) => t.id === e.task_id)?.topic ??
-            run.events.find((t) => t.task_id === e.task_id && t.topic)?.topic ??
-            '研究任务'}
+          {taskTitle(
+            run.execution?.tasks?.find((t) => t.id === e.task_id)?.topic ??
+              run.events.find((t) => t.task_id === e.task_id && t.topic)?.topic ??
+              '研究任务',
+          )}
           {' · '}
           {activityCaption(e)}。同批任务结束后可在收件箱处理。
         </p>
@@ -97,6 +190,20 @@ export function ReportText({ children }: { children: string }) {
 export function LiveConversation({ controller }: { controller: WorkspaceController }) {
   const { thread, live, inspectNode } = controller
   const researches = thread.live?.researches ?? []
+  const latest = researches.at(-1)
+  const pending = latest?.turns.at(-1)
+  const base = latest?.turns.at(-2)
+  const draftingClues =
+    !controller.demo.active &&
+    thread.source === 'live' &&
+    latest?.status === 'running' &&
+    latest.phase === 'clarify' &&
+    pending?.scope?.action === 'revise' &&
+    !pending.proposal &&
+    base?.proposal?.status === 'needs_input' &&
+    base.proposal.research_id === latest.id &&
+    base.proposal.proposal_turn_id === base.id &&
+    pending.scope.base_turn_id === base.id
   const sync = live.sync[thread.id]
   const recoveryDisabled =
     controller.storageError || sync?.state === 'loading' || live.refreshing.has(thread.id)
@@ -188,6 +295,12 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     ? '自动'
                     : run.config.selection.skills.allowed.join('、') || '无'}
                 </p>
+                {(run.config.tavily_config_id || run.config.selection.tavily_provider) && (
+                  <p>
+                    Tavily 供应商：
+                    {run.config.selection.tavily_provider === 'ivanli' ? '第三方 · Ivanli' : '官方'}
+                  </p>
+                )}
                 <p>
                   实际已加载：
                   {[
@@ -250,6 +363,11 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                   />
                 ),
             )}
+            {run === latest && draftingClues && (
+              <section className="scope-card" aria-label="补充线索草稿">
+                <ScopeClues controller={controller} />
+              </section>
+            )}
             <div className="cw-agent-message">
               <span className="cw-agent-icon">
                 <Icon name="asterisk" />
@@ -264,14 +382,18 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                         : run.execution?.status === 'blocked'
                           ? '执行状态待核实'
                           : run.status === 'awaiting_input' && run.turns.at(-1)?.proposal
-                            ? '等待确认'
+                            ? proposalGenerationFailed(run.turns.at(-1))
+                              ? '等待重试'
+                              : run.turns.at(-1)?.proposal?.status === 'ready'
+                                ? '等待确认'
+                                : '等待补充'
                             : liveStatusText[run.status]}
                     </span>
                   </div>
                   <p className="cw-muted">
                     {run.status === 'awaiting_input' &&
                     run.turns.at(-1)?.proposal?.status === 'needs_input'
-                      ? '请查看提案中的补充提示。'
+                      ? '提案更新后即可核对研究范围。'
                       : run.status === 'awaiting_input'
                         ? run.execution?.tasks?.some((task) => task.recovery)
                           ? '研究出现覆盖缺口，请打开任务选择恢复方式。'
@@ -301,46 +423,17 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                     <Icon name="external" />
                   </button>
                 </div>
-                {run.execution?.tasks?.map((task) => (
-                  <section
-                    key={task.id}
-                    className="cw-sync-note"
-                    data-testid="research-task"
-                    data-status={task.status}
-                  >
-                    <strong>
-                      {task.topic} · {taskStatusCaption(task)}
-                    </strong>
-                    {(task.status === 'awaiting_input' || task.status === 'completed') && (
-                      <a className="cw-quiet" href={`#tasks/${thread.id}/${run.id}/${task.id}`}>
-                        打开任务
-                      </a>
-                    )}
-                    {task.question && <p>{task.question}</p>}
-                    {task.sources.length > 0 && <p>已保存 {task.sources.length} 个来源</p>}
-                    {task.note && (
-                      <details>
-                        <summary>查看研究结论</summary>
-                        <ReportText>{task.note}</ReportText>
-                      </details>
-                    )}
-                    {task.source_evidence.length > 0 && (
-                      <details>
-                        <summary>查看来源原文</summary>
-                        {task.source_evidence.map((evidence, index) => (
-                          <div key={`${evidence.url}-${index}`}>
-                            {safeHttpUrl(evidence.url) && (
-                              <a href={evidence.url} target="_blank" rel="noreferrer">
-                                {evidence.url}
-                              </a>
-                            )}
-                            <blockquote>{evidence.text}</blockquote>
-                          </div>
-                        ))}
-                      </details>
-                    )}
-                  </section>
-                ))}
+                {!!run.execution?.tasks?.length && (
+                  <ul className="cw-task-list" aria-label="研究任务">
+                    {run.execution.tasks.map((task) => (
+                      <ResearchTask
+                        key={task.id}
+                        task={task}
+                        href={`#tasks/${thread.id}/${run.id}/${task.id}`}
+                      />
+                    ))}
+                  </ul>
+                )}
                 {run.execution && executionMessage(run.execution) && (
                   <div
                     className="cw-connection-alert"
@@ -482,40 +575,6 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                       : undefined
                   }
                 />
-                {run.report && (
-                  <LazyReportCard
-                    {...reportDetails(run)}
-                    markdown={run.report}
-                    testId="live-report"
-                    disclaimer="报告由模型自动生成，事实与引用请以来源原文为准。"
-                  />
-                )}
-                {run.status === 'partial' && !run.report && run.notes.length > 0 && (
-                  <details className="cw-report-message" open>
-                    <summary>已保留的研究笔记</summary>
-                    <ReportText>{run.notes.join('\n\n---\n\n')}</ReportText>
-                  </details>
-                )}
-                {run.sources.length > 0 && (
-                  <section className="cw-sources" aria-label="检索来源">
-                    <h3>检索来源 · {run.sources.length}</h3>
-                    <p className="cw-muted">本轮搜索返回的来源；报告中的引用编号以报告正文为准。</p>
-                    <ul>
-                      {run.sources.map((source) => (
-                        <li key={source.url}>
-                          <a
-                            href={safeHttpUrl(source.url)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                          >
-                            {source.title}
-                          </a>
-                          <span>{source.url}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                )}
               </div>
             </div>
           </article>

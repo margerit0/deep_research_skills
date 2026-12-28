@@ -285,11 +285,64 @@ test('scoping outbox reuses the saved start across a lost response and reload', 
   f.config.scoping_proposal_version = 1
   f.control.loseSubmit = true
   await send(page)
-  await expect.poll(async () => (await research(page)).turns[0].runId).toBeTruthy()
+  await expect.poll(async () => (await research(page))?.turns[0]?.runId).toBeTruthy()
   await page.reload()
   await expect(status(page)).toHaveAttribute('data-status', 'running')
   expect(f.posts).toHaveLength(1)
   expect(f.posts[0].body).toMatchObject({ scope: { action: 'start', version: 1 } })
+})
+
+test('long research tasks show compact titles and load only the selected material', async ({
+  page,
+}) => {
+  const fake = await managedBackend(page)
+  await send(page)
+  await expect.poll(() => fake.posts.length).toBe(1)
+  const url = 'https://example.com/' + 'evidence'.repeat(35)
+  const tasks = ['Claude Code', 'Orca'].map((name, index) => ({
+    id: crypto.randomUUID(),
+    topic: `研究对象：${name}（编程工具）。任务：${'核对定位、功能与价格。'.repeat(50)}\n${url}`,
+    status: 'completed' as const,
+    question: null,
+    note: `**${name} 的研究结论**`,
+    sources: Array.from({ length: 30 - index * 6 }, (_, i) => ({
+      title: `来源 ${i}`,
+      url: `${url}/${i}`,
+    })),
+    source_evidence: [{ url: `${url}/0`, text: `${name} 的原文` }],
+  }))
+  fake.tasks.set(fake.posts[0].turn, tasks)
+  fake.change({ research_status: 'partial', research_phase: 'writing' })
+  await refresh(page)
+  const list = page.getByRole('list', { name: '研究任务' })
+  const rows = list.getByTestId('research-task')
+  await expect(rows).toHaveCount(2)
+  await expect(list.getByRole('heading')).toHaveText(['Claude Code · 已完成', 'Orca · 已完成'])
+  await expect(rows.first()).toContainText('已保存 30 个来源')
+  await expect(list).not.toContainText('核对定位')
+  await expect(list).not.toContainText('Claude Code 的研究结论')
+  await expect(list).not.toContainText('Claude Code 的原文')
+  const first = rows.first()
+  const description = first.getByRole('button', { name: '任务说明' })
+  await description.press('Enter')
+  await expect(description).toHaveAttribute('aria-expanded', 'true')
+  await expect(first).toContainText(tasks[0].topic)
+  await expect(rows.last()).not.toContainText('核对定位')
+  await rows.last().getByRole('button', { name: '任务说明' }).click()
+  await first.getByRole('button', { name: '研究结论' }).click()
+  await expect(first.getByText('Claude Code 的研究结论')).toBeVisible()
+  await expect(first).not.toContainText('核对定位')
+  await expect(rows.last()).toContainText(tasks[1].topic)
+  await page.setViewportSize({ width: 320, height: 800 })
+  const evidence = first.getByRole('button', { name: '来源原文' })
+  await evidence.click()
+  await expect(first.getByText('Claude Code 的原文')).toBeVisible()
+  await expect(first.getByRole('link', { name: url })).toHaveAttribute('href', `${url}/0`)
+  await expect(first).not.toContainText('Claude Code 的研究结论')
+  expect(await list.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await evidence.click()
+  await expect(first).not.toContainText('Claude Code 的原文')
+  expect(fake.posts).toHaveLength(1)
 })
 
 test('task inbox restores both researches and answers only the selected task', async ({ page }) => {
@@ -406,7 +459,7 @@ for (const action of ['恢复此任务', '用已有材料继续']) {
     fake.tasks.set(fake.posts[0].turn, [
       {
         id,
-        topic: '中断任务',
+        topic: '核对各版本的使用限制和成本。' + '核查官方定价与限制的范围。'.repeat(20),
         status: 'awaiting_input',
         recovery: 'decision',
         question: '模型暂时不可用',
@@ -417,7 +470,15 @@ for (const action of ['恢复此任务', '用已有材料继续']) {
     ])
     fake.clarify()
     await refresh(page)
-    await page.getByRole('link', { name: '打开任务' }).click()
+    const row = page.getByTestId('research-task')
+    await expect(row.getByRole('heading')).toContainText('核对各版本的使用限制和成本。')
+    await expect(row).toContainText('覆盖缺口 · 等待恢复')
+    await expect(row.getByText('模型暂时不可用')).toBeVisible()
+    await expect(row.getByRole('button', { name: '任务说明' })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    )
+    await row.getByRole('link', { name: '打开任务' }).click()
     const detail = page.getByRole('dialog', { name: '任务详情' })
     await expect(detail.getByRole('textbox')).toHaveCount(0)
     await detail.getByRole('button', { name: action }).click()
@@ -440,6 +501,187 @@ async function choose(page: Page) {
   await page.getByRole('checkbox', { name: '自动 · 全部可用' }).uncheck()
   await page.getByRole('checkbox', { name: 'academic-research' }).check()
   await page.getByRole('checkbox', { name: 'academic-research' }).press('Escape')
+}
+
+async function tavilyBackend(page: Page, available = true) {
+  const fake = await configurable(page)
+  fake.config.catalog!.tavily_providers = [
+    { id: 'official', label: '官方', available: true },
+    { id: 'ivanli', label: '第三方 · Ivanli', available },
+  ]
+  return fake
+}
+const tavilyButton = (page: Page) => page.getByRole('button', { name: '选择Tavily 供应商' })
+async function chooseTavily(page: Page, provider: 'official' | 'ivanli') {
+  await tavilyButton(page).click()
+  await page
+    .getByRole('menuitemradio', {
+      name: provider === 'official' ? '官方' : '第三方 · Ivanli',
+      exact: true,
+    })
+    .click()
+}
+
+test('Tavily browser: default official is beside Skills and selection preserves models and Skills', async ({
+  page,
+}) => {
+  const fake = await tavilyBackend(page)
+  await page.goto('/')
+  await expect(tavilyButton(page)).toHaveText('Tavily · 官方')
+  expect(
+    await page
+      .locator('#cw-live-skills')
+      .evaluate(
+        (button) => !!button.closest('.cw-picker')?.nextElementSibling?.querySelector('#cw-tavily'),
+      ),
+  ).toBe(true)
+  await choose(page)
+  await tavilyButton(page).click()
+  await expect(page.getByRole('menuitemradio', { name: '官方', exact: true })).toHaveAttribute(
+    'aria-checked',
+    'true',
+  )
+  await page.getByRole('menuitemradio', { name: '第三方 · Ivanli', exact: true }).click()
+  await expect(tavilyButton(page)).toHaveText('Tavily · Ivanli')
+  await expect(tavilyButton(page)).toBeFocused()
+  expect(fake.posts).toHaveLength(0)
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('第三方检索研究')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.posts.length).toBe(1)
+  expect(fake.posts[0].body).toMatchObject({
+    selection: {
+      tavily_provider: 'ivanli',
+      models: { RESEARCHER: 'model-b', FINAL_REPORT: 'model-b' },
+      skills: { mode: 'manual', allowed: ['academic-research'] },
+    },
+  })
+  expect(JSON.stringify(fake.posts)).not.toMatch(/api_key|Bearer|https:\/\/tavily/)
+})
+
+test('Tavily browser: untouched default submits official', async ({ page }) => {
+  const fake = await tavilyBackend(page)
+  await send(page)
+  await expect.poll(() => fake.posts.length).toBe(1)
+  expect(fake.posts[0].body).toMatchObject({ selection: { tavily_provider: 'official' } })
+})
+
+test('Tavily browser: older backend keeps controls and receives no provider field', async ({
+  page,
+}) => {
+  const fake = await configurable(page)
+  await send(page)
+  await expect(tavilyButton(page)).toHaveCount(0)
+  await expect.poll(() => fake.posts.length).toBe(1)
+  const body = fake.posts[0].body as { selection: Record<string, unknown> }
+  expect(body.selection).not.toHaveProperty('tavily_provider')
+})
+
+test('Tavily browser: clarification locks provider, reload preserves it and next study can change it', async ({
+  page,
+}) => {
+  const fake = await tavilyBackend(page)
+  await page.goto('/')
+  await chooseTavily(page, 'ivanli')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('首问')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.runs.length).toBe(1)
+  fake.clarify()
+  await refresh(page)
+  await expect(status(page)).toHaveAttribute('data-status', 'awaiting_input')
+  await page.reload()
+  await expect(tavilyButton(page)).toHaveText('Tavily · Ivanli')
+  await tavilyButton(page).click()
+  await expect(page.getByRole('menuitemradio', { name: '官方', exact: true })).toBeDisabled()
+  await expect(
+    page.getByRole('menuitemradio', { name: '第三方 · Ivanli', exact: true }),
+  ).toBeDisabled()
+  await expect(page.getByRole('menu', { name: 'Tavily 供应商列表' })).toContainText('已锁定')
+  await page.keyboard.press('Escape')
+  await expect(tavilyButton(page)).toBeFocused()
+  fake.config.catalog!.tavily_providers![1].available = false
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('明确研究范围')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.runs.length).toBe(2)
+  expect(fake.posts[1].body).toMatchObject({ selection: { tavily_provider: 'ivanli' } })
+  fake.succeed()
+  await refresh(page)
+  await expect(status(page)).toHaveAttribute('data-status', 'succeeded')
+  await chooseTavily(page, 'official')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('下一轮研究')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.runs.length).toBe(3)
+  const history = (await cached(page)).researches
+  expect(history[0].config.selection?.tavily_provider).toBe('ivanli')
+  expect(history[1].config.selection?.tavily_provider).toBe('official')
+  await page.locator('.cw-config-history').first().locator('summary').click()
+  await expect(page.locator('.cw-config-history').first()).toContainText(
+    'Tavily 供应商：第三方 · Ivanli',
+  )
+})
+
+test('Tavily browser: retry after reload retains the original provider and submission identity', async ({
+  page,
+}) => {
+  const fake = await tavilyBackend(page)
+  fake.control.dropSubmit = true
+  await page.goto('/')
+  await chooseTavily(page, 'ivanli')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('重试配置研究')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect(page.getByRole('button', { name: '重试同一提交' })).toBeVisible()
+  const original = (await research(page)).turns[0].selection!
+  expect(original.tavily_provider).toBe('ivanli')
+  fake.config.catalog!.tavily_providers![1].available = false
+  fake.control.dropSubmit = false
+  await page.reload()
+  await page.getByRole('button', { name: '重试同一提交' }).click()
+  await expect.poll(() => fake.runs.length).toBe(1)
+  expect(fake.posts[0]).toEqual(fake.posts[1])
+  expect((await research(page)).turns[0].selection).toEqual(original)
+})
+
+test('Tavily browser: unconfigured provider is disabled and stale availability prevents a new POST', async ({
+  page,
+}) => {
+  const fake = await tavilyBackend(page, false)
+  await page.goto('/')
+  await tavilyButton(page).click()
+  await expect(
+    page.getByRole('menuitemradio', { name: '第三方 · Ivanli · 未配置', exact: true }),
+  ).toBeDisabled()
+  await page.keyboard.press('ArrowDown')
+  await expect(page.getByRole('menuitemradio', { name: '官方', exact: true })).toBeFocused()
+  await page.keyboard.press('Escape')
+  fake.config.catalog!.tavily_providers![1].available = true
+  await page.reload()
+  await chooseTavily(page, 'ivanli')
+  fake.config.catalog!.tavily_providers![1].available = false
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('保留供应商草稿')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect(page.getByText('所选配置已不在后端目录中，请重新选择后发送。')).toBeVisible()
+  expect(fake.posts).toHaveLength(0)
+  await expect(page.getByRole('textbox', { name: '研究问题或补充要求' })).toHaveValue(
+    '保留供应商草稿',
+  )
+})
+
+for (const width of [1440, 390, 320]) {
+  test(`Tavily browser: toolbar and menu fit ${width}px`, async ({ page }, info) => {
+    await tavilyBackend(page)
+    await page.setViewportSize({ width, height: 962 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    if (width === 390) await page.emulateMedia({ colorScheme: 'dark' })
+    await page.goto('/')
+    await tavilyButton(page).click()
+    const menu = await page.getByRole('menu', { name: 'Tavily 供应商列表' }).boundingBox()
+    expect(menu!.x).toBeGreaterThanOrEqual(0)
+    expect(menu!.x + menu!.width).toBeLessThanOrEqual(width)
+    expect(menu!.y).toBeGreaterThanOrEqual(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+      width,
+    )
+    await page.screenshot({ path: info.outputPath(`tavily-provider-${width}.png`), fullPage: true })
+  })
 }
 
 test('configuration browser: immutable selection survives lost submission, reload and retry', async ({

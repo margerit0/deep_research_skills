@@ -1,0 +1,85 @@
+{
+  "source": "frontend/tests/submission-api.spec.ts",
+  "mode": "固定模型和搜索响应，隔离服务重启，调用按累计次数计数。",
+  "crash": {
+    "before": [
+      "completed",
+      "running"
+    ],
+    "after": [
+      "completed",
+      "receipt_unknown"
+    ],
+    "counts": [
+      {
+        "worker-A": 1,
+        "worker-B": 1,
+        "search-A": 1,
+        "search-B": 0
+      },
+      {
+        "worker-A": 1,
+        "worker-B": 1,
+        "search-A": 1,
+        "search-B": 0
+      },
+      {
+        "worker-A": 1,
+        "worker-B": 1,
+        "search-A": 1,
+        "search-B": 0
+      }
+    ],
+    "result": "partial"
+  },
+  "answer": {
+    "states": [
+      [
+        "completed",
+        "awaiting_input"
+      ],
+      [
+        "completed",
+        "awaiting_input"
+      ],
+      [
+        "completed",
+        "completed"
+      ]
+    ],
+    "counts": [
+      {
+        "worker-A": 1,
+        "worker-B": 1,
+        "search-A": 1,
+        "search-B": 0
+      },
+      {
+        "worker-A": 1,
+        "worker-B": 1,
+        "search-A": 1,
+        "search-B": 0
+      },
+      {
+        "worker-A": 1,
+        "worker-B": 2,
+        "search-A": 1,
+        "search-B": 1
+      }
+    ],
+    "reviews": [
+      false,
+      true
+    ]
+  },
+  "supplement": {
+    "after-write-restart": {
+      "supplement-read": 1,
+      "supplement-revision": 1
+    },
+    "rejected": {
+      "supplement-read": 1,
+      "supplement-revision": 1
+    }
+  }
+}

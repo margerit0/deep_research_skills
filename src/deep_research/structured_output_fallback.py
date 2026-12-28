@@ -3,6 +3,8 @@
 import json
 import os
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any, Sequence, TypeVar, cast
 
 import json_repair
@@ -76,13 +78,27 @@ def _grok_read_failed(exc):
     return retryable_model_read(exc) or isinstance(exc, APIStatusError) and exc.status_code != 400
 
 
+_proposal_json_models: ContextVar[set | None] = ContextVar("proposal_json_models", default=None)
+
+
+@contextmanager
+def proposal_output_formats():
+    """Share only format hints across the sequential to_thread reads of one proposal."""
+    token = _proposal_json_models.set(set())
+    try:
+        yield
+    finally:
+        _proposal_json_models.reset(token)
+
+
 class _DecisionBudget:
     """One counter across native output, fallback transports and corrections."""
 
     def __init__(self, maximum=MAX_ATTEMPTS):
         self.attempts = 0
         self.maximum = maximum
-        self.grok_json_object = False
+        models = _proposal_json_models.get()
+        self.grok_json_models = models if models is not None else set()
         from deep_research.activity_events import CallStatus
         self.status = CallStatus("model", maximum)
 
@@ -118,6 +134,8 @@ _SCOPING_CORRECTION_RULES = {
     "Close proposal": ("action", "lookup 必须包含新查询或正文请求；必须收束时改为 ready 或 needs_input"),
     "Search not permitted": ("queries", "遵守指定页面限制及累计四个查询上限；无需搜索时返回空数组"),
     "Repeated query": ("queries", "只使用尚未执行的新查询，不重复已成功的搜索"),
+    "Comparison needs context": ("action", "比较对象尚未明确，改用 lookup，结合另一对象或领域生成新的公开关键词，不重复孤立名称查询；已有充分依据时直接 ready 并提供对象和来源"),
+    "Missing comparison objects": ("objects", "分别列出比较双方，保留有来源的对象，无法核实的对象使用 needs_input、missing、selected=null 和空 candidates，不得虚构候选"),
     "Unsafe query": ("queries", "查询须为不超过 120 字符的公开关键词，不含私密信息、链接或地址"),
     "Invalid read request": ("read_ids", "只引用材料中存在且尚未读取的来源 ID，累计正文请求不得超过两份"),
     "Unexpected tool request": ("queries/read_ids", "ready 和 needs_input 的 queries 与 read_ids 必须为空数组"),
@@ -347,10 +365,10 @@ def _read_grok_decision(base, bound, schema, prompt, budget):
     params.setdefault("stream_options", {"include_usage": True})
     client = base.root_client.with_options(max_retries=0)
     native_format = type_to_response_format_param(schema)
+    key = (base.model_name, base.root_client)
 
     def read():
-        # Keep the choice local to this decision, including subsequent corrections.
-        fmt = {"type": "json_object"} if budget.grok_json_object else native_format
+        fmt = {"type": "json_object"} if key in budget.grok_json_models else native_format
         if base.rate_limiter is not None:
             base.rate_limiter.acquire(blocking=True)
         with trace("Grok Scoping", run_type="llm", inputs={"messages": params["messages"]},
@@ -364,7 +382,7 @@ def _read_grok_decision(base, bound, schema, prompt, budget):
                 value = schema.model_validate_json(result["choices"][0]["message"]["content"])
             except Exception as exc:
                 if isinstance(exc, APIStatusError) and exc.status_code == 504:
-                    budget.grok_json_object = True
+                    budget.grok_json_models.add(key)
                 # Do not attach HTML error pages or invalid model output to the trace.
                 detail = type(exc).__name__
                 if isinstance(exc, APIStatusError):

@@ -99,6 +99,108 @@ def test_no_lookup_and_no_candidates(monkeypatch):
     assert result.status == "needs_input" and search.await_count == 2 and not result.sources
 
 
+@pytest.mark.parametrize("resolved", [True, False])
+def test_comparison_replans_isolated_names_and_keeps_verified_object(monkeypatch, resolved):
+    from tests.test_structured_output_stream import model_for, stream
+
+    left = dict(
+        slot="left", name="Claude Code", status="identified", selected="cc",
+        candidates=[dict(id="cc", name="Claude Code", description="编程工具", source_ids=["s1"])],
+    )
+    missing = dict(slot="right", name="Orca", status="missing", selected=None, candidates=[])
+    incomplete = {**LOOKUP, "action": "needs_input", "queries": [], "notice": "请提供 Orca 的全名或链接"}
+    right = dict(
+        slot="right", name="Orca", status="identified", selected="editor",
+        candidates=[dict(id="editor", name="Orca Editor", description="编辑器", source_ids=["s3"])],
+    )
+    replies = iter([
+        {**LOOKUP, "queries": ["Claude Code", "Orca"]},
+        {**incomplete, "notice": "PRIVATE"},
+        {**LOOKUP, "queries": ["Orca coding agent", "Orca Claude Code"], "objects": [left]},
+        {**READY, "objects": [left, right]} if resolved else {**incomplete, "objects": [missing]},
+    ])
+    prompts = []
+
+    def handle(request):
+        prompts.append(json.loads(request.content)["messages"][0]["content"])
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, text=stream(json.dumps(next(replies)))
+        )
+
+    model = model_for(handle)
+    search = AsyncMock(side_effect=[
+        [dict(title="Claude Code", content="编程工具", url="https://example.org/code")],
+        [dict(title="Orca", content="虎鲸百科", url="https://example.org/whale")],
+        [dict(title="Orca Editor", content="编辑器", url="https://example.org/editor")] if resolved else [],
+        [],
+    ])
+    monkeypatch.setattr(reads, "search_once", search)
+    monkeypatch.setattr(service, "decide", lambda schema, prompt: service.invoke_with_validated_output(model, schema, prompt))
+    result = asyncio.run(service.generate(STATE, START, Mock()))
+    assert [call.args[0] for call in search.await_args_list] == [
+        "Claude Code", "Orca", "Orca coding agent", "Orca Claude Code",
+    ]
+    assert len(prompts) == 4
+    assert "结合另一对象或领域" in prompts[2] and "虎鲸百科" in prompts[2] and "PRIVATE" not in prompts[2]
+    assert "已核对对象" in prompts[3] and "编程工具" in prompts[3]
+    assert result.status == ("ready" if resolved else "needs_input")
+    assert {o.slot: o.selected for o in result.objects} == {"left": "cc", "right": "editor" if resolved else None}
+    assert {s.id for s in result.sources} == ({"s1", "s3"} if resolved else {"s1"})
+    if not resolved:
+        assert result.notice == incomplete["notice"]
+
+
+def test_comparison_scope_guard_respects_search_limits_and_context(monkeypatch):
+    from pydantic import ValidationError
+
+    ask = {**LOOKUP, "action": "needs_input", "queries": [], "notice": "请补充名称"}
+    question = service.comparison_question(["Compare Atlas vs Mercury"])
+    budget = reads.Reads({}, Mock())
+    budget.queries.update(["atlas", "mercury"])
+    with pytest.raises(ValidationError, match="Comparison needs context"):
+        service.checked_schema(budget, False, None, START, question=question).model_validate(ask)
+    for attr, value in (("remaining", 0), ("limited", True), ("queries", {"mercury editor"}),
+                        ("queries", {"a", "t", "l", "s"})):
+        with monkeypatch.context() as patch:
+            patch.setattr(budget, attr, value)
+            assert not service.needs_context_search(question, budget, False)
+    assert not service.needs_context_search(question, budget, True)
+    assert not service.needs_context_search("", budget, False)
+    restricted = reads.Reads({"allowed_source_urls": [HITS[0]["url"]]}, Mock())
+    assert not service.needs_context_search(question, restricted, False)
+    offline = {**STATE, "messages": [HumanMessage(content="不要联网，对比 Atlas 和 Mercury")]}
+    result, search = simulate(monkeypatch, [ask], offline)
+    assert "遵照要求未联网" in result.notice and not search.called
+    result, search = simulate(monkeypatch, [LOOKUP, READY])
+    assert result.status == "ready" and search.await_count == 1
+
+
+def test_lookup_cannot_preserve_unverified_candidates(monkeypatch):
+    result, search = simulate(monkeypatch, [{**LOOKUP, "objects": READY["objects"]}])
+    assert result.status == "needs_input" and not result.objects and not search.called
+
+
+def test_failed_final_decision_keeps_only_verified_lookup_objects(monkeypatch):
+    follow_up = {**LOOKUP, "queries": ["Orca editor"], "objects": READY["objects"]}
+    result, search = simulate(monkeypatch, [LOOKUP, follow_up])
+    assert search.await_count == 2 and result.status == "needs_input"
+    assert "失败" in result.notice and result.objects[0].selected == "a"
+    assert [s.id for s in result.sources] == ["s1", "s2"]
+
+
+def test_comparison_cannot_skip_an_object_after_separate_searches():
+    from pydantic import ValidationError
+
+    budget = reads.Reads({}, Mock())
+    budget.queries.update(["claude code", "orca", "orca editor"])
+    for hit in HITS:
+        budget.add(hit, "search")
+    schema = service.checked_schema(budget, True, None, START, question="比较 claude code 和 orca")
+    for action in ("needs_input", "ready"):
+        with pytest.raises(ValidationError, match="Missing comparison objects"):
+            schema.model_validate({**READY, "action": action})
+
+
 @pytest.mark.parametrize(
     "decision", [READY, {**LOOKUP, "queries": ["sk-private"]}, {**LOOKUP, "read_ids": ["unknown"]}]
 )
@@ -159,6 +261,7 @@ def test_scope_and_material_limits():
     for n in range(8):
         budget.add(dict(title="heading", url=f"https://example.org/{n}", content="x" * 8000), "search")
     assert sum(len(row["content"]) for row in budget.evidence()) == 16000
+    assert all(row["content"] for row in budget.evidence())
 
 
 @pytest.mark.parametrize("redirect", [True, False])

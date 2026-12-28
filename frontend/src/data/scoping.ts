@@ -88,6 +88,19 @@ export const proposalSchema = z
   )
 export type Proposal = z.infer<typeof proposalSchema>
 
+export function proposalGenerationFailed(turn?: LiveTurn) {
+  if (turn?.proposal?.status !== 'needs_input') return false
+  const log = turn.scopeLogs?.find((item) => item.runId === turn.runId)
+  const last = log?.events.at(-1)
+  return (
+    last?.turn_id === turn.id &&
+    last.research_id === turn.proposal.research_id &&
+    last.run_id === turn.runId &&
+    last.kind === 'limited' &&
+    last.reason === 'generation'
+  )
+}
+
 export function choices(turn: LiveTurn): ScopeSelection {
   const p = turn.proposal!
   return (

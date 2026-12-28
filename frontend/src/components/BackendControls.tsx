@@ -1,6 +1,7 @@
 import type { BackendConfig, RunSelection } from '../data/liveSchema'
 import { roleLabels } from '../data/live'
 import { Icon } from './Icon'
+import { Picker } from './Picker'
 
 const effortOrder: Record<string, number> = {
   none: 0,
@@ -24,6 +25,8 @@ export function BackendControls({
   locked = false,
   skillOpen = false,
   onSkillOpen,
+  tavilyOpen = false,
+  onTavilyOpen,
   onChange,
 }: {
   config?: BackendConfig
@@ -33,6 +36,8 @@ export function BackendControls({
   locked?: boolean
   skillOpen?: boolean
   onSkillOpen?: (open: boolean) => void
+  tavilyOpen?: boolean
+  onTavilyOpen?: (open: boolean) => void
   onChange?: (selection: RunSelection) => void
 }) {
   const catalog = config?.catalog
@@ -49,13 +54,14 @@ export function BackendControls({
       ) ?? []
   const selectable =
     !!catalog && config?.configuration_version === 1 && config?.submission_recovery_version === 1
-  const chosen =
+  const chosen: RunSelection | undefined =
     selection ??
     (catalog
       ? {
           version: 1 as const,
           models: catalog.defaults,
           skills: { mode: 'auto' as const, allowed: [] },
+          ...(catalog.tavily_providers ? { tavily_provider: 'official' as const } : {}),
         }
       : undefined)
   const selectedModel = catalog?.models.find((item) => item.id === chosen?.models.RESEARCHER)?.model
@@ -252,6 +258,24 @@ export function BackendControls({
           <Icon name="layers" />
           <span>Skills · 自动</span>
         </span>
+      )}
+      {selectable && chosen && catalog.tavily_providers && (
+        <Picker
+          name="tavily"
+          label={`Tavily · ${chosen.tavily_provider === 'ivanli' ? 'Ivanli' : '官方'}`}
+          value={chosen.tavily_provider ?? 'official'}
+          options={catalog.tavily_providers.map((item) => ({
+            id: item.id,
+            label: item.available ? item.label : `${item.label} · 未配置`,
+            disabled: !item.available,
+          }))}
+          open={tavilyOpen}
+          locked={locked}
+          onOpen={(yes) => onTavilyOpen?.(yes)}
+          onChange={(id) =>
+            onChange?.({ ...chosen, tavily_provider: id === 'ivanli' ? 'ivanli' : 'official' })
+          }
+        />
       )}
     </>
   )

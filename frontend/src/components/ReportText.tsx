@@ -1,4 +1,5 @@
 import Markdown from 'react-markdown'
+import { memo } from 'react'
 import remarkGfm from 'remark-gfm'
 import { safeHttpUrl } from '../data/live'
 import type { ReviewedReferences } from '../data/reviewedReport'
@@ -36,13 +37,13 @@ function remarkCitations() {
   return (tree: MdNode) => visit(tree)
 }
 
-export default function ReportText({
+function ReportText({
   children,
-  citations = false,
+  citations,
   references,
 }: {
   children: string
-  citations?: boolean
+  citations?: ReadonlySet<string>
   references?: ReviewedReferences
 }) {
   return (
@@ -79,6 +80,8 @@ export default function ReportText({
                 </a>
               )
             const cite = href?.match(CITE_HREF)
+            if (cite && !citations?.has(cite[1]))
+              return <span className="cw-report-marker">[{cite[1]}]</span>
             if (cite)
               return (
                 <a
@@ -111,3 +114,5 @@ export default function ReportText({
     </div>
   )
 }
+
+export default memo(ReportText)

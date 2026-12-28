@@ -16,14 +16,14 @@ const CONCLUSION_HEADING = /结论|总结|建议|下一步|conclusion|summary|re
 const HEADING_NUMBER = /^(\d+(\.\d+)*[.、)）]\s*|\d+(\.\d+)+\s+|[一二三四五六七八九十]+、\s*)/
 const LABELLED_PARAGRAPH = /^([^。！？.!?：:\n]{2,24})[：:]\s*([\s\S]+)$/
 
-type Line = { text: string; level: number }
+type Line = { text: string; level: number; raw?: string }
 
 function scan(markdown: string): Line[] {
   let fenced = false
   return markdown.split(/\r?\n/).map((text) => {
     if (/^\s*(```|~~~)/.test(text)) fenced = !fenced
     const heading = fenced ? null : text.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/)
-    return heading ? { text: heading[2], level: heading[1].length } : { text, level: 0 }
+    return heading ? { text: heading[2], level: heading[1].length, raw: text } : { text, level: 0 }
   })
 }
 
@@ -54,7 +54,10 @@ function parseSources(lines: string[]): ReportSource[] {
 }
 
 /** Splits a writer's Markdown report into the parts the report card lays out. */
-export function outlineReport(markdown: string): ReportOutline {
+export function outlineReport(
+  markdown: string,
+  mode: 'report' | 'draft' = 'report',
+): ReportOutline {
   const lines = scan(markdown)
   let title = ''
   let start = 0
@@ -69,7 +72,15 @@ export function outlineReport(markdown: string): ReportOutline {
   }
   const body = lines.slice(start)
 
-  // Pull out the trailing sources section, keeping it in the body when it does not parse.
+  // Keep partial source lists and incomplete Markdown in the draft.
+  const draft = mode === 'draft'
+  const bodyText = (block: Line[]) =>
+    draft
+      ? block
+          .map((line) => line.raw ?? line.text)
+          .join('\n')
+          .trimEnd()
+      : join(block)
   let sources: ReportSource[] = []
   const sourceAt = body.findIndex(
     (line) =>
@@ -82,7 +93,7 @@ export function outlineReport(markdown: string): ReportOutline {
       ),
   )
   let content = body
-  if (sourceAt >= 0) {
+  if (!draft && sourceAt >= 0) {
     const level = body[sourceAt].level
     const end = body.findIndex(
       (line, index) => index > sourceAt && line.level && line.level <= level,
@@ -92,13 +103,16 @@ export function outlineReport(markdown: string): ReportOutline {
     if (sources.length) content = [...body.slice(0, sourceAt), ...(end < 0 ? [] : body.slice(end))]
   }
 
-  const levels = content.filter((line) => line.level).map((line) => line.level)
-  const sectionLevel = levels.length ? Math.min(...levels) : 0
+  const sectionLevel = content.reduce(
+    (level, line) => (line.level && (!level || line.level < level) ? line.level : level),
+    0,
+  )
+  if (draft && !sectionLevel) return { title, lead: bodyText(content), sections: [], sources }
   const lead: Line[] = []
   let sections: ReportSection[] = []
   let current: { heading: string; lines: Line[] } | undefined
   const flush = () => {
-    if (current) sections.push({ heading: current.heading, body: join(current.lines) })
+    if (current) sections.push({ heading: current.heading, body: bodyText(current.lines) })
   }
   if (sectionLevel) {
     for (const line of content) {
@@ -137,8 +151,8 @@ export function outlineReport(markdown: string): ReportOutline {
   }
 
   let conclusion: ReportSection | undefined
-  if (sections.length > 1 && CONCLUSION_HEADING.test(sections.at(-1)!.heading))
+  if (!draft && sections.length > 1 && CONCLUSION_HEADING.test(sections.at(-1)!.heading))
     conclusion = sections.pop()
 
-  return { title, lead: join(lead), sections, conclusion, sources }
+  return { title, lead: bodyText(lead), sections, conclusion, sources }
 }

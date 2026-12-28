@@ -371,10 +371,66 @@ test('report: same-run retry replaces active draft and retains failed attempt', 
   await refresh(page)
   await expect(draft(page)).toContainText('新写作正文')
   await expect(draft(page)).not.toContainText('失败尝试的正文')
-  await page.getByTestId('report-attempt-history').locator('summary').first().click()
+  const history = page.getByTestId('report-attempt-history')
+  await expect(history).not.toContainText('失败尝试的正文')
+  await history.locator('summary').first().click()
+  await expect(history).not.toContainText('失败尝试的正文')
   await page.getByText('第 1 次写作 · 写作失败', { exact: true }).click()
-  await expect(page.getByTestId('report-attempt-history')).toContainText('失败尝试的正文')
+  await expect(history).toContainText('失败尝试的正文')
+  await history.locator('summary').first().click()
+  await expect(history.locator('.cw-report-markdown')).toHaveCount(0)
   expect(fake.runs).toHaveLength(1)
+})
+
+test('report: browse and filter all saved sources without changing the research', async ({
+  page,
+}) => {
+  const { fake } = await setup(page)
+  const sources = Array.from({ length: 84 }, (_, i) => ({
+    title: `来源 ${i + 1}`,
+    url: `https://example.com/page/${i + 1}`,
+  }))
+  sources[1].title = 'An unusually long title'.repeat(10)
+  const raw = 'https://docs.example.com/en/docs/overview.md'
+  sources[3] = { title: raw, url: raw }
+  sources[83] = { title: '最后的记录', url: 'https://end.example.com/' + 'long-path'.repeat(40) }
+  fake.change({
+    research_status: 'partial',
+    notes: ['第一份笔记。'.repeat(1100), '第二份笔记。'],
+    sources,
+  })
+  await refresh(page)
+  const materials = page.getByRole('region', { name: '研究材料' })
+  const list = materials.getByRole('region', { name: '检索来源' })
+  const toggle = list.getByRole('button', { name: /检索来源/ })
+  const links = list.getByRole('link')
+  const search = list.getByRole('searchbox')
+  await expect(links).toHaveCount(5)
+  await expect(toggle).toContainText('84')
+  await expect(links.nth(3)).toHaveAttribute('href', raw)
+  await expect(links.nth(3)).toHaveText('en/docs/overview.md')
+  await expect(materials.locator('.cw-report-markdown')).toHaveCount(0)
+  await list.getByRole('button', { name: '下一页来源' }).click()
+  await expect(links.first()).toHaveText('来源 6')
+  await list.getByRole('button', { name: '上一页来源' }).click()
+  await expect(links.first()).toHaveText(sources[0].title)
+  await list.getByRole('button', { name: '下一页来源' }).click()
+  await search.fill('最后')
+  await expect(links).toHaveCount(1)
+  await expect(links.first()).toHaveAttribute('href', sources[83].url)
+  await search.fill('END.EXAMPLE')
+  await expect(links).toHaveText('最后的记录')
+  await search.fill('没有的标题')
+  await list.getByRole('button', { name: '清空搜索' }).click()
+  await expect(links.first()).toHaveText(sources[0].title)
+  await page.setViewportSize({ width: 320, height: 800 })
+  expect(await materials.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await toggle.click()
+  await expect(links).toHaveCount(0)
+  await toggle.press('Enter')
+  await expect(links).toHaveCount(5)
+  expect(fake.submissions).toHaveLength(1)
+  expect((await saved(page)).sources).toEqual(sources)
 })
 
 test('report: duplicate and out-of-order SSE waits for missing text and filters other owners', async ({
@@ -393,6 +449,49 @@ test('report: duplicate and out-of-order SSE waits for missing text and filters 
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await expect(draft(page)).toContainText('甲乙')
   expect((await saved(page)).reportStreams?.[0].events).toHaveLength(3)
+})
+
+test('report: interrupted draft previews the opening summary and preserves partial sources', async ({
+  page,
+}) => {
+  const { run, control, fake } = await setup(page)
+  const text = [
+    '# 测试对象之间的定位、工作方式和适用条件比较',
+    '## 结论摘要',
+    '关键发现 [2][20]。',
+    '先核对条件，再比较结果。'.repeat(65),
+    '## 使用方式',
+    '| 维度 | 第一种方案的适用条件 | 第二种方案的适用条件 |\n| --- | --- | --- |\n| 成本 | 低 | 高 |',
+    '## 来源',
+    '[2] 文档 https://example.com/doc\n[20] 尚未写完的条目',
+  ].join('\n\n')
+  control.events = start(run, text)
+  await refresh(page)
+  const card = draft(page)
+  await expect(card).toContainText('正在生成')
+  await expect(card).toContainText('尚未写完的条目')
+  await expect(card.getByRole('button', { name: /展开草稿/ })).toHaveCount(0)
+  control.unconfirmedBefore = 2
+  control.gap = true
+  await refresh(page)
+  await expect(card.getByRole('status')).toContainText('写作已中断')
+  await expect(card.getByRole('complementary', { name: '结论摘要' })).toContainText(
+    '关键发现 [2][20]',
+  )
+  await expect(card).not.toContainText('尚未写完的条目')
+  await expect(card.locator('[data-cite]')).toHaveCount(0)
+  await expect(card.getByRole('button', { name: /Markdown/ })).toHaveCount(0)
+  await page.setViewportSize({ width: 320, height: 800 })
+  await card.getByRole('button', { name: /展开草稿/ }).press('Enter')
+  await expect(card).toContainText('尚未写完的条目')
+  expect(
+    await card.locator('.cw-table-scroll').evaluate((el) => el.scrollWidth > el.clientWidth),
+  ).toBe(true)
+  expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await card.getByRole('button', { name: /收起草稿/ }).click()
+  await expect(card).not.toContainText('尚未写完的条目')
+  await expect(page.getByTestId('live-report')).toHaveCount(0)
+  expect(fake.submissions).toHaveLength(1)
 })
 
 test('report: reload paginates durable draft and interrupted journal does not look active', async ({

@@ -12,6 +12,7 @@ export const selectionSchema = z.object({
   version: z.literal(1),
   models: z.record(z.string(), z.string()),
   skills: z.object({ mode: z.enum(['auto', 'manual']), allowed: z.array(z.string()) }),
+  tavily_provider: z.enum(['official', 'ivanli']).optional(),
 })
 export type RunSelection = z.infer<typeof selectionSchema>
 export function sameSelection(a: RunSelection, b?: RunSelection) {
@@ -19,6 +20,7 @@ export function sameSelection(a: RunSelection, b?: RunSelection) {
     !!b &&
     a.version === b.version &&
     a.skills.mode === b.skills.mode &&
+    (a.tavily_provider ?? 'official') === (b.tavily_provider ?? 'official') &&
     JSON.stringify([...a.skills.allowed].sort()) === JSON.stringify([...b.skills.allowed].sort()) &&
     Object.keys(a.models).length === Object.keys(b.models).length &&
     Object.entries(a.models).every(([role, id]) => b.models[role] === id)
@@ -53,6 +55,10 @@ export const backendConfigSchema = z.object({
   workflow_events_version: z.literal(1).optional(),
   selection: selectionSchema.optional(),
   skill_revisions: z.record(z.string(), z.string()).optional(),
+  tavily_config_id: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
   catalog: z
     .object({
       models: z.array(modelOptionSchema),
@@ -62,6 +68,15 @@ export const backendConfigSchema = z.object({
       skills: z.array(
         z.object({ name: z.string(), description: z.string(), when_to_use: z.string().optional() }),
       ),
+      tavily_providers: z
+        .array(
+          z.object({
+            id: z.enum(['official', 'ivanli']),
+            label: z.string(),
+            available: z.boolean(),
+          }),
+        )
+        .optional(),
     })
     .optional(),
   models: z

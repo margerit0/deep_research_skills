@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>星图工作台 · 产品演示</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(140deg,#fff,#eef5ff 60%,#d8e7fc);color:#0a1e40;font:16px/1.65 "Microsoft YaHei",sans-serif;min-height:100vh}main{width:min(94vw,1180px,150vh);margin:auto;padding:25px 0}
+header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header,footer{justify-content:space-between}
+h1{font-size:24px;margin:0}i{color:#1259e4;font:normal 32px/1.4 serif}small{font-weight:400;color:#536782;font-size:14px}
+button,a{font:inherit;text-decoration:none;border:0;color:#17426f;cursor:pointer;border-radius:9px;padding:8px 13px;background:#fff9}
+button[aria-pressed=true]{color:white;background:#0a2e63}button:hover,a:hover{box-shadow:0 0 0 1px #447ae8}
+video{display:block;width:100%;aspect-ratio:16/9;background:#051332;border-radius:16px;box-shadow:0 14px 48px #11326529;margin:20px auto}
+footer{margin-top:18px}footer a{color:#105ad3}#chapters button{font-size:14px;padding:6px 9px}#chapters{gap:6px}
+p{font-size:14px;color:#415471;margin:12px 0}
+@media(max-width:760px){header{gap:10px}nav{gap:6px}button,a{font-size:14px;padding:7px 10px}video{border-radius:8px}h1{font-size:21px}main{padding-top:12px}}
+</style>
+<main>
+<header><h1><i>✦</i> 星图工作台　<small>V10 · 普通话重配版</small></h1><nav id="versions" aria-label="版本"></nav></header>
+<video controls playsinline preload="metadata" poster="cover.png" src="atlas-v10.mp4" aria-label="星图工作台产品演示"></video>
+<nav id="chapters" aria-label="章节"></nav>
+<footer><strong id="label"></strong><nav><a id="download" download>下载当前版本</a><a href="atlas-v10-web.mp4" download>主片轻量版 · 9.4 MB</a></nav></footer>
+<p id="detail"></p>
+</main>
+<script>
+const $=s=>document.querySelector(s),v=$('video')
+const main=[[0,'核对引用'],[10.12,'团队选型'],[22.91,'并行研究'],[37.5,'单项补答'],[55,'补证重审']]
+const editions=[
+ ['主片 · 90 秒','atlas-v10.mp4','让每一份研究，都经得起追问。',[...main,[73,'流程版本'],[76.48,'Skill 评估'],[79.6,'真实复验']]],
+ ['技术版 · 3 分钟','atlas-v10-engineering.mp4','技术版增加了两次后端重启和两种补证结果。',[...main,[73,'故障测试'],[91,'回执未知'],[118,'任务待答'],[136,'来源归因'],[154,'修订审核'],[169.6,'真实复验']]],
+ ['预告 · 30 秒','atlas-v10-trailer.mp4','这份报告，你敢用来选型吗？',[[0,'报告草稿'],[7.18,'选型疑问'],[13.85,'证据不足'],[21.75,'修订结论']]]
+]
+const toggle=(i,play)=>{
+ const [title,file,name,ch]=editions[i]
+ if(v.getAttribute('src')!==file){v.src=file;v.removeAttribute('poster');v.load()}
+ $('#download').href=file
+ $('#label').textContent=name
+ $('#detail').textContent='云岚搜索为虚构案例，界面使用模拟数据，流程已压缩。'+(i===1?'技术段根据四项隔离测试重绘，模型及搜索使用固定响应。':'')+(i===2?'':'真实复验仅统计一次 CPython 报告恢复，Skill 优化画面为机制示意。')
+ document.querySelectorAll('#versions button').forEach((b,j)=>b.setAttribute('aria-pressed',i===j))
+ $('#chapters').replaceChildren(...ch.map(([time,text])=>{let b=document.createElement('button');b.textContent=Math.floor(time/60)+':'+String(Math.floor(time%60)).padStart(2,'0')+'　'+text;b.onclick=()=>{v.currentTime=time;v.play()};return b}))
+ v.ontimeupdate=()=>{let k=ch.findLastIndex(([s])=>s<=v.currentTime);document.querySelectorAll('#chapters button').forEach((b,j)=>b.setAttribute('aria-pressed',k===j))}
+ v.ontimeupdate()
+ if(play)v.play()
+}
+editions.forEach((d,i)=>{let b=document.createElement('button');b.textContent=d[0];b.onclick=()=>toggle(i,true);$('#versions').append(b)})
+toggle(0,false)
+</script></html>

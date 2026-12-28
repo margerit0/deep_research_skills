@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as api from '../api/langgraph'
 import * as submissions from '../api/submissions'
-import type { BackendConfig, LiveResearch, ResearchEvent, ReportEvent } from '../data/liveSchema'
+import type { BackendConfig, LiveResearch, ResearchEvent, ReportEvent, RunSelection } from '../data/liveSchema'
 import type { Thread, Workspace } from '../data/schema'
 import { applySnapshot } from '../data/live'
 import { applyReceipt } from '../data/executionRecovery'
@@ -1077,7 +1077,7 @@ export function useLiveResearch(
       }
       scope = { version: 1, action: 'start' }
     }
-    const selection = continuing
+    const selection: RunSelection | undefined = continuing
       ? last.config.selection
       : config.configuration_version === 1 &&
           config.submission_recovery_version === 1 &&
@@ -1087,6 +1087,7 @@ export function useLiveResearch(
             version: 1 as const,
             models: config.catalog.defaults,
             skills: { mode: 'auto' as const, allowed: [] },
+            ...(config.catalog.tavily_providers ? { tavily_provider: 'official' as const } : {}),
           })
         : undefined
     const directory = config.catalog
@@ -1099,7 +1100,11 @@ export function useLiveResearch(
         ) ||
         selection.skills.allowed.some(
           (name) => !directory.skills.some((skill) => skill.name === name),
-        ))
+        ) ||
+        (selection.tavily_provider !== undefined &&
+          !directory.tavily_providers?.some(
+            (provider) => provider.id === selection.tavily_provider && provider.available,
+          )))
     ) {
       sending.current.delete(thread.id)
       updateSync(thread.id, {

@@ -46,18 +46,26 @@ def proposal_decision(schema, prompt):
     context = json.loads(prompt.removeprefix(scoping_service.INSTRUCTIONS))
     operation = context["操作"]
     chosen = operation.get("selection", {}).get("objects", {}).get("right", "a")
-    if operation["action"] in ("start", "switch") and not context["查询已使用"]:
+    if "模拟提案生成失败" in context["用户原话与自填方向"]:
+        raise ValueError("Fixture generation failure")
+    ambiguous = context["用户原话与自填方向"][0] == "对比 Claude Code 和 Orca 的区别"
+    if (ambiguous or operation["action"] in ("start", "switch")) and not context["查询已使用"]:
         return schema(action="lookup", queries=["Claude Code Orca " + chosen], read_ids=[],
                       objects=[], directions=[], excluded=[], notice=None)
     def candidate(key, name, source):
         return dict(id=key, name=name, description="离线测试候选", source_ids=[source])
+    left = dict(slot="left", name="Claude Code", selected="cc", status="identified",
+                candidates=[candidate("cc", "Claude Code", "s1")])
+    if ambiguous and len(context["用户原话与自填方向"]) == 1:
+        return schema(action="needs_input", queries=[], read_ids=[], objects=[
+            left, dict(slot="right", name="Orca", selected=None, status="missing", candidates=[]),
+        ], directions=[], excluded=[], notice="请提供 Orca 的全名或链接。")
     revised = operation["action"] == "revise"
     directions = [dict(id="architecture", title="底层架构", checked=True)]
     if not revised:
         directions.append(dict(id="price", title="价格", checked=True))
     return schema(action="ready", queries=[], read_ids=[], objects=[
-        dict(slot="left", name="Claude Code", selected="cc", status="identified",
-             candidates=[candidate("cc", "Claude Code", "s1")]),
+        left,
         dict(slot="right", name="Orca", selected=chosen, status="recommended",
              candidates=[candidate("a", "Orca Editor", "s2"), candidate("b", "Orca Assistant", "s3")]),
     ], directions=directions, excluded=["价格"] if revised else [], notice=None)
