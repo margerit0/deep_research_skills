@@ -8,6 +8,7 @@ import asyncio
 from copy import deepcopy
 import hashlib
 import logging
+import re
 from uuid import uuid4
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -20,7 +21,10 @@ from deep_research.multi_agent_supervisor import supervisor_agent
 from deep_research.prompts import final_report_generation_prompt, evidence_fidelity_instructions
 from deep_research.research_events import capture_research_events
 from deep_research.report_claims import (
-    CLAIM_PARSER_VERSION, legacy_report_claims, parse_claims, report_claims, scope_candidates_to_recheck,
+    CLAIM_PARSER_VERSION, legacy_report_claims, parse_claims, report_body, report_claims, scope_candidates_to_recheck,
+)
+from deep_research.report_issues import (
+    compare_issue_sets, full_blocking_count, safe_issue_reason, usable_issue_set,
 )
 from deep_research.report_coverage import reconcile_coverage
 from deep_research.report_versions import keep_report_version, report_version_state, stop_report_versions
@@ -462,6 +466,7 @@ async def final_report_generation(state: AgentState):
         async def check_report(candidate, writing_attempt_id):
             review_context.saved_step = report_review_step_store(state, candidate)
             review_context.pending_step = None
+            report_state["_previous_report_review"] = reviews[-1] if reviews else None
             try:
                 decision = await review_report(selected_writer, report_state, candidate)
             except Exception as exc:
@@ -601,9 +606,51 @@ def next_revision(state, candidate, review, *, previous=None):
             or review.get("report_sha256") != hashlib.sha256(candidate.encode()).hexdigest()):
         raise RevisionStopped("No completed rejected draft to revise")
     earlier = state.get("_claim_repair")
+    invalid_findings = "issue_set" in review and usable_issue_set(review, candidate) is None
+    if invalid_findings and (previous or _programmatic_length_revision(state, candidate) is None):
+        raise RevisionStopped("No safely authorized edit or necessary full revision")
     repair = None
     if previous:
         if earlier:
+            # A skipped consistency reader cannot supply apparent progress by
+            # dropping old global defects from a rejected local audit.
+            matched, mapping = compare_issue_sets(previous, review, earlier.candidate, candidate, edited_ids=earlier.spans)
+            older = usable_issue_set(previous, earlier.candidate)
+            old_unlocated = {row["issue_id"] for row in (older or {}).get("issues", [])
+                             if not row.get("target_ids") and not row.get("potential_ids")}
+            unconfirmed = old_unlocated & set(mapping["unmatched_ids"])
+            new_unlocated = sum(not row.get("target_ids") and not row.get("potential_ids")
+                                and row.get("issue_id") not in old_unlocated
+                                for row in (matched or {}).get("issues", []))
+            before_count, after_count = full_blocking_count(previous), full_blocking_count(review)
+            if (unconfirmed and before_count is not None and after_count is not None
+                    and after_count + max(0, len(unconfirmed) - new_unlocated) >= before_count):
+                raise RevisionStopped("Report revision stopped without progress")
+            if older is None and "issue_set" not in previous:
+                # Historical zero positions do not identify a defect across
+                # drafts. Their disappearance is not progress; an actual
+                # decrease in the pending claim partition can still be used.
+                raw_issues, raw_positions = previous.get("issues", []), previous.get("issue_claim_ids")
+                claim_count = len(report_claims(earlier.candidate))
+                if not raw_positions and isinstance(raw_issues, list) and all(type(row) is str for row in raw_issues):
+                    raw_positions = [int(match[1]) if (match := re.match(
+                        r"^\s*(?:claim\s*#?|断言\s*#?)\s*(\d{1,3})(?!\d|\.\d)", row, re.I)) else 0 for row in raw_issues]
+                paired = (isinstance(raw_issues, list) and all(type(row) is str for row in raw_issues)
+                          and isinstance(raw_positions, list) and len(raw_positions) == len(raw_issues)
+                          and all(type(number) is int and 0 <= number <= claim_count for number in raw_positions))
+                unknown = {safe_issue_reason(row) for row, number in zip(raw_issues, raw_positions) if number == 0} if paired else set()
+                old_summary, new_summary = previous.get("verification_summary"), review.get("verification_summary")
+                if isinstance(old_summary, dict) and isinstance(old_summary.get("findings", []), list):
+                    unknown.update(safe_issue_reason(row["message"]) for row in old_summary.get("findings", [])
+                                   if isinstance(row, dict) and row.get("claim_id") == 0
+                                   and isinstance(row.get("message"), str))
+                old_pending = old_summary.get("pending_ids") if isinstance(old_summary, dict) else None
+                new_pending = new_summary.get("pending_ids") if isinstance(new_summary, dict) else None
+                known_pending = (isinstance(old_pending, list) and isinstance(new_pending, list)
+                                 and all(type(number) is int and 1 <= number <= claim_count
+                                         for number in [*old_pending, *new_pending]))
+                if unknown and (not known_pending or len(set(new_pending)) >= len(set(old_pending))):
+                    raise RevisionStopped("Report revision stopped without progress")
             repair = plan_remaining_revision(state, candidate, review, previous, earlier)
             if not repair:
                 reason = unactionable_revision_reason(review) if has_revision_progress(review, previous) else "no_progress"
@@ -620,7 +667,7 @@ def next_revision(state, candidate, review, *, previous=None):
             raise RevisionStopped("Report revision stopped without progress")
         else:
             raise RevisionStopped("No verifiable remaining local edit")
-    if repair is None:
+    if repair is None and not invalid_findings:
         repair = plan_citation_revision(state, candidate, review) or plan_claim_revision(state, candidate, review)
     if repair is None and not necessary_full_revision(state, candidate, review):
         raise RevisionStopped("No safely authorized edit or necessary full revision",
@@ -635,17 +682,27 @@ def next_revision(state, candidate, review, *, previous=None):
     return repair
 
 
+def _programmatic_length_revision(state, candidate):
+    target = approximate_report_length(state)
+    if target is None:
+        return None
+    lower, upper = round(target * 0.8), round(target * 1.3)
+    count = len(re.findall(r"[\u4e00-\u9fff]", report_body(candidate)))
+    if lower <= count <= upper:
+        return None
+    return {"passed": False, "issues": [f"正文 {count} 个汉字，未在用户指定的 {lower}–{upper} 字范围内。"],
+            "issue_claim_ids": [0], "body_han_count": count, "body_han_bounds": [lower, upper]}
+
+
 def necessary_full_revision(state, candidate, review):
     """A missing local plan is not permission to rewrite the whole report."""
     if (review.get("status") != "completed" or review.get("passed") is not False
             or review.get("report_sha256") != hashlib.sha256(candidate.encode()).hexdigest()):
         return False
-    if approximate_report_length(state) is not None and review.get("body_han_bounds"):
-        lower, upper = review["body_han_bounds"]
-        count = review.get("body_han_count")
-        if type(count) is int and not lower <= count <= upper:
-            return True
-    import re
+    if _programmatic_length_revision(state, candidate) is not None:
+        return True
+    if "issue_set" in review and usable_issue_set(review, candidate) is None:
+        return False
     structured = any(row.get("location") == "global" and row.get("type") == "global"
                and re.search(r"全文|整稿|结构|篇幅|汉字", row.get("reason", ""))
                for row in (review.get("issue_set") or {}).get("issues", []))
@@ -658,6 +715,10 @@ def necessary_full_revision(state, candidate, review):
 
 def targeted_revision(state, candidate, decision):
     """Use the cited archive, latest issues and original scope without re-running research."""
+    if "issue_set" in decision and usable_issue_set(decision, candidate) is None:
+        decision = _programmatic_length_revision(state, candidate)
+        if decision is None:
+            raise RevisionStopped("No safely authorized edit or necessary full revision")
     ranges = []
     messages = [
         SystemMessage(content=(
@@ -777,6 +838,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
     async def audit(report, *, supplement=None, correction=None):
         context.saved_step = report_review_step_store(state, report)
         context.pending_step = None
+        report_state["_previous_report_review"] = revision_parent
         decision = await review_report(writer, report_state, report, supplement=supplement)
         local_repair = report_state.get("_claim_repair")
         if manual and failure_target == "revision_review" and local_repair:

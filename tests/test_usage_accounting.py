@@ -1,5 +1,7 @@
 """C2–C6 at durable transactions and actual fake HTTP request boundaries."""
 
+import asyncio
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 import json
@@ -376,6 +378,128 @@ def test_actual_http_retries_and_final_stream_usage(journal, monkeypatch):
     with journal.connection() as db:
         saved = json.dumps([dict(row) for row in db.execute("SELECT * FROM research_usage_operations")])
     assert "PRIVATE" not in saved and "example.invalid" not in saved
+
+
+@pytest.fixture
+def summary_pipeline(monkeypatch):
+    monkeypatch.setenv("SUMMARIZATION_MODEL", "fixture")
+    monkeypatch.setenv("SUMMARIZATION_PROVIDER", "openai")
+    monkeypatch.setenv("SUMMARIZATION_STRUCTURED_OUTPUT_STRATEGY", "native")
+    monkeypatch.setenv("LANGSMITH_TRACING", "false")
+    monkeypatch.setenv("ATLAS_SUBMISSIONS_ENABLED", "false")
+    for name in ("LLM_API_KEY", "OPENAI_API_KEY", "TAVILY_API_KEY"):
+        monkeypatch.setenv(name, "offline-fixture-key")
+    from deep_research import page_summaries, utils
+
+    monkeypatch.setattr(page_summaries, "_cache", OrderedDict())
+    return page_summaries, utils
+
+
+@pytest.mark.parametrize("outcome", ["complete", "incomplete", "disconnected"])
+def test_page_summary_pipeline_keeps_final_cumulative_usage(journal, monkeypatch, summary_pipeline, outcome):
+    from deep_research.run_configuration import active_model_revision
+
+    pages, utils = summary_pipeline
+    values = [{"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{
+        "index": 0, "id": "summary-call", "type": "function", "function": {
+            "name": "Summary", "arguments": json.dumps({"summary": "An offline summary", "key_excerpts": "An offline quotation"}),
+        },
+    }]}, "finish_reason": None}]}]
+    if outcome != "disconnected":
+        values.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls" if outcome == "complete" else "length"}]})
+    values.extend([
+        {"choices": [], "usage": {"prompt_tokens": 500, "completion_tokens": 100, "total_tokens": 600}},
+        {"choices": [], "usage": {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200,
+            "prompt_tokens_details": {"cached_tokens": 400}, "completion_tokens_details": {"reasoning_tokens": 50}}},
+    ])
+    for value in values:
+        value.update(id="summary-completion", object="chat.completion.chunk", model="fixture", created=1)
+    payload = "".join("data: " + json.dumps(value) + "\n\n" for value in values)
+    calls = []
+
+    class DisconnectedSummaryStream(httpx.SyncByteStream):
+        def __iter__(self):
+            yield payload.encode()
+            raise httpx.ReadError("Offline summary stream interrupted")
+
+    def handler(request):
+        calls.append(request)
+        if outcome == "disconnected":
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=DisconnectedSummaryStream())
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=payload + "data: [DONE]\n\n")
+
+    rate = {**BASELINE["fictional_rate"], "model_revision": active_model_revision("SUMMARIZATION")}
+    body = "An offline original paragraph with a documented condition. " * 200
+    url = "https://example.org/summary-usage"
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = ChatOpenAI(model="fixture", api_key="offline-fixture-key", base_url="https://example.invalid/v1",
+                           http_client=client, max_retries=0)
+        monkeypatch.setattr(utils, "summarization_model", model)
+        with usage_scope(state(), "tool_node", journal=journal, thread_id="thread", run_id="run", rates=[rate]):
+            results = pages.process_pages({url: {"title": "Offline page", "raw_content": body, "content": "Offline snippet", "score": 1}},
+                                          lambda text: utils.summarize_webpage_content(text, propagate=True))
+    snapshot = receipt_usage(journal, "thread", "research", "run")
+    totals = snapshot["run_totals"]
+    assert len(calls) == totals["model_requests"] == 1
+    assert json.loads(calls[0].content)["stream"] is True
+    assert totals["total_tokens"] == 1200
+    assert (totals["input_tokens"], totals["output_tokens"], totals["cache_read_tokens"], totals["reasoning_tokens"]) == (1000, 200, 400, 50)
+    assert totals["unknown_requests"] == 0 and totals["retries"] == 0
+    assert totals["failed_requests"] == int(outcome != "complete")
+    assert snapshot["budget"]["summaries"] == {"used": 1, "reserved": 0, "remaining": 23}
+    assert snapshot["costs"]["run"]["estimated"][0]["amount"] == "2.4"
+    assert snapshot["costs"]["run"]["unknown_requests"] == 0
+    assert ("An offline summary" in results[url]["content"]) == (outcome == "complete")
+    if outcome != "complete":
+        assert "实际来源原文" in results[url]["content"]
+
+
+def test_scoping_collect_keeps_one_logical_search_across_decreasing_timeouts(journal, monkeypatch):
+    from deep_research import scoping_reads
+    from tavily import AsyncTavilyClient
+
+    calls, events = [], []
+
+    async def handler(request):
+        calls.append((json.loads(request.content)["query"], request.extensions["timeout"]["read"]))
+        if len(calls) == 1:
+            raise httpx.ReadTimeout("Offline search timed out", request=request)
+        return httpx.Response(200, json={"results": [{"title": "Offline source", "url": "https://example.org/scoping", "content": "An offline source result"}]})
+
+    client = AsyncTavilyClient(api_key="offline-fixture-key", api_base_url="https://example.invalid")
+    client._client_creator = lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="https://example.invalid")
+    monkeypatch.setattr(scoping_reads, "AsyncTavilyClient", lambda **_: client)
+    monkeypatch.setattr("deep_research.call_retries.RETRY_DELAYS", (0,))
+    now = 0
+
+    def clock():
+        nonlocal now
+        now += 0.5
+        return now
+
+    async def collect():
+        with scope(journal, node="clarify_with_user"):
+            reads = scoping_reads.Reads({}, lambda kind, **data: events.append((kind, data)), clock)
+            reads.remaining = 60
+            await reads.collect(["offline topic"], [])
+            first = receipt_usage(journal, "thread", "research", "run")
+            assert first["run_totals"]["search_requests"] == 2
+            assert first["run_totals"]["retries"] == 1
+            assert first["run_totals"]["failed_requests"] == 1
+            with journal.connection() as db:
+                assert db.execute("SELECT COUNT(*) FROM research_usage_operations").fetchone()[0] == 1
+                assert [tuple(row) for row in db.execute("SELECT ordinal,is_retry,status FROM research_usage_attempts ORDER BY ordinal")] == [(1, 0, "failed"), (2, 1, "completed")]
+            await reads.collect(["another offline topic"], [])
+
+    asyncio.run(collect())
+    snapshot = receipt_usage(journal, "thread", "research", "run")
+    assert [query for query, _ in calls] == ["offline topic", "offline topic", "another offline topic"]
+    assert calls[0][1] > calls[1][1] > 0
+    assert snapshot["run_totals"]["search_requests"] == 3 and snapshot["run_totals"]["retries"] == 1
+    assert snapshot["budget"]["queries"]["used"] == 0
+    assert [data["attempts"] for kind, data in events if kind == "completed"] == [2, 1]
+    with journal.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM research_usage_operations").fetchone()[0] == 2
 
 
 def test_sdk_admission_timeout_never_consumes_an_outbound_summary(journal):

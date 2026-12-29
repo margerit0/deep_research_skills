@@ -1,4 +1,285 @@
 import { z } from 'zod'
+import type { GraphValues, LiveResearch, ReportReviewResult, SubmissionReceipt } from './liveSchema'
+
+const reportActions = new Set([
+  'retry_report_review',
+  'revise_report',
+  'add_report_evidence',
+  'retry_report_generation',
+])
+
+/** New report actions use the fresh receipt; accepted-command resumes use its checkpoint. */
+export function reportRecoveryMatchesReading(
+  receipt: SubmissionReceipt,
+  readingSha256: string | undefined,
+  hasSavedVersions = false,
+  displayed?: SubmissionReceipt,
+) {
+  if (!reportActions.has(receipt.recovery.reason)) return true
+  const selection = receipt.report_selection
+  if (
+    displayed &&
+    selection?.action_report_sha256 !== displayed.report_selection?.action_report_sha256
+  )
+    return false
+  if (!selection)
+    return (
+      !hasSavedVersions &&
+      !receipt.report_versions?.length &&
+      (!readingSha256 ||
+        !receipt.recovery.report_sha256 ||
+        readingSha256 === receipt.recovery.report_sha256)
+    )
+  const authorized = selection.action_report_sha256
+  return (
+    !!authorized &&
+    readingSha256 === authorized &&
+    (!receipt.recovery.report_sha256 || receipt.recovery.report_sha256 === authorized)
+  )
+}
+
+type SavedVersion = NonNullable<LiveResearch['reportVersions']>[number]
+type VersionIdentity = Pick<SavedVersion, 'research_id' | 'run_id' | 'turn_id' | 'attempt_id'>
+export type ReportVersionOwner = {
+  turns: LiveResearch['turns']
+  attempts?: SubmissionReceipt['attempts']
+  runId: string
+  turnId: string
+  attemptId: string
+}
+
+function identityRank(identity: VersionIdentity, owner: ReportVersionOwner) {
+  const turnIndex = owner.turns.findIndex((turn) => turn.id === identity.turn_id)
+  if (turnIndex < 0) return undefined
+  const attemptIndex = owner.attempts?.findIndex(
+    (attempt) => attempt.run_id === identity.run_id && attempt.attempt_id === identity.attempt_id,
+  )
+  if (turnIndex === owner.turns.length - 1 && attemptIndex !== undefined && attemptIndex >= 0)
+    return [turnIndex, attemptIndex] as const
+  if (
+    identity.turn_id === owner.turnId &&
+    identity.run_id === owner.runId &&
+    identity.attempt_id === owner.attemptId
+  )
+    return [turnIndex, owner.attempts?.length ?? 0] as const
+  if (
+    owner.turns[turnIndex].runId === identity.run_id &&
+    (turnIndex < owner.turns.length - 1 || !owner.attempts?.length)
+  )
+    return [turnIndex, 0] as const
+  return undefined
+}
+
+function olderIdentity(
+  incoming: VersionIdentity,
+  current: VersionIdentity,
+  owner: ReportVersionOwner,
+) {
+  const next = identityRank(incoming, owner)
+  const previous = identityRank(current, owner)
+  return (
+    !next ||
+    (previous && (next[0] < previous[0] || (next[0] === previous[0] && next[1] < previous[1])))
+  )
+}
+
+export function reportReviewMatchesOwner(
+  review: ReportReviewResult | undefined,
+  owner: { research_id: string; run_id?: string; turn_id?: string; attempt_id?: string },
+) {
+  return (
+    !!review &&
+    (['research_id', 'run_id', 'turn_id', 'attempt_id'] as const).every(
+      (key) => review[key] === undefined || review[key] === owner[key],
+    )
+  )
+}
+
+/** An invalid terminal slot cannot silently select an earlier successful audit. */
+export function selectReportReview(
+  reviews: GraphValues['report_reviews'],
+  fallback: readonly (ReportReviewResult | undefined)[],
+  matches: (review: ReportReviewResult) => boolean,
+) {
+  const latest = reviews?.length ? reviews.at(-1) : fallback[0]
+  if (
+    (reviews?.length && latest === undefined) ||
+    (latest &&
+      (['research_id', 'run_id', 'turn_id', 'attempt_id'] as const).some(
+        (key) => latest[key] === null,
+      ))
+  )
+    return undefined
+  return (
+    [...(reviews ?? [])].reverse().find((review) => !!review && matches(review)) ??
+    fallback.find((review) => !!review && matches(review))
+  )
+}
+
+export function reportReviewMatchesVersion(
+  review: ReportReviewResult | undefined,
+  version: VersionIdentity & Pick<SavedVersion, 'writing_attempt_id' | 'report_sha256'>,
+) {
+  return (
+    !!review &&
+    review.report_sha256 === version.report_sha256 &&
+    review.writing_attempt_id === version.writing_attempt_id &&
+    reportReviewMatchesOwner(review, version)
+  )
+}
+
+/** Unidentified terminal slots only invalidate the currently accepted owner's manuscript. */
+export function selectReportVersionReview(
+  version: VersionIdentity & Pick<SavedVersion, 'writing_attempt_id' | 'report_sha256' | 'review'>,
+  reviews: GraphValues['report_reviews'],
+  owner: { research_id: string; run_id?: string; turn_id?: string; attempt_id?: string },
+) {
+  const latest = reviews?.at(-1)
+  const keys = ['research_id', 'run_id', 'turn_id', 'attempt_id'] as const
+  const related = latest
+    ? latest.report_sha256 === version.report_sha256 &&
+      latest.writing_attempt_id === version.writing_attempt_id &&
+      keys.every((key) => latest[key] == null || latest[key] === version[key])
+    : keys.every((key) => owner[key] === version[key])
+  return selectReportReview(
+    reviews?.length && related ? [latest] : undefined,
+    [version.review],
+    (review) => {
+      if (!reportReviewMatchesVersion(review, version)) return false
+      if (keys.every((key) => review[key] !== undefined)) return true
+      // A legacy decision cannot prove that an old approval is newer than
+      // this version's unavailable, rejected or unconfirmed result.
+      return !(
+        (version.review?.status === 'unavailable' && review.status !== 'unavailable') ||
+        (review.status === 'completed' &&
+          review.passed &&
+          !(version.review?.status === 'completed' && version.review.passed))
+      )
+    },
+  )
+}
+
+/** Missing remote archives cannot delete readable local copies or grant execution. */
+export function mergeReportVersions(
+  current: LiveResearch['reportVersions'],
+  incoming: GraphValues['report_versions'],
+  researchId: string,
+  owner?: ReportVersionOwner,
+) {
+  if (current === undefined && incoming === undefined) return undefined
+  const versions = new Map<string, SavedVersion>()
+  for (const version of current ?? []) {
+    if (version.research_id === researchId && version.version_id === version.report_sha256)
+      versions.set(version.report_sha256, version)
+  }
+  for (const version of incoming ?? []) {
+    if (version.research_id !== researchId || version.version_id !== version.report_sha256) continue
+    const saved = versions.get(version.report_sha256)
+    if (owner && (!identityRank(version, owner) || (saved && olderIdentity(version, saved, owner))))
+      continue
+    // A reference can only reuse this manuscript's body. Conflicting remote text
+    // cannot replace an already saved copy; reading still independently verifies SHA.
+    const text = saved?.text ?? version.text
+    if (!text) continue
+    versions.set(version.report_sha256, {
+      ...version,
+      text,
+      review: reportReviewMatchesVersion(version.review, version) ? version.review : undefined,
+    })
+  }
+  return [...versions.values()]
+}
+
+/** A latest review can outlive its archive; only accepted owners can update its manuscript. */
+export function overlayReportReviews(
+  versions: LiveResearch['reportVersions'],
+  reviews: GraphValues['report_reviews'],
+  researchId: string,
+  owner: ReportVersionOwner,
+) {
+  if (!versions?.length || !reviews?.length) return versions
+  return versions.map((saved) => {
+    let version = saved
+    for (const review of reviews) {
+      if (!review || review.report_sha256 !== version.report_sha256) continue
+      if (review.research_id != null && review.research_id !== researchId) continue
+      if (review.research_id && review.run_id && review.turn_id && review.attempt_id) {
+        const identity = {
+          research_id: review.research_id,
+          run_id: review.run_id,
+          turn_id: review.turn_id,
+          attempt_id: review.attempt_id,
+        }
+        if (olderIdentity(identity, version, owner)) continue
+        version = {
+          ...version,
+          ...identity,
+          writing_attempt_id: review.writing_attempt_id,
+          review,
+          revision_progress: review.revision_progress,
+          retention_reason: 'latest_same_report_review',
+        }
+        continue
+      }
+      // Legacy decisions may reuse an identity already proven by this version.
+      if (reportReviewMatchesVersion(review, version)) {
+        // A missing owner does not prove that an old positive decision is newer
+        // than an unavailable, rejected or unconfirmed decision for this writer.
+        if (
+          (version.review?.status === 'unavailable' && review.status !== 'unavailable') ||
+          (review.status === 'completed' &&
+            review.passed &&
+            !(version.review?.status === 'completed' && version.review.passed))
+        )
+          continue
+        version = {
+          ...version,
+          review,
+          revision_progress: review.revision_progress ?? version.revision_progress,
+        }
+        continue
+      }
+      const turnIndex = review.turn_id
+        ? owner.turns.findIndex((turn) => turn.id === review.turn_id)
+        : undefined
+      const attemptIndex = review.run_id
+        ? owner.attempts?.findIndex(
+            (attempt) =>
+              attempt.run_id === review.run_id &&
+              (review.attempt_id === undefined || attempt.attempt_id === review.attempt_id),
+          )
+        : undefined
+      const previous = identityRank(version, owner)
+      if (
+        turnIndex === -1 ||
+        (review.run_id && attemptIndex === -1 && review.run_id !== owner.runId) ||
+        (review.attempt_id &&
+          !owner.attempts?.some((attempt) => attempt.attempt_id === review.attempt_id) &&
+          review.attempt_id !== owner.attemptId) ||
+        (previous && turnIndex !== undefined && turnIndex < previous[0]) ||
+        (previous && attemptIndex !== undefined && attemptIndex >= 0 && attemptIndex < previous[1])
+      )
+        continue
+      // Keep the body without inventing the new writer's ownership or borrowing old approval.
+      version = { ...version, review: undefined, revision_progress: undefined }
+    }
+    const review = selectReportVersionReview(version, reviews, {
+      research_id: researchId,
+      run_id: owner.runId,
+      turn_id: owner.turnId,
+      attempt_id: owner.attemptId,
+    })
+    return review === version.review
+      ? version
+      : {
+          ...version,
+          review,
+          revision_progress: review
+            ? (review.revision_progress ?? version.revision_progress)
+            : undefined,
+        }
+  })
+}
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const ids = z.array(z.number().int().min(1).max(160)).max(160)

@@ -1,6 +1,7 @@
 import type { GraphValues, LiveResearch, SubmissionReceipt } from './liveSchema'
-import { applySnapshot, safeHttpUrl } from './live'
+import { applySnapshot, safeHttpUrl, snapshotMatchesResearch } from './live'
 import { mergeUsageSummary } from './researchUsage'
+import { mergeReportVersions, overlayReportReviews } from './reportVersions'
 
 export function applyReceipt(
   research: LiveResearch,
@@ -18,10 +19,38 @@ export function applyReceipt(
           : receipt.run.status,
   }
   let next =
-    server && values ? applySnapshot(research, server, values, receipt.attempt_id) : { ...research }
+    server && values
+      ? applySnapshot(research, server, values, receipt.attempt_id, receipt.attempts)
+      : { ...research }
   if (receipt.configuration) next.config = receipt.configuration
-  if (receipt.report_versions !== undefined) next.reportVersions = receipt.report_versions
-  if (receipt.report_selection !== undefined) next.reportSelection = receipt.report_selection
+  const owner = {
+    turns: next.turns,
+    attempts: receipt.attempts,
+    runId: receipt.run_id,
+    turnId: receipt.turn_id,
+    attemptId: receipt.attempt_id,
+  }
+  next.reportVersions = mergeReportVersions(
+    mergeReportVersions(research.reportVersions, next.reportVersions, research.id, owner),
+    receipt.report_versions,
+    research.id,
+    owner,
+  )
+  if (
+    server &&
+    values &&
+    receipt.research_id === research.id &&
+    receipt.turn_id === research.turns.at(-1)?.id &&
+    snapshotMatchesResearch(research, values, server.thread_id)
+  )
+    next.reportVersions = overlayReportReviews(
+      next.reportVersions,
+      values.report_reviews,
+      research.id,
+      owner,
+    )
+  if (receipt.research_id === research.id && receipt.report_selection !== undefined)
+    next.reportSelection = receipt.report_selection
   next.usageSummary = mergeUsageSummary(
     next.usageSummary,
     receipt.usage_summary,

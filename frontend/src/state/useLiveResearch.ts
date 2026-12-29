@@ -11,6 +11,7 @@ import type {
 import type { Thread, Workspace } from '../data/schema'
 import { applySnapshot } from '../data/live'
 import { applyReceipt } from '../data/executionRecovery'
+import { reportRecoveryMatchesReading } from '../data/reportVersions'
 import { streamResearchEvents, type ResearchFrame } from '../api/researchStream'
 import { readEventPage } from '../api/eventReplay'
 import { retryDelay, savedRecovery } from '../data/eventRecovery'
@@ -1464,10 +1465,12 @@ export function useLiveResearch(
         boundary.checkpoint_id !== displayed.recovery.checkpoint_id ||
         boundary.report_sha256 !== displayed.recovery.report_sha256 ||
         (research.turns.at(-1)?.recoveryRequest && !existing) ||
-        (receipt.report_selection &&
-          (readingHash !== receipt.report_selection.action_report_sha256 ||
-            receipt.report_selection.action_report_sha256 !==
-              displayed?.report_selection?.action_report_sha256))
+        !reportRecoveryMatchesReading(
+          receipt,
+          readingHash,
+          !!research.reportVersions?.length || !!research.reportSelection,
+          displayed,
+        )
       ) {
         commitRef.current({ type: 'live', threadId, research: next })
         return

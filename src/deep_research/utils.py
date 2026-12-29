@@ -20,7 +20,7 @@ from tavily.errors import TimeoutError as TavilyTimeoutError
 
 from deep_research.model_config import get_chat_model, get_agent_rate_limiter
 from deep_research.model_transport import (
-    complete_research_message, is_compatible_model, is_grok_model, IncompleteModelStream,
+    complete_research_message, invoke_measured, is_compatible_model, is_grok_model, IncompleteModelStream,
 )
 from deep_research.run_configuration import selected_model, selected_tavily_client
 from deep_research.tavily_transport import synchronous_search_client
@@ -144,9 +144,8 @@ def summarize_webpage_content(webpage_content: str, *, propagate=False) -> str:
             # Require the final message and exactly one complete tool call.
             bound = selected.bind_tools([Summary], tool_choice=Summary.__name__)
             messages = [HumanMessage(content=prompt)]
-            with request_attempt(selected, messages, operation="page_summary") as request:
-                response = complete_research_message(selected, bound.invoke(messages, stream=True))
-                request.observe(response)
+            with request_attempt(selected, messages, operation="page_summary"):
+                response = complete_research_message(selected, invoke_measured(bound, messages, stream=True))
                 if len(response.tool_calls) != 1 or response.tool_calls[0]["name"] != Summary.__name__:
                     raise IncompleteModelStream("Incomplete summary")
                 summary = Summary.model_validate(response.tool_calls[0]["args"])

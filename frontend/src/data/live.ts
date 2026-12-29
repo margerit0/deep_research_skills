@@ -1,4 +1,4 @@
-import type { GraphValues, LiveResearch } from './liveSchema'
+import type { GraphValues, LiveResearch, SubmissionReceipt } from './liveSchema'
 import { scopeTimeline } from './scoping'
 import { nodeActivity, withNodeActivity } from './activityEvents'
 import { reportReviewSchema, sameSelection } from './liveSchema'
@@ -7,6 +7,12 @@ import type { ServerRun } from '../api/langgraph'
 import { eventTimeline, getResearcherNodes, mergeResearchEvents } from './researchEvents'
 import { matchesWorkflowBinding, currentWorkflowNode, getWorkflowNodes } from './workflowRuntime'
 import { mergeUsageSummary } from './researchUsage'
+import {
+  mergeReportVersions,
+  overlayReportReviews,
+  reportReviewMatchesOwner,
+  selectReportReview,
+} from './reportVersions'
 
 export const liveStatusText = {
   running: '运行中',
@@ -93,18 +99,25 @@ function textContent(content: unknown): string {
   return ''
 }
 
+export function snapshotMatchesResearch(run: LiveResearch, values: GraphValues, threadId: string) {
+  const turn = run.turns.at(-1)!
+  return (
+    values.active_research_id === run.id &&
+    values.active_turn_id === turn.id &&
+    matchesWorkflowBinding(run.workflow, values.workflow_binding, threadId) &&
+    (!turn.selection || sameSelection(turn.selection, values.effective_config?.selection))
+  )
+}
+
 export function applySnapshot(
   run: LiveResearch,
   server: ServerRun,
   values: GraphValues,
   expectedAttemptId?: string,
+  acceptedAttempts?: SubmissionReceipt['attempts'],
 ): LiveResearch {
   const turn = run.turns.at(-1)!
-  const matches =
-    values.active_research_id === run.id &&
-    values.active_turn_id === turn.id &&
-    matchesWorkflowBinding(run.workflow, values.workflow_binding, server.thread_id) &&
-    (!turn.selection || sameSelection(turn.selection, values.effective_config?.selection))
+  const matches = snapshotMatchesResearch(run, values, server.thread_id)
   const apiFailed = ['error', 'timeout', 'interrupted'].includes(server.status)
   const apiRunning = ['pending', 'running'].includes(server.status)
   const previousReportOwned =
@@ -126,7 +139,23 @@ export function applySnapshot(
     ),
   }
   if (matches) {
-    if (values.report_versions !== undefined) next.reportVersions = values.report_versions
+    const owner = {
+      turns: next.turns,
+      attempts: acceptedAttempts ?? run.execution?.attempts,
+      runId: server.run_id,
+      turnId: turn.id,
+      attemptId:
+        expectedAttemptId ??
+        run.execution?.attempts.find((attempt) => attempt.run_id === server.run_id)?.attempt_id ??
+        run.execution?.attempt_id ??
+        server.run_id,
+    }
+    next.reportVersions = overlayReportReviews(
+      mergeReportVersions(run.reportVersions, values.report_versions, run.id, owner),
+      values.report_reviews,
+      run.id,
+      owner,
+    )
     if (values.report_selection !== undefined) next.reportSelection = values.report_selection
     next.usageSummary = mergeUsageSummary(
       run.usageSummary,
@@ -268,19 +297,27 @@ export function applySnapshot(
     ]
   }
   if (matches || !next.report) {
+    const reportOwner = {
+      research_id: run.id,
+      run_id: next.reportIdentity?.runId ?? server.run_id,
+      turn_id: next.reportIdentity?.turnId ?? turn.id,
+      attempt_id: next.reportIdentity?.attemptId ?? expectedAttemptId ?? run.execution?.attempt_id,
+    }
     const review =
       next.report && next.reportIdentity
-        ? values.report_reviews
-            ?.slice()
-            .reverse()
-            .find((review) => review?.writing_attempt_id === next.reportIdentity?.writingAttemptId)
+        ? selectReportReview(
+            values.report_reviews,
+            [
+              undefined,
+              next.report === run.report && previousReportOwned ? run.reportReview : undefined,
+            ],
+            (review) =>
+              review.writing_attempt_id === next.reportIdentity?.writingAttemptId &&
+              reportReviewMatchesOwner(review, reportOwner),
+          )
         : undefined
     const parsed = reportReviewSchema.safeParse(review)
-    next.reportReview = parsed.success
-      ? parsed.data
-      : !review && next.report === run.report && previousReportOwned
-        ? run.reportReview
-        : undefined
+    next.reportReview = parsed.success ? parsed.data : undefined
   }
   next.reportReviewResult =
     matches && !apiRunning && !apiFailed ? values.report_reviews?.at(-1) : undefined

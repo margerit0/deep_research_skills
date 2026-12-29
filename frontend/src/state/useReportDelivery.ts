@@ -7,6 +7,11 @@ import {
   type ConfirmedReport,
 } from '../data/reportDelivery'
 import { presentReport, type ReportPresentation } from '../data/reportPresentation'
+import {
+  reportReviewMatchesOwner,
+  selectReportReview,
+  selectReportVersionReview,
+} from '../data/reportVersions'
 
 export type ReportVerification = Awaited<ReturnType<typeof reportVerification>>
 export type ReportDelivery = {
@@ -114,6 +119,9 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
   const retained = version
     ? version.research_id === research.id &&
       version.text === report.text &&
+      version.run_id === report.runId &&
+      version.turn_id === report.turnId &&
+      version.attempt_id === report.attemptId &&
       version.writing_attempt_id === report.writingAttemptId
     : report.published
       ? research.report === report.text &&
@@ -140,23 +148,32 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
             ),
         )
   if (!retained) return fallback
-  const reviews = research.reportReviews
   const currentReview = version
-    ? version.review
-    : reviews
-      ? reviews.at(-1) === undefined
-        ? undefined
-        : [...reviews]
-            .reverse()
-            .find(
-              (review) =>
-                review?.writing_attempt_id === report.writingAttemptId &&
-                review.report_sha256 === report.reportSha256,
-            )
-      : research.reportReviewResult?.writing_attempt_id === report.writingAttemptId &&
-          research.reportReviewResult.report_sha256 === report.reportSha256
-        ? research.reportReviewResult
-        : report.review
+    ? selectReportVersionReview(version, research.reportReviews, {
+        research_id: research.id,
+        run_id:
+          research.execution?.run_id ??
+          research.reportIdentity?.runId ??
+          research.turns.at(-1)?.runId,
+        turn_id: research.execution?.turn_id ?? research.turns.at(-1)?.id,
+        attempt_id:
+          research.execution?.attempt_id ??
+          research.reportIdentity?.attemptId ??
+          research.turns.at(-1)?.runId,
+      })
+    : selectReportReview(
+        research.reportReviews,
+        [research.reportReviewResult, report.review],
+        (review) =>
+          review.writing_attempt_id === report.writingAttemptId &&
+          review.report_sha256 === report.reportSha256 &&
+          reportReviewMatchesOwner(review, {
+            research_id: research.id,
+            run_id: report.runId,
+            turn_id: report.turnId,
+            attempt_id: report.attemptId,
+          }),
+      )
   if (
     currentReview !== report.review &&
     JSON.stringify(currentReview) !== JSON.stringify(report.review)

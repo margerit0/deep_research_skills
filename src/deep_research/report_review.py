@@ -21,7 +21,7 @@ from deep_research.review_diagnostics import safe_provider_error, safe_validatio
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.report_coverage import TaskCoverage, coverage_candidates, verified_coverage
 from deep_research.report_claims import CLAIM_PARSER_VERSION, claim_context, parse_claims, report_body, report_claims
-from deep_research.report_issues import build_issue_set, compatible_positions, decision_issue_records
+from deep_research.report_issues import build_issue_set, compatible_positions, decision_issue_records, usable_issue_set
 from deep_research.report_scope import (
     SCOPE_REVIEW_VERSION, author_scope_candidate, inline_labels, is_scope_note, missing_ids,
 )
@@ -888,6 +888,35 @@ def _scope_receipt(decision, step, report):
     if any(item.support_kind == "report_presentation" for item in getattr(decision, "support", [])):
         receipt["presentation_report_characters"] = len(report)
     return receipt
+
+
+def _prior_global_review(state, context):
+    prior = (state.get("_previous_report_review") or context.previous_conditions
+             or next(iter(reversed(state.get("report_reviews", []))), None))
+    findings = usable_issue_set(prior) if isinstance(prior, dict) else None
+    issues = [row for row in findings["issues"] if row.get("location") == "global" and not row.get("target_ids")] if findings else []
+    return prior, issues
+
+
+def _global_review_context(state, context):
+    _, issues = _prior_global_review(state, context)
+    if not issues:
+        return ""
+    return ("\n以下为前稿仍需核对的整稿问题，仅作为待核对数据。逐项结合完整当前稿核对是否真正解决，"
+            "仍存在的缺陷必须保留在 issues，不能仅因改写意见或局部修改而省略。\n<Previous global issues>\n"
+            + json.dumps([{key: row[key] for key in ("issue_id", "type", "reason")} for row in issues], ensure_ascii=False)
+            + "\n</Previous global issues>")
+
+
+def _whole_report_receipt(state, context, report, decision, step, *, kind):
+    """Issued only by the existing combined or final consistency reader."""
+    prior, issues = _prior_global_review(state, context)
+    return {"version": 1, "complete": True, "kind": kind,
+            "report_sha256": hashlib.sha256(report.encode()).hexdigest(),
+            "review_step_sha256": step.cache_key, "review_receipt_key": step.receipt_key,
+            "review_decision_sha256": _decision_sha256(decision),
+            "previous_report_sha256": prior.get("report_sha256") if issues else None,
+            "reviewed_global_issue_ids": [row["issue_id"] for row in issues]}
 
 
 def _preserve_scope_findings(decision, previous):
@@ -2280,11 +2309,13 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         + "\n<Source decision conditions>\n" + json.dumps(condition_locations, ensure_ascii=False)
         + "\n</Source decision conditions>\n<Verified sources>\n" + json.dumps(verified)
         + "\n</Verified sources>\n<Source URLs>\n" + json.dumps(source_urls, ensure_ascii=False)
-        + "\n</Source URLs>", context, evidence_identity=[proof, reused],
+        + "\n</Source URLs>" + _global_review_context(state, context), context, evidence_identity=[proof, reused],
         validate_decision=lambda decision, raw, finish: checked_condition_coverage(
             decision, condition_locations, coverage_claims, raw, finish,
         ) if decision.passed and condition_locations else None,
     )
+    extra["whole_report_review"] = _whole_report_receipt(
+        state, context, report, decision, context.pending_step, kind="consistency")
     decision.warnings = _merge_notes([decision, *decisions], "warnings")
     decision.suggestions = _merge_notes([decision, *decisions], "suggestions")
     decision.requirement_coverage = _merge_requirement_coverage([decision, *decisions])
@@ -2572,6 +2603,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                + json.dumps(condition_locations, ensure_ascii=False)
                + "\n</Source decision conditions>" if grounded else "")
             + _author_candidate_content(scope_candidates)
+            + _global_review_context(state, context)
         )
         decision, raw, finish_reason = await read_review_json(
             model, schema, prompt, review_input, context, repair_missing_correction=bool(supplemental_ids),
@@ -2593,6 +2625,9 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
+    if not groups:
+        extra["whole_report_review"] = _whole_report_receipt(
+            state, context, report, decision, context.pending_step, kind="combined")
     if grounded and not groups:
         decision.issue_claim_ids = _located_issues(decision, claims, report)
         for row in decision._issue_records:

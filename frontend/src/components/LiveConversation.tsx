@@ -20,6 +20,7 @@ import { ReportReviewNotice, hasUnpublishedReview } from './ReportReviewNotice'
 import { LiveReport } from './LiveReport'
 import { useReportDelivery } from '../state/useReportDelivery'
 import { ResearchUsage } from './ResearchUsage'
+import { reportRecoveryMatchesReading } from '../data/reportVersions'
 import './researchTasks.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
@@ -100,9 +101,11 @@ function ExecutionRecoveryNote({
   const delivery = useReportDelivery(research, thread)
   const receipt = research.execution
   if (!receipt) return null
-  const canOperateReport =
-    !receipt.report_selection ||
-    (!!delivery && delivery.report.reportSha256 === receipt.report_selection.action_report_sha256)
+  const canOperateReport = reportRecoveryMatchesReading(
+    receipt,
+    delivery?.report.reportSha256,
+    !!research.reportVersions?.length || !!research.reportSelection,
+  )
   const message =
     delivery && receipt.recovery.reason === 'retry_report_generation'
       ? '完整报告已保留。请回读当前核验与恢复状态，引用前核对待核实内容。'

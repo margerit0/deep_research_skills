@@ -515,6 +515,56 @@ def test_only_matching_verified_parent_boundary_is_recoverable(journal, node, ph
     assert recovery_boundary(record, snapshot)["allowed"]
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_interrupted_report_command_receipt_keeps_resume_separate_from_new_report_permission(journal, monkeypatch, nested):
+    record = reserve(journal)
+    parent = record["attempts"][-1]
+    report = "对象保留实际限定 [1]。\n\n### 来源\n[1] https://example.org/offline-report"
+    sha = hashlib.sha256(report.encode()).hexdigest()
+    review = {"status": "completed", "passed": False, "issues": ["仍需核对限定。"], "issue_claim_ids": [1],
+              "report_sha256": sha, "writing_attempt_id": "parent-writer", "research_id": record["research_id"],
+              "run_id": parent["run_id"], "turn_id": record["turn_id"]}
+    version = {"version_id": sha, "report_sha256": sha, "parent_report_sha256": None,
+               "research_id": record["research_id"], "run_id": parent["run_id"], "turn_id": record["turn_id"],
+               "attempt_id": parent["attempt_id"], "writing_attempt_id": "parent-writer",
+               "complete": True, "text": report, "review": review}
+    selection = {"version": 1, "preferred_report_sha256": sha, "latest_report_sha256": sha,
+                 "action_report_sha256": sha, "reason": "first_complete_report", "stop_reason": None}
+    record = journal.reserve_recovery(record, "report-command", parent["run_id"], "parent-checkpoint",
+                                      "final_report_generation", kind="review", report_sha256=sha)
+    if nested:
+        record = journal.reserve_recovery(record, "resume-command", record["attempts"][-1]["run_id"],
+                                          "interrupted-checkpoint", "final_report_generation")
+    current = record["attempts"][-1]
+    values = {"active_research_id": record["research_id"], "active_turn_id": record["turn_id"],
+              "research_status": "running", "research_phase": "writing", "notes": ["Verified notes"],
+              "report_reviews": [review], "report_versions": [version], "report_selection": selection}
+    with monkeypatch.context() as old_owner:
+        old_owner.setattr(module, "INSTANCE_ID", "previous-instance")
+        journal.enter_node(current["run_id"], record["thread_id"], "final_report_generation", values)
+    record = journal.get(record["thread_id"], record["turn_id"])
+    snapshot = SimpleNamespace(values=values, next=(),
+                               config={"configurable": {"checkpoint_id": "interrupted-checkpoint"}},
+                               metadata={"run_id": parent["run_id"]})
+    run = {"thread_id": record["thread_id"], "run_id": current["run_id"], "status": "error",
+           "metadata": {"atlas_research_id": record["research_id"], "atlas_turn_id": record["turn_id"]}}
+    conn = SimpleNamespace(store={"threads": [{"thread_id": record["thread_id"]}], "runs": [run]})
+
+    async def read(*_):
+        return snapshot
+
+    monkeypatch.setattr(submission_api, "get_submission_journal", lambda: journal)
+    monkeypatch.setattr(submission_api, "read_snapshot", read)
+    payload = asyncio.run(submission_api.receipt(conn, record))
+    assert payload["status"] == "interrupted"
+    assert payload["recovery"] == {"allowed": True, "checkpoint_id": "interrupted-checkpoint",
+                                   "node": "final_report_generation", "reason": "model_call_may_repeat"}
+    assert payload["report_versions"][0]["text"] == report
+    assert payload["report_selection"]["action_report_sha256"] is None
+    assert journal.get(record["thread_id"], record["turn_id"])["attempts"] == record["attempts"]
+    assert conn.store["runs"] == [run]
+
+
 @pytest.mark.parametrize("body_field,allowed", [("raw_content", True), ("content", False)])
 def test_writing_recovery_after_compression_failure_requires_original_text(journal, body_field, allowed):
     url = "https://example.com/public"

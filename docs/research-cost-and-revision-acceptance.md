@@ -118,3 +118,54 @@ npm.cmd --prefix frontend test -- tests/live-submissions.spec.ts tests/report-de
 20 项任务完成后使用 `openspec archive control-research-costs-and-revise-reports --yes` 归档，七份主规范已合并（12 项新增要求、5 项修改要求，无删除）。归档后的 `openspec validate --all --strict` 为 **12 passed、0 failed**，含生命周期配置。Git 差异检查通过；归档文档、能力索引与本验收记录的本地链接检查全部存在。归档任务见 [tasks.md](../openspec/changes/archive/2026-12-29-control-research-costs-and-revise-reports/tasks.md)。只暂存本变更的实现、测试、文档、主规范与归档，完成一次本地提交，不推送。
 
 未进行真实供应商调用、全量无关测试、真实报告语义质量评估或完整首轮成本实验。Windows 下采用独立 worktree `.local/pytest-*` 临时目录，测试环境关闭追踪并使用 `NO_PROXY=*`，不提交临时目录、环境文件或凭据。真实供应商用量覆盖、远端取消是否停止计费、真实延迟与多实例部署仍须独立验证。新版本元数据增加检查点体积；正文只保留事件引用，历史全稿日志不可丢失。
+
+## 2026-12-29 复审修复
+
+对 `610bb39` 的复审确认六项缺陷，本轮直接恢复现行规范要求，未增加新的研究阶段或供应商调用。
+
+| 缺陷 | 修复与回归 |
+| --- | --- |
+| 已受理报告命令中断时动作摘要为空，前端无法继续 | 新显式报告操作继续校验阅读稿与当前动作摘要；已受理命令按原运行和检查点恢复。后端原命令、嵌套恢复及浏览器点击分别核对，旧阅读稿不取得新修订权。 |
+| 未重新核验的整稿问题消失后被计为解决、默认稿升级 | 现有完整小稿或最后一致性步骤保留对应整稿核验回执，绑定当前稿、前稿和实际送审的旧问题。未核验、改措辞或无法唯一映射保留未匹配。真实核验确认改善仍可提升默认稿。 |
+| 未知或不完整问题记录允许全文写作 | 统一校验问题结构版本、完整性、稿件摘要和每条记录，位置须属于本稿实际分区，身份不能重复，只有未解决的阻断条目及与类型、定位一致的既有策略可提供依据。无效记录不能提供局部、全文或比较依据。独立程序复测的篇幅要求仍可按原规则处理，写作不使用未知意见。 |
+| 空远端版本列表覆盖本地完整稿 | 同研究按稿件摘要合并已验证正文；原生检查点的身份引用只复用同稿本地正文。空存档、残稿和冲突正文不删除可信副本。同稿最新审核按真实受理顺序更新，迟到或异研究意见不能恢复旧通过状态。 |
+| 摘要兼容流将累计用量相加 | 复用共享调用计量，成功、截断和断流都保留末帧 1200 Token，各计一次外发；虚构费率的估算为 2.4，缓存与推理子集不重复相加。 |
+| 预研重试的递减 timeout 改变逻辑身份 | timeout 只用于传输。同查询两次外发归属一个逻辑操作、一次重试；不同查询独立计量，预研不消耗正式研究查询额度。 |
+
+修复后的交叉复审继续发现同类进展边界：历史无问题结构的零号意见，以及无目标和潜在位置的意见，也可能在跳过整稿核验后消失。现在这类消失不能单独启动第二次写作；真实局部待核实位置减少时，仍可修订已授权的剩余目标。原审核记录保持不变。
+
+整稿问题的归一文字相同但只读语境不同时，旧、新双方都须能唯一对应；不能把一条新意见分配给两条旧问题后宣称可比。整稿核验回执的非法版本、类型和回执键安全降级为不可比，不抛异常或编造解决数。未知条目类型、非阻断或已解决状态、未知或不一致策略及超出本稿分区的位置，在实际受理链中均停止写作，保留原记录。七组真实问题记录继续兼容，合法整稿改善和真实局部进展仍有正向回归。
+
+前端进一步覆盖最新审核结构损坏、显式非法身份、同身份存档与检查点更新顺序、无版本列表的正式稿归属，以及旧回执的阅读摘要门禁。末条无法识别的审核保留其位置；可识别归属的无效审核显示不可用。版本列表、正式稿和缓存阅读沿用同一审核选择边界，当前受理的无效末槽不能借用同稿旧通过结果，较早不同归属的保留稿仍展示自己的审核。存档和当前审核合并后仍检查同一研究、提交、受理、流程绑定及配置，完整正文保留不授予新权限。真实缺省字段的旧记录和已受理命令恢复仍保持兼容。
+
+后端全量暴露另一项流程契约漂移：`prepare_research` 与 `final_report_generation` 新增的 `report_versions/report_selection`、`supervisor_subgraph` 新增的 `research_coverage` 未注册，发布流程因此拒绝实际核心输出。已补齐五个 `replace` 字段并重新导出夹具，保持绑定版本和扩展写入限制。流程与配置五文件 **212 passed**、前端流程契约 **66 passed**；独立复审核对 13 个真实核心分支及 6 个扩展越界写入，全部符合契约。
+
+新增回归见 [报告整稿核验与修订安全](../tests/test_report_global_review_safety.py)、[用量计量](../tests/test_usage_accounting.py)、[原受理恢复](../tests/test_submission_journal.py)、[版本回读契约](../frontend/tests/report-version-recovery.spec.ts) 和 [工作台恢复点击](../frontend/tests/live-submissions.spec.ts)。全部使用离线模型、HTTP 替身和临时 SQLite；原 `.env`、历史数据和主检出的服务未改动。
+
+本轮首次后端全量为 **1822 passed、10 failed、23 skipped、4 warnings**（195.31 秒）。其中七项真实发布流程失败已修复；另三项 Skill CLI 为已知导入隔离问题，按仓库指南拆分进程复核。中间修复版非 Skill 全量为 **1782 passed、23 skipped、4 warnings**，最终补齐本稿分区和策略一致性后重新执行，得到 **1786 passed、23 skipped、4 warnings**（268.73 秒）；同一最终源码的独立 Skill CLI 进程为 **73 passed**。两组不重叠，合计 **1859 passed、23 skipped**。23 项为未开启的原生流程 HTTP 和性能验收，4 条警告来自既有 Pydantic 序列化测试；未把它们当作通过或消除。最终报告安全、架构、存档与门禁四文件 **130 passed**，其中新增安全文件 **51 项**；定向结果与全量重叠，不相加。
+
+最终后端分组命令如下，环境仍为 `NO_PROXY=*`、`LANGSMITH_TRACING=false`、`LANGCHAIN_TRACING_V2=false`：
+
+```powershell
+uv run --locked --extra dev pytest --ignore=tests/test_skill_evolution.py --basetemp=.local/pytest-fix-final-without-skill-03 -q --tb=line --disable-warnings
+uv run --locked --extra dev pytest tests/test_skill_evolution.py --basetemp=.local/pytest-fix-final-skill-03 -q --tb=line --disable-warnings
+```
+
+前端过程记录：最初两文件 80 项为 **76 passed、4 failed**，失败来自旧恢复请求的节点断言及压缩存储夹具直接读取 JSON；改用正式存储解码并恢复正确请求契约后，四项定向复核通过。扩展到 112 项后为 **110 passed、2 failed**，这次是实际缺陷：同身份旧式审核覆盖清除了版本级修订进展，1440px 和 320px 的原有阅读用例均失败。修复后 118 项及交付六文件 116 项分别通过。根代理随后独立复现有存档时无效摘要末槽仍借用旧审核，继续修复并增加实际缓存及浏览器回归，最终结果以下一次完整运行计，不叠加这些过程用例。
+
+最终前端命令使用独立 5185 端口，不复用主检出的 5173 服务：
+
+```powershell
+$env:ATLAS_TEST_PORT='5185'
+npm.cmd --prefix frontend test -- tests/live-submissions.spec.ts tests/report-version-recovery.spec.ts tests/report-delivery.spec.ts tests/live-report.spec.ts tests/report-review-recovery.spec.ts tests/live-recovery.spec.ts tests/node-timing.spec.ts tests/activity-events.spec.ts
+npm.cmd --prefix frontend test -- tests/live-submissions.spec.ts tests/workflow-contract.spec.ts
+npm.cmd --prefix frontend run typecheck
+```
+
+最后八文件运行的真实结果为 **243 passed、2 failed**（245 项）。两项新增有存档浏览器用例在第二次刷新时仍读模拟后端首次冻结的检查点，未送达后续异常审核。仅在新增流程明确回读当前原生状态后，提交恢复 74 项与流程契约 66 项合并复核为 **140/140 passed**（1.9 分钟）；产品源码未再改变，其余七文件 **171/171 passed**。最终覆盖 **311 个唯一前端用例**，不将重复执行的 74 项再计一次；本轮新增 75 项，其中浏览器 20 项、纯契约 55 项。类型检查在最终夹具落盘后通过。
+
+修复后再次独立复审：计量与流程核对真实核心输出、越界写入和请求账目；报告核对实际受理链、整稿回执、问题映射、本稿分区与策略；工作台核对 55 个纯契约用例、同稿无效末槽、16 种非法身份、跨归属与旧式兼容、实际缓存分支及最终浏览器夹具。缓存纯测试固定 React 状态并抑制 effect，真实刷新和重载另由浏览器回归验证。最终未发现本轮范围内新增可行动问题。
+
+`openspec list` 无在途变更，使用索引的缓存 npx 命令离线校验，`openspec validate --all --strict` 为 **12 passed、0 failed**。契约导出 `--check`、已修改 Python 文件 Ruff `--select F --ignore F811`、新增 Python 文件 Ruff `--select F`、Git 差异检查通过。旧测试的 fixture 同名 F811 保持既有处理。五份更新文档的 99 个本地链接全部存在。
+
+本轮恢复现行规范，未新建 OpenSpec 变更。仅在 `codex/control-research-costs-and-revise-reports` worktree 本地提交；主检出保持干净，不推送。23 项原生 HTTP/性能验收未开启，真实供应商请求、语义质量、账单及取消计费仍未验证；本轮不声明真实费用下降。

@@ -236,8 +236,9 @@ const status = (page: Page) => page.getByTestId('live-status').last()
 const note = (page: Page) => page.getByTestId('execution-recovery-note').last()
 const refresh = (page: Page) => page.getByRole('button', { name: '刷新状态', exact: true }).click()
 const cached = (page: Page): Promise<LiveThread> =>
-  page.evaluate(() => {
-    const workspace = JSON.parse(localStorage.getItem('atlas-workspace:v1')!)
+  page.evaluate(async () => {
+    const module = await import(`${location.origin}/src/data/workspaceStorage.ts`)
+    const workspace = module.readWorkspace()
     return workspace.threads.find(
       (thread: { id: string }) => thread.id === workspace.activeThreadId,
     ).live
@@ -1131,6 +1132,516 @@ test('versions: a second page changing the action parent only reconciles the sta
   expect(fake.recoveries).toHaveLength(0)
   expect(fake.runs).toHaveLength(1)
 })
+
+test('versions repair: an accepted report command resumes its current checkpoint while reading the retained parent', async ({
+  page,
+}) => {
+  const { fake, previous, latest, versions, selection, turn } = await versionBackend(page)
+  await page.getByRole('button', { name: '切换到可操作版本' }).click()
+  await page.getByRole('button', { name: '修订报告', exact: true }).click()
+  await expect.poll(() => fake.runs.length).toBe(2)
+  fake.interrupt()
+  fake.change({}, 'error')
+  fake.publications.set(turn, {
+    report_versions: versions,
+    report_selection: { ...selection, action_report_sha256: null },
+  })
+  await refresh(page)
+  await expect(page.getByRole('button', { name: '继续审核报告', exact: true })).toBeEnabled()
+  await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(previous.report_sha256)
+  await page.reload()
+  const resume = page.getByRole('button', { name: '继续审核报告', exact: true })
+  await expect(resume).toBeEnabled()
+  await expect(page.getByTestId('live-report')).toContainText('默认保留稿')
+  expect(fake.runs).toHaveLength(2)
+  expect(fake.recoveries).toHaveLength(1)
+  const before = await research(page)
+  await resume.click()
+  await expect.poll(() => fake.recoveries.length).toBe(2)
+  expect(fake.recoveries[1].body).toMatchObject({
+    parent_run_id: fake.runs[1].run_id,
+    checkpoint_id: before.execution!.recovery.checkpoint_id,
+  })
+  expect(before.execution!.recovery.node).toBe('final_report_generation')
+  expect(fake.recoveries[1].body).not.toHaveProperty('report_sha256')
+  expect(fake.recoveries[0].body).toMatchObject({ report_sha256: latest.report_sha256 })
+  expect(fake.posts).toHaveLength(1)
+  expect(fake.runs).toHaveLength(3)
+  expect((await research(page)).turns.at(-1)!.id).toBe(turn)
+})
+
+for (const selectionState of ['null', 'missing'] as const)
+  test(`versions repair: a fresh ${selectionState} action SHA rejects a new explicit revision`, async ({
+    page,
+  }) => {
+    const { fake, latest, versions, selection, turn } = await versionBackend(page)
+    await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toBeVisible()
+    fake.publications.set(turn, {
+      report_versions: versions,
+      ...(selectionState === 'null'
+        ? { report_selection: { ...selection, action_report_sha256: null } }
+        : {}),
+    })
+    await page.getByRole('button', { name: '修订报告', exact: true }).click()
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toHaveCount(0)
+    await expect(page.getByTestId('live-report')).toContainText('最新尝试')
+    expect(fake.recoveries).toHaveLength(0)
+    expect(fake.runs).toHaveLength(1)
+  })
+
+for (const references of [false, true])
+  test(`versions repair: an empty archive preserves reading and warned export, native references=${references}`, async ({
+    page,
+  }) => {
+    const { fake, previous, latest, versions, turn, run } = await versionBackend(page)
+    fake.publications.set(turn, {
+      report_versions: [],
+      // Model the backend's raw empty selection rather than a valid authorization.
+      report_selection: {} as NonNullable<SubmissionReceipt['report_selection']>,
+    })
+    await page.route(/\/api\/threads\/[^/]+\/state\/[^/]+$/, async (route) =>
+      route.fulfill({
+        json: {
+          values: {
+            ...fake.states.get(run.thread_id),
+            report_selection: {},
+            report_versions: references
+              ? versions.map(({ text: _text, ...reference }) => reference)
+              : [],
+          },
+          next: [],
+        },
+      }),
+    )
+    await refresh(page)
+    await expect(page.getByTestId('live-report')).toContainText('默认保留稿')
+    await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+    await page.reload()
+    const card = page.getByTestId('live-report')
+    await expect(card).toContainText('最新尝试')
+    await expect(page.getByRole('combobox', { name: '阅读报告版本' })).toHaveValue(
+      latest.report_sha256,
+    )
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toHaveCount(0)
+    const downloadPromise = page.waitForEvent('download')
+    await card.getByRole('button', { name: '下载 Markdown' }).click()
+    const stream = await (await downloadPromise).createReadStream()
+    let exported = ''
+    for await (const part of stream!) exported += part.toString()
+    expect(exported).toContain(latest.text)
+    expect(exported).toContain('核验提示')
+    expect(exported).not.toContain(previous.text)
+    await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(previous.report_sha256)
+    await expect(card).toContainText('默认保留稿')
+    expect((await research(page)).reportVersions).toHaveLength(2)
+    expect(fake.runs).toHaveLength(1)
+    expect(fake.posts).toHaveLength(1)
+    expect(fake.recoveries).toHaveLength(0)
+  })
+
+test('versions repair: a conflicting remote body preserves the complete local manuscript and newest review', async ({
+  page,
+}) => {
+  const { fake, latest, versions, selection, turn } = await versionBackend(page)
+  await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+  fake.publications.set(turn, {
+    report_selection: selection,
+    report_versions: versions.map((version) =>
+      version.report_sha256 !== latest.report_sha256
+        ? version
+        : {
+            ...version,
+            text: '错误的残稿',
+            review: {
+              status: 'unavailable',
+              writing_attempt_id: version.writing_attempt_id,
+              report_sha256: version.report_sha256,
+              error_type: 'ReportReviewBudgetError',
+            },
+          },
+    ),
+  })
+  await refresh(page)
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('最新尝试')
+  await expect(card).toContainText('核验暂未完成')
+  await expect(card).not.toContainText('错误的残稿')
+  expect(
+    (await research(page)).reportVersions?.find(
+      (version) => version.report_sha256 === latest.report_sha256,
+    )?.text,
+  ).toBe(latest.text)
+  expect(fake.runs).toHaveLength(1)
+  expect(fake.recoveries).toHaveLength(0)
+})
+
+async function sameShaReviewBackend(
+  page: Page,
+  outcome: 'unavailable' | 'malformed' = 'unavailable',
+) {
+  const prepared = await versionBackend(page)
+  const { fake, latest, versions, selection, turn, run } = prepared
+  await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+  const passed = {
+    ...latest.review,
+    research_id: latest.research_id,
+    run_id: latest.run_id,
+    turn_id: latest.turn_id,
+    attempt_id: latest.attempt_id,
+    passed: true as const,
+    source_support: latest.review.claim_locations.map((location, index) => ({
+      claim_id: index + 1,
+      claim_sha256: location.sha256,
+      evidence: [{ url: 'https://example.com/version-evidence', start: 0, end: 10 }],
+    })),
+    verification_summary: {
+      ...latest.review.verification_summary,
+      verified_ids: latest.review.verification_summary.eligible_ids,
+      pending_ids: [],
+      findings: [],
+    },
+  }
+  const approved = versions.map((version) =>
+    version.report_sha256 === latest.report_sha256 ? { ...version, review: passed } : version,
+  )
+  const approvedSelection = {
+    ...selection,
+    preferred_report_sha256: latest.report_sha256,
+    reason: 'verification_passed',
+    stop_reason: null,
+  }
+  fake.publications.set(turn, { report_versions: approved, report_selection: approvedSelection })
+  const native = {
+    values: {
+      ...fake.states.get(run.thread_id),
+      report_versions: approved,
+      report_reviews: [passed],
+      report_selection: approvedSelection,
+      research_status: 'succeeded',
+      research_phase: 'complete',
+      final_report: latest.text,
+      report_research_id: latest.research_id,
+      report_run_id: latest.run_id,
+      report_turn_id: latest.turn_id,
+      report_attempt_id: latest.attempt_id,
+      report_writing_attempt_id: latest.writing_attempt_id,
+    } as Record<string, unknown>,
+  }
+  await page.route(/\/api\/threads\/[^/]+\/state\/[^/]+$/, async (route) =>
+    route.fulfill({
+      json: { values: native.values, next: [] },
+    }),
+  )
+  await refresh(page)
+  await expect(page.getByTestId('live-report')).toContainText('核验通过')
+  await page.getByRole('button', { name: '修订报告', exact: true }).click()
+  await expect.poll(() => fake.runs.length).toBe(2)
+  await expect.poll(async () => (await research(page)).execution?.run_id).toBe(fake.runs[1].run_id)
+  const receipt = (await research(page)).execution!
+  const unavailable = {
+    status: 'unavailable' as const,
+    research_id: latest.research_id,
+    run_id: receipt.run_id,
+    turn_id: turn,
+    attempt_id: receipt.attempt_id,
+    writing_attempt_id: latest.writing_attempt_id,
+    report_sha256: latest.report_sha256,
+    error_type: 'ReportReviewBudgetError' as const,
+  }
+  const { text: _text, ...reference } = latest
+  fake.interrupt()
+  fake.change({}, 'error')
+  fake.publications.set(turn, {
+    report_versions: [],
+    report_selection: {} as NonNullable<SubmissionReceipt['report_selection']>,
+  })
+  const review =
+    outcome === 'malformed'
+      ? { ...unavailable, status: 'completed', passed: false, issues: [] }
+      : unavailable
+  native.values = {
+    ...native.values,
+    research_status: 'partial',
+    research_phase: 'writing',
+    final_report: '',
+    report_versions:
+      outcome === 'malformed' ? [] : [{ ...reference, ...unavailable, review: unavailable }],
+    report_reviews: [review],
+    report_selection: {},
+  }
+  await refresh(page)
+  await expect(page.getByTestId('live-report')).toContainText('核验暂未完成')
+  await expect(page.getByTestId('live-report')).not.toContainText('核验通过')
+  return { ...prepared, passed, unavailable, native }
+}
+
+test('versions repair: newest same-SHA review survives an unreadable archive without borrowing the earlier publication', async ({
+  page,
+}) => {
+  const { fake, latest } = await sameShaReviewBackend(page)
+  await page.reload()
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('最新尝试')
+  await expect(card).toContainText('核验暂未完成')
+  await expect(card).not.toContainText('核验通过')
+  const downloadPromise = page.waitForEvent('download')
+  await card.getByRole('button', { name: '下载 Markdown' }).click()
+  const stream = await (await downloadPromise).createReadStream()
+  let exported = ''
+  for await (const part of stream!) exported += part.toString()
+  expect(exported).toContain(latest.text)
+  expect(exported).toContain('核验提示')
+  expect(fake.posts).toHaveLength(1)
+  expect(fake.runs).toHaveLength(2)
+  expect(fake.recoveries).toHaveLength(1)
+})
+
+for (const foreign of ['older-run', 'other-research'] as const)
+  test(`versions repair: a late ${foreign} same-SHA review cannot restore the old approval`, async ({
+    page,
+  }) => {
+    const { fake, latest, versions, passed, unavailable, native } = await sameShaReviewBackend(page)
+    const late =
+      foreign === 'older-run'
+        ? passed
+        : {
+            ...passed,
+            ...unavailable,
+            status: 'completed',
+            passed: true,
+            research_id: 'other-research',
+          }
+    native.values = {
+      ...native.values,
+      report_versions: versions,
+      report_reviews: [unavailable, late],
+    }
+    await refresh(page)
+    const card = page.getByTestId('live-report')
+    await expect(card).toContainText('最新尝试')
+    await expect(card).toContainText('核验暂未完成')
+    await expect(card).not.toContainText('核验通过')
+    const saved = (await research(page)).reportVersions?.find(
+      (version) => version.report_sha256 === latest.report_sha256,
+    )
+    expect(saved?.run_id).toBe(fake.runs[1].run_id)
+    expect(saved?.review?.status).toBe('unavailable')
+    expect(fake.runs).toHaveLength(2)
+    expect(fake.recoveries).toHaveLength(1)
+  })
+
+test('version review boundary browser: a malformed latest audit stays unavailable after reload', async ({
+  page,
+}) => {
+  const { fake, latest } = await sameShaReviewBackend(page, 'malformed')
+  await page.reload()
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('最新尝试')
+  await expect(card).toContainText('核验暂未完成')
+  await expect(card).toContainText('核验结果格式无效')
+  const saved = (await research(page)).reportVersions?.find(
+    (version) => version.report_sha256 === latest.report_sha256,
+  )
+  expect(saved?.review?.status).toBe('unavailable')
+  expect(saved?.run_id).toBe(fake.runs[1].run_id)
+  expect(fake.runs).toHaveLength(2)
+  expect(fake.recoveries).toHaveLength(1)
+})
+
+test('version review boundary browser: an explicitly invalid owner cannot replace the saved unavailable audit', async ({
+  page,
+}) => {
+  const { fake, latest, passed, unavailable, native } = await sameShaReviewBackend(page)
+  native.values = {
+    ...native.values,
+    report_versions: [],
+    report_reviews: [
+      { ...passed, ...unavailable, status: 'completed', passed: true, attempt_id: null },
+    ],
+  }
+  await refresh(page)
+  await page.reload()
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('最新尝试')
+  await expect(card).toContainText('核验暂未完成')
+  await expect(card).not.toContainText('核验通过')
+  const saved = (await research(page)).reportVersions?.find(
+    (version) => version.report_sha256 === latest.report_sha256,
+  )
+  expect(saved?.review).toBeUndefined()
+  expect(saved?.run_id).toBe(fake.runs[1].run_id)
+  expect(fake.runs).toHaveLength(2)
+  expect(fake.recoveries).toHaveLength(1)
+})
+
+test('version review boundary browser: the latest same-owner audit overrides an older archived approval', async ({
+  page,
+}) => {
+  const { fake, latest, versions, selection, turn, passed, unavailable } =
+    await sameShaReviewBackend(page)
+  fake.publications.set(turn, {
+    report_versions: versions.map((version) =>
+      version.report_sha256 !== latest.report_sha256
+        ? version
+        : {
+            ...version,
+            run_id: unavailable.run_id,
+            attempt_id: unavailable.attempt_id,
+            review: { ...passed, ...unavailable, status: 'completed', passed: true },
+          },
+    ),
+    report_selection: { ...selection, action_report_sha256: null },
+  })
+  await refresh(page)
+  await page.reload()
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('核验暂未完成')
+  await expect(card).not.toContainText('核验通过')
+  const saved = (await research(page)).reportVersions?.find(
+    (version) => version.report_sha256 === latest.report_sha256,
+  )
+  expect(saved?.review?.status).toBe('unavailable')
+  expect(saved?.run_id).toBe(fake.runs[1].run_id)
+  expect(fake.runs).toHaveLength(2)
+  expect(fake.recoveries).toHaveLength(1)
+})
+
+for (const ledger of [false, true])
+  for (const ownership of ['foreign', 'legacy', 'invalid-digest', 'unknown-status'] as const)
+    test(`version review boundary browser: a formal ${ownership} audit ${ledger ? 'with' : 'without'} a ledger keeps its actual ownership after reload`, async ({
+      page,
+    }) => {
+      const fake = await managedBackend(page)
+      await send(page)
+      await expect.poll(() => fake.runs.length).toBe(1)
+      const run = fake.runs[0]
+      const turn = String(run.metadata.atlas_turn_id)
+      const sentence = '正式稿保留已采用来源的实际限定 [1]。'
+      const text =
+        '# 正式审核归属\n\n' + sentence + '\n\n## 来源\n\n[1] https://example.com/formal-source'
+      const hash = (body: string) => createHash('sha256').update(body).digest('hex')
+      const review = {
+        status: 'completed' as const,
+        passed: true as const,
+        writing_attempt_id: 'formal-writer',
+        report_sha256: hash(text),
+        source_support: [
+          {
+            claim_id: 1,
+            claim_sha256: hash(sentence),
+            evidence: [{ url: 'https://example.com/formal-source', start: 0, end: 10 }],
+          },
+        ],
+        ...(ownership !== 'legacy'
+          ? {
+              research_id:
+                ownership === 'foreign'
+                  ? 'another-research'
+                  : String(run.metadata.atlas_research_id),
+              run_id: run.run_id,
+              turn_id: turn,
+              attempt_id: turn,
+            }
+          : {}),
+      }
+      const reviews =
+        ownership === 'invalid-digest'
+          ? [review, { ...review, report_sha256: 'invalid' }]
+          : ownership === 'unknown-status'
+            ? [review, { ...review, status: 'unknown' }]
+            : [review]
+      const versions = ledger
+        ? [
+            {
+              research_id: String(run.metadata.atlas_research_id),
+              run_id: run.run_id,
+              turn_id: turn,
+              attempt_id: turn,
+              writing_attempt_id: 'formal-writer',
+              version_id: hash(text),
+              report_sha256: hash(text),
+              parent_report_sha256: null,
+              complete: true as const,
+              text,
+              review,
+            },
+          ]
+        : []
+      const selection = ledger
+        ? {
+            version: 1 as const,
+            preferred_report_sha256: hash(text),
+            latest_report_sha256: hash(text),
+            action_report_sha256: null,
+            reason: 'verification_passed',
+            stop_reason: null,
+          }
+        : undefined
+      if (ledger) {
+        fake.publications.set(turn, { report_versions: versions, report_selection: selection })
+        // Explicitly supply the updated native audit after the fixture's first fixed checkpoint.
+        await page.route(/\/api\/threads\/[^/]+\/state\/[^/]+$/, async (route) =>
+          route.fulfill({ json: { values: fake.states.get(run.thread_id), next: [] } }),
+        )
+      }
+      const finalValues: Partial<GraphValues> = {
+        research_status: 'succeeded',
+        research_phase: 'complete',
+        report_research_id: String(run.metadata.atlas_research_id),
+        report_run_id: run.run_id,
+        report_turn_id: turn,
+        report_attempt_id: turn,
+        report_writing_attempt_id: 'formal-writer',
+        final_report: text,
+        report_versions: versions,
+        report_selection: selection,
+        sources: [{ title: '正式来源', url: 'https://example.com/formal-source' }],
+      }
+      if (ledger && ['invalid-digest', 'unknown-status'].includes(ownership)) {
+        fake.change({ ...finalValues, report_reviews: [review] }, 'success')
+        await refresh(page)
+        await expect(page.getByTestId('live-report')).toContainText('核验通过')
+      }
+      fake.change(
+        {
+          ...finalValues,
+          // Send raw native slots so frontend parsing must keep the invalid last decision.
+          report_reviews: reviews as GraphValues['report_reviews'],
+        },
+        'success',
+      )
+      await refresh(page)
+      if (ownership !== 'legacy')
+        await expect(page.getByTestId('live-report')).not.toContainText('核验通过')
+      await page.reload()
+      const card = page.getByTestId('live-report')
+      await expect(card).toContainText('正式审核归属')
+      if (ownership !== 'legacy') {
+        await expect(card).toContainText(
+          ownership === 'unknown-status' ? '核验暂未完成' : '暂无核验记录',
+        )
+        await expect(card).not.toContainText('核验通过')
+        expect((await research(page)).reportReview).toBeUndefined()
+      } else {
+        await expect(card).toContainText('核验通过')
+        expect((await research(page)).reportReview?.passed).toBe(true)
+      }
+      expect(fake.runs).toHaveLength(1)
+      expect(fake.posts).toHaveLength(1)
+      expect(fake.recoveries).toHaveLength(0)
+      if (ledger) {
+        const saved = (await research(page)).reportVersions?.find(
+          (version) => version.report_sha256 === hash(text),
+        )
+        expect(saved?.text).toBe(text)
+        if (ownership === 'legacy')
+          expect(saved?.review).toMatchObject({ status: 'completed', passed: true })
+        else if (ownership === 'unknown-status') expect(saved?.review?.status).toBe('unavailable')
+        else expect(saved?.review).toBeUndefined()
+      }
+    })
+
 async function chooseTavily(page: Page, provider: 'official' | 'ivanli') {
   await tavilyButton(page).click()
   await page

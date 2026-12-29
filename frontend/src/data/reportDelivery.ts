@@ -9,6 +9,11 @@ import type {
 import { reportDigest } from './reportDigest'
 import { writingDrafts } from './reportEvents'
 import type { RevisionProgress } from './reportVersions'
+import {
+  reportReviewMatchesOwner,
+  selectReportReview,
+  selectReportVersionReview,
+} from './reportVersions'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
@@ -249,11 +254,13 @@ async function confirmOwnedReports(
       (await digest(version.text)) !== version.report_sha256
     )
       continue
-    const review =
-      version.review?.report_sha256 === version.report_sha256 &&
-      version.review.writing_attempt_id === version.writing_attempt_id
-        ? version.review
-        : undefined
+    const review = selectReportVersionReview(version, research.reportReviews, {
+      research_id: research.id,
+      run_id: research.execution?.run_id ?? research.reportIdentity?.runId ?? turn.runId,
+      turn_id: research.execution?.turn_id ?? turn.id,
+      attempt_id:
+        research.execution?.attempt_id ?? research.reportIdentity?.attemptId ?? turn.runId,
+    })
     reports.push({
       text: version.text,
       reportSha256: version.report_sha256,
@@ -272,23 +279,38 @@ async function confirmOwnedReports(
   if (research.report && validReportBody(research.report)) {
     const hash = await digest(research.report)
     const identity = research.reportIdentity
+    const published =
+      terminal &&
+      ['succeeded', 'partial'].includes(research.status) &&
+      (!identity || (identity.runId === turn.runId && identity.turnId === turn.id))
     const matches = (item: ReportReviewResult | undefined) =>
       !!item &&
       item.report_sha256 === hash &&
-      (!identity || item.writing_attempt_id === identity.writingAttemptId)
-    const review =
-      [...(research.reportReviews ?? [])].reverse().find(matches) ??
-      (matches(research.reportReviewResult)
-        ? research.reportReviewResult
-        : matches(research.reportReview)
-          ? research.reportReview
-          : undefined)
+      (!identity || item.writing_attempt_id === identity.writingAttemptId) &&
+      reportReviewMatchesOwner(item, {
+        research_id: research.id,
+        run_id: identity?.runId ?? turn.runId,
+        turn_id: identity?.turnId ?? turn.id,
+        attempt_id: identity?.attemptId ?? research.execution?.attempt_id,
+      })
+    const review = selectReportReview(
+      research.reportReviews,
+      [research.reportReviewResult, research.reportReview],
+      matches,
+    )
     const existing = reports.find((report) => report.reportSha256 === hash)
-    if (existing) existing.published = true
-    else
+    if (existing) {
+      existing.published =
+        published &&
+        !!identity &&
+        existing.runId === identity.runId &&
+        existing.turnId === identity.turnId &&
+        existing.attemptId === identity.attemptId &&
+        existing.writingAttemptId === identity.writingAttemptId
+    } else
       reports.push({
         text: research.report,
-        published: true,
+        published,
         reportSha256: hash,
         runId: identity?.runId ?? turn.runId ?? '',
         turnId: identity?.turnId ?? turn.id,
@@ -315,7 +337,13 @@ async function confirmOwnedReports(
     for (const candidate of [...(await confirmStream(stream))].reverse()) {
       const matching =
         latestReview?.writing_attempt_id === candidate.writingAttemptId &&
-        latestReview.report_sha256 === candidate.reportSha256
+        latestReview.report_sha256 === candidate.reportSha256 &&
+        reportReviewMatchesOwner(latestReview, {
+          research_id: research.id,
+          run_id: candidate.runId,
+          turn_id: candidate.turnId,
+          attempt_id: candidate.attemptId,
+        })
           ? latestReview
           : undefined
       // A final checkpoint chooses its actual reviewed version, not any older

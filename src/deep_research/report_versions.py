@@ -5,7 +5,7 @@ import hashlib
 import json
 
 from deep_research.report_claims import parse_claims
-from deep_research.report_issues import compare_issue_sets, full_blocking_count
+from deep_research.report_issues import compare_issue_sets, full_blocking_count, usable_issue_set
 
 
 def _sha(text):
@@ -67,6 +67,8 @@ def _retention(previous, current, edited_ids):
     old, new = previous["review"], current["review"]
     if new.get("status") != "completed":
         return False, "verification_unavailable"
+    if "issue_set" in new and usable_issue_set(new, current["text"]) is None:
+        return False, "comparison_unavailable"
     if new.get("passed") is True:
         return True, "verification_passed"
     if old.get("status") != "completed":
@@ -154,7 +156,8 @@ def keep_report_version(state, report, review, identity=None, *, parent_sha256=N
         preferred = next((row for row in versions if row["review"].get("status") == "completed"), entry)
     reason = "first_complete_report"
     if preferred is entry:
-        reason = "verification_passed" if review.get("passed") is True else "latest_same_report_review" if existing else reason
+        verified = review.get("passed") is True and ("issue_set" not in review or usable_issue_set(review, report) is not None)
+        reason = "verification_passed" if verified else "latest_same_report_review" if existing else reason
     else:
         # Compare to the retained best version, even when the latest parent
         # was itself a regression. Only exact mappings or a direct local edit

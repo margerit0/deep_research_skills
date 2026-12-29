@@ -243,6 +243,47 @@ def test_failed_extensions_or_missing_material_do_not_produce_reports(
         harness.researcher.assert_not_awaited()
 
 
+@pytest.mark.parametrize("node_name", ["prepare_research", "supervisor_subgraph", "final_report_generation"])
+def test_published_core_adapter_preserves_real_report_and_coverage_updates(harness, store, node_name):
+    node = NodeDefinition(id=node_name, type=node_name)
+    if node_name == "prepare_research":
+        value = full_fixture.full.prepare_research({
+            **request("New question", "new-study", "new-turn"),
+            "active_research_id": "old-study", "active_turn_id": "old-turn", "research_status": "succeeded",
+            "report_versions": [{"research_id": "old-study"}],
+            "report_selection": {"preferred_report_sha256": "old-report"},
+        })
+        adapted = adapt_result(node, value)
+        assert adapted.result.outcome == "continue"
+        assert adapted.update["report_versions"] == [] and adapted.update["report_selection"] == {}
+        assert adapted.update["active_research_id"] == "new-study"
+        harness.writer.assert_not_awaited()
+    elif node_name == "supervisor_subgraph":
+        value = asyncio.run(full_fixture.full.supervisor_subgraph({
+            "supervisor_messages": [], "research_brief": "Current brief", "user_requirements": "Question",
+            "active_research_id": "study", "active_turn_id": "turn",
+        }))
+        adapted = adapt_result(node, value)
+        assert adapted.result.outcome == "continue"
+        assert adapted.update["research_coverage"] == {}
+        assert adapted.update["sources"] == [full_fixture.SOURCE]
+        harness.writer.assert_not_awaited()
+    else:
+        value = asyncio.run(full_fixture.full.final_report_generation({
+            "notes": ["Valid finding [1]"], "sources": [full_fixture.SOURCE],
+            "active_research_id": "study", "active_turn_id": "turn", "user_requirements": "Question",
+            "supervisor_status": "completed",
+        }))
+        adapted = adapt_result(node, value)
+        assert adapted.result.outcome == "continue"
+        assert adapted.update["research_status"] == "succeeded"
+        versions, selection = adapted.update["report_versions"], adapted.update["report_selection"]
+        assert len(versions) == 1 and versions[0]["research_id"] == "study"
+        assert versions[0]["text"] == adapted.update["final_report"]
+        assert selection["preferred_report_sha256"] == versions[0]["report_sha256"]
+        harness.writer.assert_awaited_once()
+
+
 def test_adapter_strips_routes_and_enforces_writable_fields():
     core = NodeDefinition(id="write_research_brief", type="write_research_brief")
     result = adapt_result(
@@ -254,6 +295,9 @@ def test_adapter_strips_routes_and_enforces_writable_fields():
     for update in (
         {"sources": []},
         {"workflow_binding": {}},
+        {"report_versions": []},
+        {"report_selection": {}},
+        {"research_coverage": {}},
         {"research_brief": Overwrite("bad")},
     ):
         with pytest.raises(WorkflowContractError):

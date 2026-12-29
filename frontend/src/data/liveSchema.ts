@@ -213,7 +213,15 @@ export const verificationSummarySchema = z
       ctx.addIssue({ code: 'custom', message: '核验集合不一致' })
     }
   })
+const reviewIdentity = {
+  // Preserve explicit malformed identities so they cannot become legacy omissions.
+  research_id: z.string().min(1).nullable().optional().catch(null),
+  run_id: z.string().min(1).nullable().optional().catch(null),
+  turn_id: z.string().min(1).nullable().optional().catch(null),
+  attempt_id: z.string().min(1).nullable().optional().catch(null),
+}
 const verificationMetadata = {
+  ...reviewIdentity,
   issue_set: issueSetSchema.optional().catch(undefined),
   revision_progress: revisionProgressSchema.optional().catch(undefined),
   verification_summary: verificationSummarySchema.optional().catch(undefined),
@@ -294,80 +302,114 @@ export const reportReviewSchema = z
     }
   })
 export type ReportReview = z.infer<typeof reportReviewSchema>
-export const reportReviewResultSchema = z.union([
-  reportReviewSchema,
-  z.object({
-    ...reviewFeedback,
-    ...verificationMetadata,
-    status: z.literal('completed'),
-    passed: z.literal(false),
-    revision_failure: z
-      .object({
-        writing_attempt_id: z.string().min(1),
-        diagnostics: z
-          .object({
-            repair_error_code: z
-              .enum([
-                'invalid_claim_edit_format',
-                'claim_edit_targets_changed',
-                'claim_edit_structure_changed',
-                'claim_boundaries_changed',
-                'scope_correction_changed',
-                'unverified_local_changes',
-                'unverified_changes_after_final_target',
-                'invalid_repaired_report',
-                'invalid_claim_repair',
-              ])
-              .optional()
-              .catch(undefined),
-          })
-          .optional()
-          .catch(undefined),
-      })
-      .optional()
-      .catch(undefined),
-    writing_attempt_id: z.string().min(1),
-    report_sha256: digestSchema,
-    issues: z.array(z.string()).min(1).max(12),
-  }),
-  z.object({
-    status: z.literal('unavailable'),
-    revision_progress: revisionProgressSchema.optional().catch(undefined),
-    writing_attempt_id: z.string().min(1),
-    report_sha256: digestSchema,
-    error_type: z
-      .enum([
-        'ReportReviewBudgetError',
-        'ReportReviewRequestError',
-        'ReportReviewFormatError',
-        'unknown',
-      ])
-      .catch('unknown'),
-    diagnostics: z
-      .object({
-        http_status: z.number().int().min(100).max(599).nullish(),
-        budget_kind: z
-          .enum([
-            'step_attempts',
-            'total_requests',
-            'logical_steps',
-            'format_retries',
-            'review_seconds',
-          ])
-          .optional(),
-        timeout: z.enum(['idle', 'no_text', 'attempt', 'round']).optional(),
-        reason: z
-          .enum(['reasoning_loop', 'timeout', 'connection', 'incomplete'])
-          .optional()
-          .catch(undefined),
-        limit: z.number().int().nonnegative().optional(),
-        used: z.number().int().nonnegative().optional(),
-        review_requests: z.number().int().nonnegative().optional(),
-      })
-      .optional()
-      .catch(undefined),
-  }),
-])
+const reportReviewUnavailableSchema = z.object({
+  ...reviewIdentity,
+  status: z.literal('unavailable'),
+  revision_progress: revisionProgressSchema.optional().catch(undefined),
+  writing_attempt_id: z.string().min(1),
+  report_sha256: digestSchema,
+  error_type: z
+    .enum([
+      'ReportReviewBudgetError',
+      'ReportReviewRequestError',
+      'ReportReviewFormatError',
+      'unknown',
+    ])
+    .catch('unknown'),
+  diagnostics: z
+    .object({
+      http_status: z.number().int().min(100).max(599).nullish(),
+      budget_kind: z
+        .enum([
+          'step_attempts',
+          'total_requests',
+          'logical_steps',
+          'format_retries',
+          'review_seconds',
+        ])
+        .optional(),
+      timeout: z.enum(['idle', 'no_text', 'attempt', 'round']).optional(),
+      reason: z
+        .enum(['reasoning_loop', 'timeout', 'connection', 'incomplete'])
+        .optional()
+        .catch(undefined),
+      limit: z.number().int().nonnegative().optional(),
+      used: z.number().int().nonnegative().optional(),
+      review_requests: z.number().int().nonnegative().optional(),
+    })
+    .optional()
+    .catch(undefined),
+})
+const invalidReportReviewIdentitySchema = z.object({
+  ...reviewIdentity,
+  writing_attempt_id: z.string().min(1),
+  report_sha256: digestSchema,
+})
+function unavailableReviewIdentity(identity: z.infer<typeof invalidReportReviewIdentitySchema>) {
+  return reportReviewUnavailableSchema.parse({
+    ...identity,
+    status: 'unavailable',
+    error_type: 'ReportReviewFormatError',
+  })
+}
+const invalidOwnedReportReviewSchema = invalidReportReviewIdentitySchema
+  .extend({ status: z.unknown().optional() })
+  .refine(
+    (identity) =>
+      identity.status !== 'running' &&
+      (['research_id', 'run_id', 'turn_id', 'attempt_id'] as const).some(
+        (key) => identity[key] !== undefined,
+      ),
+  )
+  .transform(unavailableReviewIdentity)
+export const reportReviewResultSchema = z
+  .union([
+    reportReviewSchema,
+    z.object({
+      ...reviewFeedback,
+      ...verificationMetadata,
+      status: z.literal('completed'),
+      passed: z.literal(false),
+      revision_failure: z
+        .object({
+          writing_attempt_id: z.string().min(1),
+          diagnostics: z
+            .object({
+              repair_error_code: z
+                .enum([
+                  'invalid_claim_edit_format',
+                  'claim_edit_targets_changed',
+                  'claim_edit_structure_changed',
+                  'claim_boundaries_changed',
+                  'scope_correction_changed',
+                  'unverified_local_changes',
+                  'unverified_changes_after_final_target',
+                  'invalid_repaired_report',
+                  'invalid_claim_repair',
+                ])
+                .optional()
+                .catch(undefined),
+            })
+            .optional()
+            .catch(undefined),
+        })
+        .optional()
+        .catch(undefined),
+      writing_attempt_id: z.string().min(1),
+      report_sha256: digestSchema,
+      issues: z.array(z.string()).min(1).max(12),
+    }),
+    reportReviewUnavailableSchema,
+    // An invalid latest decision with a recognizable owner must keep that slot.
+    invalidOwnedReportReviewSchema,
+  ])
+  .transform((review) =>
+    (['research_id', 'run_id', 'turn_id', 'attempt_id'] as const).some(
+      (key) => review[key] === null,
+    )
+      ? unavailableReviewIdentity(review)
+      : review,
+  )
 export type ReportReviewResult = z.infer<typeof reportReviewResultSchema>
 export const reportVersionSchema = z.object({
   version_id: digestSchema,
@@ -387,6 +429,14 @@ export const reportVersionSchema = z.object({
 const reportVersionsSchema = z.array(z.unknown()).transform((versions) =>
   versions.flatMap((version) => {
     const parsed = reportVersionSchema.safeParse(version)
+    return parsed.success ? [parsed.data] : []
+  }),
+)
+// Native checkpoints retain manuscript identities while the managed archive owns bodies.
+const reportVersionReferenceSchema = reportVersionSchema.partial({ text: true })
+const reportVersionReferencesSchema = z.array(z.unknown()).transform((versions) =>
+  versions.flatMap((version) => {
+    const parsed = reportVersionReferenceSchema.safeParse(version)
     return parsed.success ? [parsed.data] : []
   }),
 )
@@ -737,7 +787,7 @@ export const graphValuesSchema = z.object({
   research_status: researchStatusSchema.optional(),
   research_phase: researchPhaseSchema.optional(),
   effective_config: backendConfigSchema.optional(),
-  report_versions: reportVersionsSchema.optional().catch(undefined),
+  report_versions: reportVersionReferencesSchema.optional().catch(undefined),
   report_selection: reportSelectionSchema.optional().catch(undefined),
   usage_summary: usageSummarySchema.optional().catch(undefined),
   research_brief: z.string().nullish(),

@@ -129,7 +129,8 @@ def test_r2_complete_twenty_two_to_twenty_one_authorizes_independent_old_groups(
     assert not {1, 2} & remaining.spans.keys()
     mixed = deepcopy(review)
     added = {"reason": "断言 85 有新增限定问题。", "type": "condition", "location": "single", "target_ids": [85],
-             "context_ids": [], "potential_ids": [85], "ambiguous": False, "issue_id": "new-85", "severity": "blocking"}
+             "context_ids": [], "potential_ids": [85], "ambiguous": False, "issue_id": "new-85", "severity": "blocking",
+             "status": "open", "strategy": "local_revision"}
     mixed["issue_set"]["issues"].append(added)
     # Keep the same full progress input; the new target cannot gain permission,
     # and does not cancel an independent authorized remaining group.

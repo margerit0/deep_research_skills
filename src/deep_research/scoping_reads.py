@@ -41,7 +41,8 @@ async def search_once(query, timeout):
     try:
         public_query = safe_query(query)
         from deep_research.usage_accounting import request_attempt
-        with request_attempt(messages=[public_query, timeout], operation="search") as usage:
+        # The remaining transport timeout changes between attempts of this query.
+        with request_attempt(messages=[public_query], operation="search") as usage:
             data = await client.search(
                 public_query, max_results=3, include_raw_content=False, timeout=timeout
             )

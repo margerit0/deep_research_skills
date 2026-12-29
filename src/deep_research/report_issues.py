@@ -25,6 +25,75 @@ def _sha(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def _issue_strategy(row):
+    return ("no_safe_edit" if row.get("location") == "uncertain" else
+            "repair_citation" if row.get("type") == "citation" else
+            "recheck_archive" if row.get("type") == "excerpt" else
+            "supplement" if row.get("type") == "evidence_missing" else
+            "joint_revision" if row.get("location") == "joint" else
+            "full_revision" if row.get("location") == "global" else "local_revision")
+
+
+def _usable_issue_row(row, limit):
+    if (not isinstance(row, dict)
+            or any(not isinstance(row.get(key), str) or not row[key].strip()
+                   for key in ("issue_id", "type", "severity", "strategy", "status", "reason"))
+            or row.get("type") not in ("statement", "condition", "contradiction", "excerpt", "citation",
+                                       "evidence_missing", "scope", "global")
+            or row.get("severity") != "blocking" or row.get("status") != "open"
+            or row.get("location") not in ("single", "joint", "global", "uncertain")
+            or row.get("strategy") != _issue_strategy(row)):
+        return False
+    positions = [row.get("target_ids"), row.get("context_ids"), row.get("potential_ids", [])]
+    if any(not isinstance(numbers, list) or len(numbers) > 160
+           or any(type(number) is not int or not 1 <= number <= min(limit, 160) for number in numbers)
+           or len(set(numbers)) != len(numbers) for numbers in positions):
+        return False
+    targets, context, potential = map(set, positions)
+    return (not context & (targets | potential)
+            and (row["location"] != "single" or len(targets) == 1)
+            and (row["location"] != "joint" or len(targets) > 1)
+            and (row["location"] != "global" or not targets))
+
+
+def usable_issue_set(review, report=None):
+    """Only a known, complete finding set bound to this draft can supply facts."""
+    findings = review.get("issue_set")
+    locations = review.get("claim_locations")
+    limit = len(parse_claims(report)) if report is not None else len(locations) if isinstance(locations, list) else 160
+    if (not isinstance(findings, dict) or type(findings.get("version")) is not int
+            or findings["version"] != ISSUE_SET_VERSION or findings.get("complete") is not True
+            or not isinstance(findings.get("report_sha256"), str)
+            or re.fullmatch(r"[a-f0-9]{64}", findings["report_sha256"]) is None
+            or findings.get("report_sha256") != review.get("report_sha256")
+            or report is not None and findings["report_sha256"] != _sha(report)
+            or not isinstance(findings.get("issues"), list)
+            or not all(_usable_issue_row(row, limit) for row in findings["issues"])
+            or len({row["issue_id"] for row in findings["issues"]}) != len(findings["issues"])):
+        return None
+    return findings
+
+
+def global_issue_reviewed(before, after, issue_id):
+    """Confirm that a current full-report step actually received this old defect."""
+    receipt = after.get("whole_report_review")
+    if (after.get("status") != "completed" or not isinstance(receipt, dict)
+            or type(receipt.get("version")) is not int or receipt.get("version") != 1
+            or receipt.get("complete") is not True
+            or receipt.get("report_sha256") != after.get("report_sha256")
+            or receipt.get("previous_report_sha256") != before.get("report_sha256")
+            or receipt.get("kind") not in ("combined", "consistency")
+            or not isinstance(receipt.get("reviewed_global_issue_ids"), list)
+            or issue_id not in receipt["reviewed_global_issue_ids"]):
+        return False
+    step = receipt.get("review_step_sha256")
+    decision = receipt.get("review_decision_sha256")
+    return (isinstance(step, str) and re.fullmatch(r"[a-f0-9]{64}", step) is not None
+            and isinstance(decision, str) and re.fullmatch(r"[a-f0-9]{64}", decision) is not None
+            and isinstance(receipt.get("review_receipt_key"), str)
+            and receipt.get("review_receipt_key") in (step, "validated_review_v1:" + step))
+
+
 def safe_issue_reason(value):
     text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(value)).strip()
     text = re.sub(r"(?i)\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer\s+\S+)", "[已隐藏]", text)
@@ -217,12 +286,7 @@ def build_issue_set(report, result, *, records=(), findings=(), research_id="", 
                       "context_sha256": claim_context_signature(report, number)} for number in sorted(set(targets + context))]
         identity = json.dumps([research_id, row["type"], row["reason"],
                                [by_id[number].key for number in targets], context], ensure_ascii=False)
-        strategy = ("no_safe_edit" if row["location"] == "uncertain" else
-                    "repair_citation" if row["type"] == "citation" else
-                    "recheck_archive" if row["type"] == "excerpt" else
-                    "supplement" if row["type"] == "evidence_missing" else
-                    "joint_revision" if row["location"] == "joint" else
-                    "full_revision" if row["location"] == "global" else "local_revision")
+        strategy = _issue_strategy(row)
         output.append({**row, "target_ids": targets, "context_ids": context, "potential_ids": potential,
                        "issue_id": "issue-" + _sha(identity)[:24], "severity": "blocking", "strategy": strategy,
                        "status": "open", "observations": [{"report_sha256": _sha(report),
@@ -257,8 +321,8 @@ def issue_groups(issue_set):
 
 def full_blocking_count(review):
     summary = review.get("verification_summary")
-    issue_set = review.get("issue_set")
-    if not isinstance(issue_set, dict) or issue_set.get("version") != ISSUE_SET_VERSION or not issue_set.get("complete"):
+    issue_set = usable_issue_set(review)
+    if issue_set is None:
         return None
     if not isinstance(summary, dict) or "pending_ids" not in summary:
         return None
@@ -269,10 +333,10 @@ def full_blocking_count(review):
 
 def compare_issue_sets(before, after, previous_report, report, *, edited_ids=()):
     """Map only exact intervals or a validated local edit; numbering proves nothing."""
-    older, current = deepcopy(before.get("issue_set")), deepcopy(after.get("issue_set"))
+    older, current = deepcopy(usable_issue_set(before, previous_report)), deepcopy(usable_issue_set(after, report))
     empty = {"comparable": False, "resolved_ids": [], "new_ids": [], "unmatched_ids": []}
-    if not isinstance(older, dict) or not isinstance(current, dict) or not older.get("complete") or not current.get("complete"):
-        return current, empty
+    if older is None or current is None:
+        return deepcopy(after.get("issue_set")), empty
     old_claims, new_claims = parse_claims(previous_report), parse_claims(report)
     if older.get("report_sha256") != _sha(previous_report) or current.get("report_sha256") != _sha(report):
         return current, empty
@@ -303,16 +367,27 @@ def compare_issue_sets(before, after, previous_report, report, *, edited_ids=())
     used, resolved, unmatched = set(), [], []
     pending = set((after.get("verification_summary") or {}).get("pending_ids", []))
     reason_key = lambda value: re.sub(_NAME + r"\d{1,3}", "位置", value, flags=re.I)
+    old_globals = [row for row in older["issues"] if row.get("location") == "global" and not row.get("target_ids")]
+    new_globals = [row for row in current["issues"] if row.get("location") == "global" and not row.get("target_ids")]
+    global_key = lambda row: (row.get("type"), reason_key(row["reason"]))
+    old_global_keys, new_global_keys = Counter(map(global_key, old_globals)), Counter(map(global_key, new_globals))
+    # A differently worded global finding may be the same unresolved defect.
+    # It cannot be counted as both a newly introduced and a solved problem.
+    ambiguous_globals = [row for row in new_globals
+                         if old_global_keys[global_key(row)] != 1 or new_global_keys[global_key(row)] != 1]
     for old in older["issues"]:
         targets = old.get("target_ids", [])
         if not targets and old.get("location") == "global":
             matches = [row for row in current["issues"] if row.get("location") == "global"
                        and row.get("type") == old.get("type") and reason_key(row["reason"]) == reason_key(old["reason"])]
-            if len(matches) == 1:
+            if (len(matches) == 1 and old_global_keys[global_key(old)] == 1
+                    and new_global_keys[global_key(matches[0])] == 1
+                    and matches[0]["issue_id"] not in used):
                 matches[0]["issue_id"] = old["issue_id"]
                 matches[0]["observations"] = [*old.get("observations", []), *matches[0].get("observations", [])]
                 used.add(old["issue_id"])
-            elif not matches and after.get("status") == "completed":
+            elif (not matches and not ambiguous_globals
+                  and global_issue_reviewed(before, after, old["issue_id"])):
                 resolved.append(old["issue_id"])
             else:
                 unmatched.append(old["issue_id"])
