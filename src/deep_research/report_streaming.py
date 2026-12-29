@@ -460,7 +460,8 @@ def completed_writer_receipt(step, state, targets, writing_attempts):
     return latest
 
 
-async def stream_final_report(model, messages, state, *, review=None, writing_step=None, allow_revision=False):
+async def stream_final_report(model, messages, state, *, review=None, writing_step=None, allow_revision=False,
+                              single_write=False):
     """Bound transport attempts and review the first completed draft.
 
     RunnableRetry deliberately does not retry streams. Each replay of the
@@ -481,7 +482,7 @@ async def stream_final_report(model, messages, state, *, review=None, writing_st
         for revision in range(3 if allow_revision else 1):
             if remaining <= 0 or generated >= writing_attempts:
                 raise ReportGenerationError("Writing budget exhausted before revision")
-            attempts = 1 if approved else writing_attempts - generated
+            attempts = 1 if (approved or single_write) else writing_attempts - generated
             try:
                 repair = messages if isinstance(messages, ClaimRevision) else None
                 targets = list(repair.spans) if repair else []

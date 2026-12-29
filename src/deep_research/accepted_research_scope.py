@@ -32,11 +32,18 @@ def scope_snapshot(proposal, texts):
                         for candidate in obj.candidates if candidate.id not in selected]
     directions = []
     for text in dict.fromkeys([*fixed.directions, *fixed.custom_directions]):
-        # Dimensions come from the accepted words, never from inferred preferences.
-        dimensions = [part.strip() for part in re.split(r"[、,，;；]", text) if part.strip()]
+        # Keep the accepted direction intact. Splitting on punctuation turns a
+        # natural-language requirement into unrelated mandatory dimensions and
+        # makes every fragment look applicable to every object.
+        dimensions = [text.strip()]
+        named_objects = [
+            obj["id"] for obj in objects
+            if _contains(text, obj["name"])
+        ]
+        applicable = named_objects or [obj["id"] for obj in objects]
         directions.append({"id": direction_id(text), "text": text,
-                           "object_ids": [obj["id"] for obj in objects],
-                           "dimensions": dimensions or [text]})
+                           "object_ids": applicable, "dimensions": dimensions,
+                           "object_dimensions": {object_id: dimensions for object_id in applicable}})
     return {"version": 1, "research_id": proposal.research_id, "turn_id": fixed.turn_id,
             "objects": objects, "directions": directions, "excluded": list(fixed.excluded),
             "excluded_objects": list(dict.fromkeys(excluded_objects)),
@@ -69,7 +76,13 @@ def _valid_scope(scope, state):
     if any(not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
            or not isinstance(row.get("text"), str) or not row["text"].strip()
            or not strings(row.get("object_ids")) or not set(row["object_ids"]) <= object_ids
-           or not strings(row.get("dimensions"), nonempty=True) for row in directions):
+           or not strings(row.get("dimensions"), nonempty=True)
+           or ("object_dimensions" in row and (
+               not isinstance(row["object_dimensions"], dict)
+               or set(row["object_dimensions"]) - set(row["object_ids"])
+               or any(object_id not in object_ids or not strings(values, nonempty=True)
+                      for object_id, values in row["object_dimensions"].items())))
+           for row in directions):
         return False
     if len({row["id"] for row in directions}) != len(directions):
         return False

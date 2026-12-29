@@ -114,7 +114,9 @@ export function LiveReport({
             research.execution?.tasks?.filter((task) => task.status === 'completed').length
           }
           reportReview={
-            delivery?.report.review?.status === 'completed' && delivery.report.review.passed
+            delivery?.report.review?.status === 'completed' &&
+            delivery.report.review.passed &&
+            !('review_strategy' in delivery.report.review)
               ? delivery.report.review
               : undefined
           }

@@ -3277,3 +3277,131 @@ def review_record(report, writing_attempt_id, decision):
         for observation in issue.get("observations", []):
             observation.setdefault("writing_attempt_id", writing_attempt_id)
     return record
+
+
+async def review_report_light(model, state, report):
+    """Perform one advisory whole-report read.
+
+    This deliberately has no claim parser, archive lookup, batch planner,
+    correction request, or publication gate.  The completed manuscript is
+    already a deliverable.  The result is a same-manuscript advisory record
+    that the workbench can show independently from research limitations.
+    """
+    from deep_research.model_transport import single_request_model
+    from deep_research.submission_journal import report_review_step_store
+    from deep_research.usage_accounting import request_attempt
+
+    sources = [
+        {"title": item.get("title", ""), "url": item.get("url", "")}
+        for item in state.get("sources", [])
+        if isinstance(item, dict) and isinstance(item.get("url"), str)
+    ]
+    material = [
+        {"url": item.get("url", ""), "text": item.get("text", "")[:8000]}
+        for item in state.get("source_evidence", [])
+        if isinstance(item, dict) and item.get("body_kind") == "raw_content"
+        and isinstance(item.get("text"), str) and item.get("text", "").strip()
+    ]
+    prompt = {
+        "requirements": state.get("user_requirements", ""),
+        "report": report,
+        "sources": sources,
+        "same_version_material": material,
+    }
+    messages = [
+        SystemMessage(content=(
+            "对完整报告做一次整体审阅，结果仅供读者和用户决定是否修订。"
+            "检查 coverage、fact、logic、citation、quality 五类问题。"
+            "范围声明按用户需求判断，外部事实按同版材料判断。不要逐条核验、拆批、"
+            "提取断言、补查来源、给出通过裁决或自动改写。只输出 JSON。"
+            "格式为 {issues:[{category, severity, problem, suggestion, location, source_refs}]}，"
+            "category 只能是 coverage/fact/logic/citation/quality，severity 只能是 "
+            "important/general/suggestion，location 可用章节或整稿，source_refs 为来源编号数组。"
+            "没有问题时 issues 为空数组。"
+        )),
+        HumanMessage(content=json.dumps(prompt, ensure_ascii=False)),
+    ]
+    step = None
+    try:
+        step = report_review_step_store(state, report)
+        if step is not None:
+            cached = step("light_review")
+            if cached is not None:
+                return cached
+    except (KeyError, RuntimeError):
+        step = None
+    try:
+        request_model = single_request_model(model)
+        with request_attempt(request_model, messages, operation="report_review", kind="light_review"):
+            response = await request_model.ainvoke(messages)
+        content = getattr(response, "content", response)
+        if isinstance(content, list):
+            content = "".join(
+                block.get("text", "") for block in content
+                if isinstance(block, dict) and isinstance(block.get("text"), str)
+            )
+        if not isinstance(content, str):
+            raise ValueError("review_response_not_text")
+        content = content.strip()
+        if content.startswith("```"):
+            content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content, flags=re.I | re.S).strip()
+        value = json.loads(content)
+        raw_issues = value.get("issues", []) if isinstance(value, dict) else []
+        if not isinstance(raw_issues, list):
+            raise ValueError("review_issues_not_list")
+        issues, warnings, suggestions = [], [], []
+        for item in raw_issues[:20]:
+            if not isinstance(item, dict):
+                continue
+            category = item.get("category")
+            severity = item.get("severity")
+            problem = item.get("problem")
+            suggestion = item.get("suggestion")
+            if category not in {"coverage", "fact", "logic", "citation", "quality"}:
+                continue
+            if severity not in {"important", "general", "suggestion"}:
+                continue
+            if not isinstance(problem, str) or not problem.strip() or not isinstance(suggestion, str) or not suggestion.strip():
+                continue
+            location = item.get("location") if isinstance(item.get("location"), str) else "整稿"
+            location = location.strip()[:200] or "整稿"
+            refs = item.get("source_refs")
+            refs = [ref for ref in refs if type(ref) is int and 0 < ref <= len(sources)][:8] if isinstance(refs, list) else []
+            problem = problem.strip()[:1000]
+            suggestion = suggestion.strip()[:1000]
+            text = f"[{category}] {problem} 建议：{suggestion}（位置：{location}）"
+            if refs:
+                text += " 来源：" + ", ".join(str(ref) for ref in refs)
+            if severity == "suggestion":
+                suggestions.append(text)
+            else:
+                warnings.append(text)
+            issues.append({
+                "category": category, "severity": severity, "problem": problem.strip(),
+                "suggestion": suggestion.strip(), "location": location, "source_refs": refs,
+            })
+        result = {
+            "status": "completed", "passed": True, "review_strategy": "light",
+            "issues": [], "warnings": warnings, "suggestions": suggestions,
+            "light_issues": issues,
+        }
+        if step is not None:
+            step("light_review", result)
+        return result
+    except Exception as exc:
+        if isinstance(exc, ReportReviewBudgetError):
+            error_type = "ReportReviewBudgetError"
+        elif isinstance(exc, (ReportReviewRequestError, TimeoutError, ConnectionError)):
+            error_type = "ReportReviewRequestError"
+        elif isinstance(exc, (ReportReviewFormatError, ValueError, json.JSONDecodeError)):
+            error_type = "ReportReviewFormatError"
+        else:
+            error_type = "unknown"
+        result = {
+            "status": "unavailable", "review_strategy": "light",
+            "error_type": error_type,
+            "diagnostics": {"reason": type(exc).__name__},
+        }
+        if step is not None:
+            step("light_review", result)
+        return result

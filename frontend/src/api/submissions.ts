@@ -41,6 +41,10 @@ async function request(thread: LiveThread, research: LiveResearch, suffix = '', 
       'report_source_unavailable',
       'invalid_submission',
       'recovery_report_changed',
+      'report_action_requires_policy_version',
+      'report_action_mismatch',
+      'report_policy_version_locked',
+      'report_policy_version_unsupported',
       'scope_changed', 'scope_required', 'invalid_scope_selection', 'workflow_scoping_required', 'thread_changed',
     ].includes(error.reason)
       ? error.reason
@@ -93,6 +97,7 @@ export const submitResearch = (thread: LiveThread, research: LiveResearch) => {
     ...(turn.scope ? {scope:turn.scope} : {}),
     ...(turn.selection ? { selection: turn.selection } : {}),
     ...(turn.workflowRef ? { workflow_ref: turn.workflowRef } : {}),
+    ...(research.config.report_policy_version === 2 ? { report_policy_version: 2 } : {}),
   })
 }
 export const resumeResearch = (thread: LiveThread, research: LiveResearch) => {
@@ -107,6 +112,8 @@ export const resumeResearch = (thread: LiveThread, research: LiveResearch) => {
       checkpoint_id: recovery.checkpointId,
       ...(recovery.reportSha256 ? { report_sha256: recovery.reportSha256 } : {}),
       ...(recovery.reportSourceUrl ? { report_source_url: recovery.reportSourceUrl } : {}),
+      ...(research.config.report_policy_version === 2 ? { report_policy_version: 2 } : {}),
+      ...(recovery.reportAction ? { report_action: recovery.reportAction } : {}),
     },
     recovery.reportSourceUrl ? 45000 : 15000,
   )

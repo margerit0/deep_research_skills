@@ -20,6 +20,8 @@
 
 完整报告提前交付、核验标记与带提示导出见 [report-delivery.spec.ts](../frontend/tests/report-delivery.spec.ts)，历史候选稿及逐项证明恢复见 [report-review-recovery.spec.ts](../frontend/tests/report-review-recovery.spec.ts)。后端的裁剪前核验摘要见 [test_review_batches.py](../tests/test_review_batches.py) 和 [test_report_revision_gates.py](../tests/test_report_revision_gates.py)。操作说明见 [报告阅读与证据核验](../frontend/docs/report-delivery.md)。
 
+当前默认报告交付策略由 `report_policy_version: 2` 协商。完整正文先交付，再进行一次独立整体轻量审阅；显式修订只允许一次整稿写作和一次复查。旧客户端省略该字段时保持历史审核路径。定向验证入口包括 `tests/test_research_agent_scope.py`、`tests/test_research_coverage.py`、`tests/test_report_streaming.py`、`frontend/tests/report-delivery.spec.ts` 和 `frontend/tests/evidence-control-protocol.spec.ts`。
+
 作者推断说明和混合问题的部分局部修订见 [作者说明与局部修订验收](../docs/report-revision-progress-verification.md)，包括双步骤说明确认、暂缓项保留、完整阻断证明禁复用及原107项报告的只读回归。
 
 三档共享研究预算、真实请求与费用计量、完整问题关联修订和防退化版本保留见 [研究成本与修订验收](../docs/research-cost-and-revision-acceptance.md)。原始审核到规划的两套策略对照见 [test_report_revision_architecture.py](../tests/test_report_revision_architecture.py)，封存正文引用与只读版本回读见 [test_report_version_storage.py](../tests/test_report_version_storage.py)；同输入搜索和网页处理对照由 [offline_cost_acceptance.py](../scripts/offline_cost_acceptance.py) 执行。真实完整首轮 Token 和费用仍未实测。

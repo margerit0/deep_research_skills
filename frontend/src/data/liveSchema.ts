@@ -59,6 +59,7 @@ export const backendConfigSchema = z.object({
   research_event_replay_version: z.literal(1).optional(),
   report_events_version: z.literal(1).optional(),
   report_event_replay_version: z.literal(1).optional(),
+  report_policy_version: z.literal(2).optional(),
   submission_recovery_version: z.literal(1).optional(),
   scoping_proposal_version: z.literal(1).optional(),
   scoping_events_version: z.literal(1).optional(),
@@ -309,9 +310,29 @@ export const reportReviewSchema = z
     }
   })
 export type ReportReview = z.infer<typeof reportReviewSchema>
+const lightReportReviewSchema = z.object({
+  ...reviewFeedback,
+  ...verificationMetadata,
+  status: z.literal('completed'),
+  passed: z.literal(true),
+  review_strategy: z.literal('light'),
+  writing_attempt_id: z.string().min(1),
+  report_sha256: digestSchema,
+  issues: z.array(z.string()).max(0),
+  light_issues: z.array(z.object({
+    category: z.enum(['coverage', 'fact', 'logic', 'citation', 'quality']),
+    severity: z.enum(['important', 'general', 'suggestion']),
+    problem: z.string().min(1),
+    suggestion: z.string().min(1),
+    location: z.string().min(1),
+    source_refs: z.array(z.number().int().positive()).max(8),
+  })).max(20).optional(),
+})
+export type LightReportReview = z.infer<typeof lightReportReviewSchema>
 const reportReviewUnavailableSchema = z.object({
   ...reviewIdentity,
   status: z.literal('unavailable'),
+  review_strategy: z.literal('light').optional(),
   revision_advice: revisionAdviceSchema.optional().catch(undefined),
   revision_progress: revisionProgressSchema.optional().catch(undefined),
   writing_attempt_id: z.string().min(1),
@@ -372,6 +393,7 @@ const invalidOwnedReportReviewSchema = invalidReportReviewIdentitySchema
   .transform(unavailableReviewIdentity)
 export const reportReviewResultSchema = z
   .union([
+    lightReportReviewSchema,
     reportReviewSchema,
     z.object({
       ...reviewFeedback,
@@ -719,6 +741,7 @@ export const turnSchema = z.object({
       node: z.string(),
       reportSourceUrl: z.string().optional(),
       reportSha256: digestSchema.optional(),
+      reportAction: z.string().optional(),
     })
     .optional(),
   transport: z.enum(['sending', 'accepted', 'uncertain', 'rejected']),

@@ -35,6 +35,7 @@ ROLES = (
     "COMPRESSION",
     "FINAL_REPORT",
 )
+REPORT_POLICY_VERSION = 2
 _definitions = {}
 _defaults = {}
 _models = {}
@@ -285,7 +286,7 @@ def normalize_selection(value):
     return value
 
 
-def resolve_selection(value=None, *, supports_research_budget=True):
+def resolve_selection(value=None, *, supports_research_budget=True, report_policy_version=None):
     from deep_research.model_config import public_model_config
     from deep_research.skills_loader import SKILLS_METADATA, SKILLS_BODY
 
@@ -331,10 +332,17 @@ def resolve_selection(value=None, *, supports_research_budget=True):
         archive(identifier, definition)
         skills[name] = identifier
     snapshot = public_model_config(include_catalog=False)
+    if report_policy_version is None:
+        # Capability advertisement does not silently upgrade legacy payloads.
+        snapshot.pop("report_policy_version", None)
     snapshot.update(
         configuration_version=1, selection=selection, skill_revisions=skills,
         tavily_config_id=tavily_id,
     )
+    if report_policy_version is not None:
+        if report_policy_version != REPORT_POLICY_VERSION:
+            raise ConfigurationError("report_policy_version_unsupported")
+        snapshot["report_policy_version"] = REPORT_POLICY_VERSION
     if supports_research_budget and budget_enabled():
         snapshot["research_budget"] = profile_snapshot(requested_budget or "standard")
         from deep_research.usage_accounting import configured_usage_rates
@@ -360,6 +368,8 @@ def resolve_selection(value=None, *, supports_research_budget=True):
 def validate_snapshot(snapshot):
     if snapshot.get("configuration_version") != 1:
         raise ConfigurationError("configuration_version_unsupported")
+    if snapshot.get("report_policy_version") not in (None, REPORT_POLICY_VERSION):
+        raise ConfigurationError("report_policy_version_unsupported")
     selection = normalize_selection(snapshot["selection"])
     from deep_research.research_budget import profile_snapshot
     budget = snapshot.get("research_budget")

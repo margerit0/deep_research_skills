@@ -1,5 +1,13 @@
 # 星图工作台后端接口约定 · v1
 
+## 报告交付策略版本 2
+
+`GET /atlas/config` 返回 `report_policy_version: 2`，新提交应在请求顶层发送 `report_policy_version: 2`。服务端把该字段写入不可变受理配置，未知版本直接拒绝。省略字段的旧客户端继续沿用旧快照和旧审核契约，不会被静默升级。
+
+版本 2 的首稿在完整正文写入报告版本后立即交付。随后只发起一次整体轻量审阅，结果独立显示为 `review_strategy: "light"`，可包含 `light_issues`、`warnings` 和 `suggestions`。轻量审阅不产生逐条证明、严格发布门槛、补查或自动修订，审阅失败也不撤回已保存正文。研究范围限制继续单独展示，不能被审阅结果覆盖。
+
+版本 2 的 `recovery` 回执只允许 `retry_report_review` 或 `revise_report`。前者只重审已保存同稿，后者只执行一次整稿写作并对新稿执行一次整体轻量复查。恢复 POST 必须携带与回执一致的 `report_policy_version: 2`、`report_action` 和 `report_sha256`，重复请求沿同一受理身份对账。历史报告、父稿摘要、来源真实性、预算和权限校验继续适用。
+
 ## 研究预算与用量
 
 标准研究的模型目录通过 `catalog.research_budget_policy_version: 1`、`research_budget_profiles` 和 `default_research_budget_profile` 协商预算能力。每档含 `id`、`label`、`version`、`query_limit`、`summary_limit`、`supervisor_limit`、`source_target`；可附首轮委派、阶段查询分配与上下文字符限制。新研究只提交 `selection.research_budget_profile: quick | standard | deep`，默认标准，不发送任意额度或费率。未声明能力、旧服务和已绑定的发布流程不发送新字段。
@@ -259,7 +267,7 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 | `GET /atlas/threads/{thread_id}/submissions/{turn_id}`                                        | 对账受理、当前尝试、终态与恢复条件                  |
 | `POST /atlas/threads/{thread_id}/submissions/{turn_id}/recoveries/{attempt_id}`               | 显式恢复已验证的父检查点，或重试同一恢复受理        |
 
-标准工作台的审核返回无效 JSON 时，后端对同一审核步骤至多纠正两次，与补证遗漏字段共用格式额度。每次使用最近一次安全诊断并核对同一完整输入，首次读取、传输重试与纠正仍共享每步三次请求。最后一次审核仍为 `unavailable` 且仅有 `json_invalid` 时，已完成的受理也可返回 `recovery.allowed=true` 和 `reason=retry_report_review`。旧稿适用相同检查。只有原检查点、配置、研究任务与候选稿日志通过校验后才显示「重新核验」。点击后按原恢复接口分配新 run，不提交补证 URL，不重做检索。
+旧严格审核客户端的审核返回无效 JSON 时，后端对同一审核步骤至多纠正两次，与补证遗漏字段共用格式额度。版本 2 不进入这套逐条纠正路径。只有原检查点、配置、研究任务与候选稿日志通过校验后才显示「重新核验」。
 
 最后审核为 `unavailable` 且 `error_type=ReportReviewBudgetError` 时，也可在相同边界通过校验后返回 `recovery.allowed=true/reason=retry_report_review`，兼容缺少诊断字段的旧预算失败记录。显式重审从哈希匹配的已保存候选稿开始，使用新的有界审核额度，不重复检索、压缩或写作。原配置不匹配、候选稿缺失或任务未结束时仍拒绝恢复；重复恢复请求沿用同一 attempt/run，刷新不会启动审核。
 
@@ -271,7 +279,7 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 
 最后审核为 `unavailable/ReportReviewFormatError` 且 `diagnostics.validation_error_types=["empty_source_passage"]` 时，也在原配置、终态、任务、候选稿归属及哈希通过校验后返回 `recovery.allowed=true/reason=retry_report_review`。沿用原恢复接口和保存的修订稿，不重复检索、压缩或写作。空白行仍被拒绝；纠正最多两次，每次依据最新错误，已知位置的提示指出实际 Source 与空白行区间。未知诊断及本地证明身份错误继续拒绝。
 
-常规报告首份完整正文之后不自动语义修订，审核继续在原运行内完成，未通过或不可用不写入 `final_report`。若最新候选稿完成审核且被拒，具备审核意见、原文、已结束的任务和可验证的原配置与稿件，回执可返回 `recovery.allowed=true`、`reason=revise_report`。点击「修订报告」走同一恢复接口，使用 `kind=review`，不发送 `report_source_url`。`retry_report_review` 显示「重新核验」，只审同稿，被拒也不改写；`add_report_evidence` 显示「补充证据并核验」，明确必要时会修订。入口只提供当前回执允许的操作，点击前再核对边界；均沿用原配置、幂等身份与费用提示。刷新不会触发模型调用。
+旧严格审核客户端的首份完整正文之后不自动语义修订，未通过或不可用不写入 `final_report`。版本 2 使用上方的一次整体轻量审阅和显式整稿修订边界。入口只提供当前回执允许的操作，点击前再核对边界；均沿用原配置、幂等身份与费用提示。刷新不会触发模型调用。
 
 `retry_report_generation` 只在没有已确认完整正文时提供生成重试。浏览器已持有归属和摘要通过校验的完整副本时，隐藏过时的生成入口、保留原始回执，提示回读当前核验与恢复状态。
 

@@ -1464,6 +1464,8 @@ export function useLiveResearch(
         boundary.node !== displayed.recovery.node ||
         boundary.checkpoint_id !== displayed.recovery.checkpoint_id ||
         boundary.report_sha256 !== displayed.recovery.report_sha256 ||
+        (displayed.recovery.reason !== 'resume_research_tasks' &&
+          displayed.recovery.reason !== boundary.reason) ||
         (research.turns.at(-1)?.recoveryRequest && !existing) ||
         !reportRecoveryMatchesReading(
           receipt,
@@ -1476,13 +1478,18 @@ export function useLiveResearch(
         return
       }
       if (!existing && boundary.reason === 'add_report_evidence' && !reportSourceUrl) return
-      const recoveryRequest = existing ?? {
-        id: crypto.randomUUID(),
-        parentRunId: receipt.run_id,
-        checkpointId: boundary.checkpoint_id!,
-        node: boundary.node!,
+      const recoveryRequest = {
+        ...(existing ?? {
+          id: crypto.randomUUID(),
+          parentRunId: receipt.run_id,
+          checkpointId: boundary.checkpoint_id!,
+          node: boundary.node!,
+        }),
         ...(reportSourceUrl ? { reportSourceUrl } : {}),
         ...(boundary.report_sha256 ? { reportSha256: boundary.report_sha256 } : {}),
+        ...(boundary.reason === 'revise_report' || boundary.reason === 'retry_report_review' || boundary.reason === 'add_report_evidence'
+          ? { reportAction: boundary.reason }
+          : {}),
       }
       next = {
         ...next,

@@ -346,6 +346,12 @@ def _reference(ref, object_id, objects, archives, excluded, excluded_names=()):
 def _required_pairs(requirement):
     objects = requirement.get("object_ids") or [None]
     dimensions = requirement.get("dimensions") or [requirement.get("text", "")]
+    mapped = requirement.get("object_dimensions")
+    if isinstance(mapped, dict):
+        return {(object_id, dimension)
+                for object_id, values in mapped.items()
+                if object_id in objects
+                for dimension in (values if isinstance(values, list) else [])}
     return {(obj, dimension) for obj in objects for dimension in dimensions}
 
 

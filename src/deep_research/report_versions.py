@@ -62,7 +62,7 @@ def public_revision_advice(advice, report_sha256, claim_limit):
 
 def _public_review(review, report_sha256, claim_limit, report, research_id):
     """Strip private additions while preserving established readable feedback."""
-    fields = {"status", "passed", "writing_attempt_id", "claim_parser_version", "claim_context_version", "report_sha256",
+    fields = {"status", "passed", "review_strategy", "light_issues", "writing_attempt_id", "claim_parser_version", "claim_context_version", "report_sha256",
               "research_id", "run_id", "turn_id", "attempt_id", "issues", "issue_claim_ids", "warnings",
               "suggestions", "claim_locations", "verification_summary", "revision_progress", "issue_set",
               "issue_diagnostics", "repaired_claim_ids", "reused_claim_ids", "deferred_revision_claim_ids",

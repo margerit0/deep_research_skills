@@ -203,12 +203,19 @@ export function applySnapshot(
         values.report_attempt_id ===
           (expectedAttemptId ?? run.execution?.attempt_id ?? server.run_id) &&
         !!values.report_writing_attempt_id)
+    const readableVersion = (values.report_versions ?? []).find(
+      (version) =>
+        version.complete === true &&
+        typeof version.text === 'string' &&
+        version.text.trim() &&
+        version.research_id === run.id,
+    )
     next.report =
       values.report_research_id === run.id &&
       reportOwned &&
       !apiRunning &&
       ['succeeded', 'partial'].includes(values.research_status ?? '')
-        ? (values.final_report ?? '')
+        ? (values.final_report ?? readableVersion?.text ?? '')
         : ''
     next.reportIdentity =
       next.report && hasReportIdentity
@@ -247,7 +254,7 @@ export function applySnapshot(
       ),
     ]
     next.status = apiRunning ? 'running' : (values.research_status ?? 'failed')
-    if (next.status === 'succeeded' && !next.report.trim()) {
+    if (next.status === 'succeeded' && !next.report.trim() && !next.reportVersions?.length) {
       next.status = next.notes.length ? 'partial' : 'failed'
       next.errors = [
         ...next.errors,

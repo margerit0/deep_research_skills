@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { LiveResearch, LiveThread, ReportReview } from '../data/liveSchema'
+import type { LiveResearch, LiveThread, ReportReviewResult } from '../data/liveSchema'
 import { reportDigest } from '../data/reportDigest'
 import { reasons, reviewTimeouts } from '../data/activityEvents'
 import { ReviewProgress } from './ReviewProgress'
@@ -27,12 +27,14 @@ export function hasUnpublishedReview(research: LiveResearch) {
   )
 }
 
+type CompletedReview = Extract<ReportReviewResult, { status: 'completed'; passed: true }>
+
 function Feedback({
   warnings,
   suggestions,
   repaired_claim_ids: repaired,
   reused_claim_ids: reused,
-}: Pick<ReportReview, 'warnings' | 'suggestions' | 'repaired_claim_ids' | 'reused_claim_ids'>) {
+}: Pick<CompletedReview, 'warnings' | 'suggestions' | 'repaired_claim_ids' | 'reused_claim_ids'>) {
   return (
     <>
       {!!repaired?.length && (
@@ -65,7 +67,7 @@ function Feedback({
   )
 }
 
-function PublishedFeedback({ report, review }: { report: string; review: ReportReview }) {
+function PublishedFeedback({ report, review }: { report: string; review: CompletedReview }) {
   const [verified, setVerified] = useState<string>()
   useEffect(() => {
     let current = true
@@ -86,7 +88,11 @@ function PublishedFeedback({ report, review }: { report: string; review: ReportR
       aria-label="报告审核提示"
     >
       <h3>
-        {review.repaired_claim_ids?.length ? '报告已局部修订并发布' : '报告已发布，以下提示供参考'}
+        {'review_strategy' in review && review.review_strategy === 'light'
+          ? '报告已生成，以下为独立审阅提示'
+          : review.repaired_claim_ids?.length
+            ? '报告已局部修订并发布'
+            : '报告已发布，以下提示供参考'}
       </h3>
       <Feedback {...review} />
     </section>
@@ -102,11 +108,40 @@ export function ReportReviewNotice({
 }) {
   const delivery = useReportDelivery(research, thread)
   if (research.status === 'running') return <ReviewProgress research={research} />
-  if (delivery) return null
-  const published = research.reportReview
+  const result = research.reportReviewResult
+  const lightReview = result && 'review_strategy' in result && result.review_strategy === 'light' ? result : undefined
+  if (delivery && !lightReview) return null
+  const published =
+    research.reportReview ??
+    (result && result.status === 'completed' && result.passed === true ? result : undefined)
+  if (
+    delivery &&
+    lightReview &&
+    delivery.report.review?.writing_attempt_id === delivery.report.writingAttemptId
+  ) {
+    if (lightReview.status === 'completed' && lightReview.passed) {
+      return <PublishedFeedback key={lightReview.report_sha256} report={delivery.report.text} review={lightReview} />
+    }
+    if (lightReview.status === 'unavailable') {
+      return (
+        <section
+          className="cw-report-review-notice"
+          role="status"
+          data-testid="report-review-notice"
+          data-review-status="unavailable"
+          aria-label="独立审阅结果"
+        >
+          <h3>报告已生成，独立审阅暂不可用</h3>
+          <p>完整报告和研究范围限制仍可查看。可以按回执重新审阅同一稿。</p>
+        </section>
+      )
+    }
+  }
   if (
     research.report &&
     published &&
+    published.status === 'completed' &&
+    published.passed === true &&
     research.phase === 'complete' &&
     (research.status === 'succeeded' || research.status === 'partial') &&
     published.writing_attempt_id === research.reportIdentity?.writingAttemptId &&

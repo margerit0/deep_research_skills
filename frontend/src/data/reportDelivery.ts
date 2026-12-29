@@ -420,6 +420,9 @@ async function verify(
     warnings: review.warnings,
     suggestions: review.suggestions,
   }
+  // Light review is advisory only. It has no claim proof or verification
+  // spans, so keep its categories visible without manufacturing findings.
+  if ('review_strategy' in review && review.review_strategy === 'light') return value
   const offsets = [0]
   for (const point of report.text) offsets.push(offsets.at(-1)! + point.length)
   const positions = new Map<number, { start: number; end: number; text: string }>()
@@ -486,7 +489,38 @@ async function verify(
     value.verifiedIds = unique(summary.verified_ids)
     value.pendingIds = unique(summary.pending_ids)
   } else if (reliable && !summary) {
-    const support = review.passed ? review.source_support : review.verified_claim_support
+    const support = (
+      'source_support' in review ? review.source_support : review.verified_claim_support
+    ) as Array<{
+      claim_id: number
+      claim_sha256: string
+      group_sha256?: string
+      evidence: Array<{
+        url: string
+        body_sha256?: string
+        quote_sha256?: string
+        start?: number
+        end?: number
+      }>
+      task_replies?: Array<{ task_id: string; turn_id: string }>
+      scope_note?: boolean
+      scope_candidate?: boolean
+      scope_verification?: {
+        report_sha256: string
+        claim_step_sha256: string
+        claim_receipt_key: string
+        excerpt_step_sha256: string
+        excerpt_receipt_key: string
+      }
+      presentation_note?: boolean
+      presentation_verification?: {
+        report_sha256: string
+        claim_step_sha256: string
+        claim_receipt_key: string
+        excerpt_step_sha256: string
+        excerpt_receipt_key: string
+      }
+    }>
     // Missing proof metadata is unknown, not a zero score or an empty set.
     if (support) {
       const semantic = semanticTexts(report.text, review, positions)

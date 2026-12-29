@@ -32,6 +32,7 @@ from deep_research.source_evidence import (
 )
 from deep_research.run_configuration import (
     ConfigurationError,
+    REPORT_POLICY_VERSION,
     Selection,
     normalize_selection,
     resolve_selection,
@@ -65,6 +66,7 @@ class Submission(BaseModel):
     workflow_ref: WorkflowRef | None = None
     task_id: str | None = Field(default=None, min_length=1, max_length=128)
     scope: Operation | None = None
+    report_policy_version: int | None = Field(default=None, ge=1, le=2)
 
     @model_validator(mode="after")
     def check_operation(self):
@@ -76,7 +78,7 @@ class Submission(BaseModel):
 
     def payload(self):
         body = self.model_dump()
-        for key in ("selection", "workflow_ref", "task_id", "scope"):
+        for key in ("selection", "workflow_ref", "task_id", "scope", "report_policy_version"):
             if body[key] is None:
                 del body[key]
         if "selection" in body:
@@ -134,6 +136,8 @@ class Recovery(BaseModel):
     checkpoint_id: str
     report_source_url: str | None = Field(default=None, min_length=1, max_length=2048)
     report_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    report_policy_version: int | None = Field(default=None, ge=1, le=2)
+    report_action: str | None = Field(default=None, min_length=1, max_length=64)
 
     @field_validator("parent_run_id", "checkpoint_id")
     @classmethod
@@ -341,6 +345,37 @@ def report_write_boundary(record, attempt, snapshot, tasks):
 def report_review_boundary(record, attempt, snapshot, tasks):
     values = snapshot.values
     reviews = values.get("report_reviews") or []
+    if (values.get("effective_config") or {}).get("report_policy_version") == 2:
+        if (not completed_state(record, attempt, snapshot) or record.get("workflow_binding")
+                or not reviews or not values.get("report_versions")):
+            return None
+        review = reviews[-1]
+        if not isinstance(review, dict) or review.get("review_strategy") != "light":
+            return None
+        if any(
+            key in review and review[key] != expected
+            for key, expected in (("research_id", record["research_id"]),
+                                  ("turn_id", record["turn_id"]))
+        ):
+            return None
+        if review.get("status") == "unavailable":
+            reason = "retry_report_review"
+        elif review.get("status") == "completed" and (
+            review.get("warnings") or review.get("suggestions") or review.get("light_issues")
+        ):
+            reason = "revise_report"
+        else:
+            return None
+        report_sha = review.get("report_sha256") or (values.get("report_selection") or {}).get("action_report_sha256")
+        if not isinstance(report_sha, str):
+            return None
+        return {
+            "allowed": True,
+            "checkpoint_id": str(snapshot.config["configurable"]["checkpoint_id"]),
+            "node": "final_report_generation",
+            "reason": reason,
+            "report_sha256": report_sha,
+        }
     if (
         not completed_state(record, attempt, snapshot)
         or values.get("research_status") != "partial"
@@ -953,6 +988,13 @@ async def handle(request, operation):
                     continuing = body["research_id"] == snapshot.values.get(
                         "active_research_id"
                     )
+                    requested_policy = body.get("report_policy_version")
+                    if requested_policy is not None and requested_policy != REPORT_POLICY_VERSION:
+                        raise SubmissionConflict("report_policy_version_unsupported")
+                    if continuing and previous and requested_policy is not None:
+                        saved_policy = previous.get("report_policy_version")
+                        if saved_policy != requested_policy:
+                            raise SubmissionConflict("report_policy_version_locked")
                     if (
                         continuing
                         and previous
@@ -991,6 +1033,7 @@ async def handle(request, operation):
                             body.get("selection")
                             or (defaults.model_dump(mode="json") if defaults else None),
                             **({"supports_research_budget": False} if candidate else {}),
+                            report_policy_version=requested_policy,
                         )
                     record = store.accept(
                         thread_id,
@@ -1023,6 +1066,8 @@ async def handle(request, operation):
                         or prior["checkpoint_id"] != body["checkpoint_id"]
                         or prior_source != body.get("report_source_url")
                         or prior.get("report_sha256") != body.get("report_sha256")
+                        or prior.get("report_policy_version") != body.get("report_policy_version")
+                        or prior.get("report_action") != body.get("report_action")
                     ):
                         raise SubmissionConflict("recovery_payload_conflict")
                     if prior["run_id"] == record["attempts"][-1]["run_id"]:
@@ -1047,6 +1092,22 @@ async def handle(request, operation):
                     raise SubmissionConflict("recovery_checkpoint_changed")
                 if body.get("report_sha256") is not None and body["report_sha256"] != boundary.get("report_sha256"):
                     raise SubmissionConflict("recovery_report_changed")
+                is_report_action = boundary.get("reason") in {
+                    "revise_report", "retry_report_review", "add_report_evidence",
+                }
+                if body.get("report_policy_version") is not None or body.get("report_action") is not None:
+                    if body.get("report_policy_version") != REPORT_POLICY_VERSION or not is_report_action:
+                        raise SubmissionConflict("report_policy_version_unsupported")
+                    if body.get("report_action") != boundary.get("reason"):
+                        raise SubmissionConflict("report_action_mismatch")
+                    current_config = current.get("configuration") or {}
+                    if current_config.get("report_policy_version") != REPORT_POLICY_VERSION:
+                        raise SubmissionConflict("report_policy_version_locked")
+                elif is_report_action and (current.get("configuration") or {}).get("report_policy_version") == REPORT_POLICY_VERSION:
+                    # A v2 report action must be explicit. Legacy clients may
+                    # still read the receipt, but cannot obtain new write/review
+                    # authority by omitting the negotiated fields.
+                    raise SubmissionConflict("report_action_requires_policy_version")
                 source_url = body.get("report_source_url")
                 needs_source = boundary["reason"] == "add_report_evidence"
                 if bool(source_url) != needs_source:
@@ -1080,6 +1141,8 @@ async def handle(request, operation):
                     kind=recovery_kind or "resume",
                     supplemental_evidence=supplemental_evidence,
                     report_sha256=body.get("report_sha256"),
+                    report_policy_version=body.get("report_policy_version"),
+                    report_action=body.get("report_action"),
                 )
                 # Only a verified recovery request retires an orphaned running run.
                 if current["status"] == "interrupted":

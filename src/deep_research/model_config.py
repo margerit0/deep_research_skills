@@ -133,6 +133,9 @@ def public_model_config(*, include_catalog=True) -> dict:
         **({"report_event_replay_version": 1} if report_journal_path() is not None else {}),
         **({"research_event_replay_version": 1} if journal_path() is not None else {}),
         **({"submission_recovery_version": 1} if submissions_enabled() else {}),
+        # Versioned report delivery is capability-negotiated. Omitting the
+        # field remains the legacy client contract.
+        "report_policy_version": 2,
         "models": [dict(_model_snapshots[role]) for role in MODEL_ROLES if role in _model_snapshots],
         **({"configuration_version": 1, "catalog": catalog()} if include_catalog else {}),
     }
