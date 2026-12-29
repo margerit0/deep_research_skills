@@ -166,6 +166,17 @@ for (const width of [1440, 320]) {
     await page.setViewportSize({ width, height: 900 })
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const { fake, review, card } = await prepare(page)
+    const reportNode = page.locator('[data-flow-node="report"]')
+    await expect(reportNode).toHaveAttribute('data-status', 'partial')
+    await expect(reportNode.locator('.cw-node-state')).toHaveText('报告已生成')
+    await expect(reportNode.locator('.cw-node-verification')).toHaveText('有待核实内容')
+    await expect(reportNode).toHaveAccessibleName(
+      '最终报告，报告已生成，有待核实内容，查看节点详情',
+    )
+    await expect(page.locator('[data-flow-node="supervisor"]')).not.toHaveAttribute(
+      'data-report-state',
+      'generated',
+    )
     const verification = card.getByTestId('report-verification')
     await expect(verification).toContainText('已核验 1 项 · 待核实 2 项')
     await expect(verification.locator('details')).not.toHaveAttribute('open')
@@ -220,7 +231,36 @@ for (const state of ['checking', 'rejected', 'unavailable'] as const) {
     context,
   }) => {
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
-    const { fake, card } = await prepare(page, state)
+    const { fake, run, card } = await prepare(page, state)
+    const originalStatus = state === 'checking' ? 'running' : 'partial'
+    const verificationLabel = {
+      checking: '核验中',
+      rejected: '有待核实内容',
+      unavailable: '核验暂未完成',
+    }[state]
+    const reportNode = page.locator('[data-flow-node="report"]')
+    await expect(reportNode).toHaveAttribute('data-status', originalStatus)
+    await expect(reportNode).toHaveAttribute('data-report-state', 'generated')
+    await expect(reportNode.locator('.cw-node-state')).toHaveText('报告已生成')
+    await expect(reportNode.locator('.cw-node-verification')).toHaveText(verificationLabel)
+    await expect(reportNode).toHaveAccessibleName(
+      `最终报告，报告已生成，${verificationLabel}，查看节点详情`,
+    )
+    await reportNode.click()
+    const inspector = page.getByRole('region', { name: '节点检查器', exact: true })
+    await expect(inspector).toHaveAttribute('data-status', originalStatus)
+    await expect(inspector.locator('.cw-detail-status')).toHaveText('报告已生成')
+    await expect(inspector.locator('.cw-node-verification')).toHaveText(
+      `证据核验：${verificationLabel}`,
+    )
+    await expect(inspector).toContainText(
+      `节点执行结果：${state === 'checking' ? '执行中' : '部分完成'}`,
+    )
+    await inspector.getByRole('tab', { name: '输入 / 输出' }).click()
+    await expect(inspector.getByTestId('node-output')).toHaveText(markdown)
+    await expect(inspector.locator('.cw-payload-label').filter({ hasText: '输出' })).toContainText(
+      '报告已生成',
+    )
     await card.getByRole('button', { name: '复制 Markdown' }).click()
     const copied = (await page.evaluate(() => navigator.clipboard.readText())).replace(
       /\r\n/g,
@@ -241,6 +281,8 @@ for (const state of ['checking', 'rejected', 'unavailable'] as const) {
     }
     expect(fake.submissions).toHaveLength(1)
     expect(fake.runs).toHaveLength(1)
+    expect(fake.states.get(run.thread_id)?.research_status).toBe(originalStatus)
+    expect(fake.states.get(run.thread_id)?.final_report).toBe('')
   })
 }
 
@@ -371,6 +413,12 @@ for (const [name, text] of [
     await expect(page.getByRole('button', { name: '复制 Markdown', exact: true })).toHaveCount(0)
     await expect(page.getByRole('button', { name: '下载 Markdown', exact: true })).toHaveCount(0)
     await expect(page.getByTestId('live-status')).not.toContainText('报告已生成')
+    const reportNode = page.locator('[data-flow-node="report"]')
+    await expect(reportNode.locator('.cw-node-state')).toHaveText('部分完成')
+    await expect(reportNode).not.toHaveAttribute('data-report-state', 'generated')
+    await expect(reportNode.locator('.cw-node-verification')).toHaveCount(0)
+    await reportNode.click()
+    await expect(page.locator('#cw-inspector .cw-detail-status')).toHaveText('部分完成')
     const notice = page.getByTestId('report-review-notice')
     await expect(notice).toContainText('核验暂未完成')
     await expect(notice).not.toContainText('报告已生成')

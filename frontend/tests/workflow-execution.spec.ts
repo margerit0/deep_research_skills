@@ -179,6 +179,7 @@ async function backend(page: Page) {
     wrongSnapshot: false,
     wrongEvents: false,
     completed: true,
+    partialReport: false,
     researcherCount: 0,
   }
   const creations: string[] = []
@@ -274,9 +275,17 @@ async function backend(page: Page) {
         research_status: control.awaiting
           ? 'awaiting_input'
           : control.completed
-            ? 'succeeded'
+            ? control.partialReport
+              ? 'partial'
+              : 'succeeded'
             : 'running',
-        research_phase: control.awaiting ? 'clarify' : control.completed ? 'complete' : 'research',
+        research_phase: control.awaiting
+          ? 'clarify'
+          : control.partialReport
+            ? 'writing'
+            : control.completed
+              ? 'complete'
+              : 'research',
         effective_config: record.research.config,
         workflow_binding: binding,
         organized_notes: '整理后的材料',
@@ -303,6 +312,12 @@ async function backend(page: Page) {
     if (replay) {
       const record = [...records.values()].find((r) => r.receipt.run_id === replay[2])!
       let events = structuredClone(record.events)
+      if (control.partialReport)
+        events = events.map((event) =>
+          event.node_type === 'final_report_generation' && event.kind === 'completed'
+            ? { ...event, kind: 'partial' }
+            : event,
+        )
       if (control.awaiting) {
         events = events.slice(0, 4)
         events[3].kind = 'awaiting_input'
@@ -517,6 +532,41 @@ test('published version opens a new question draft and only sends after input', 
   await page.getByRole('button', { name: '刷新状态', exact: true }).click()
   expect(f.submissions).toHaveLength(1)
   expect(f.creations).toHaveLength(1)
+  expect(f.reads.filter((path) => /^POST .*\/runs/.test(path))).toEqual([])
+})
+
+test('published report delivery preserves a partial node and exposes the complete body in its inspector', async ({
+  page,
+}) => {
+  const f = await backend(page)
+  f.control.partialReport = true
+  await f.open()
+  await f.send()
+  const reportNode = page.locator('[data-flow-node="final_report_generation"]')
+  await expect(reportNode).toHaveAttribute('data-status', 'partial')
+  await expect(reportNode).toHaveAttribute('data-report-state', 'generated')
+  await expect(reportNode.locator('.cw-node-state')).toHaveText('报告已生成')
+  await expect(reportNode.locator('.cw-node-verification')).toHaveText('暂无核验记录')
+  await expect(reportNode).toHaveAccessibleName('最终报告，报告已生成，暂无核验记录，查看节点详情')
+  await expect(page.getByTestId('live-status')).toHaveAttribute('data-status', 'partial')
+  await expect(page.locator(`[data-flow-node="${f.notes}"]`)).not.toHaveAttribute(
+    'data-report-state',
+    'generated',
+  )
+  await reportNode.click()
+  const inspector = page.locator('#cw-inspector')
+  await expect(inspector).toHaveAttribute('data-status', 'partial')
+  await expect(inspector.locator('.cw-detail-status')).toHaveText('报告已生成')
+  await expect(inspector.locator('.cw-node-verification')).toHaveText('证据核验：暂无核验记录')
+  await expect(inspector).toContainText('节点执行结果：部分完成')
+  await inspector.getByRole('tab', { name: '输入 / 输出' }).click()
+  await expect(inspector.getByTestId('node-output')).toHaveText(
+    '# M3 浏览器测试报告\n\n已确认归属的报告。',
+  )
+  await page.reload()
+  await expect(reportNode.locator('.cw-node-state')).toHaveText('报告已生成')
+  await expect(reportNode).toHaveAttribute('data-status', 'partial')
+  expect(f.submissions).toHaveLength(1)
   expect(f.reads.filter((path) => /^POST .*\/runs/.test(path))).toEqual([])
 })
 

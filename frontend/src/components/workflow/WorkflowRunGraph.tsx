@@ -8,6 +8,7 @@ import { Inspector } from '../Inspector'
 import { StatusMark } from '../StatusMark'
 import './workflow-run.css'
 import { useReportDelivery } from '../../state/useReportDelivery'
+import { presentReportNode } from '../../data/reportPresentation'
 
 const RESEARCHERS_PER_GROUP = 20
 
@@ -49,28 +50,41 @@ function WorkflowRunGraphForTurn({ controller }: { controller: WorkspaceControll
         无法解析此研究的原发布流程，请重新读取版本。
       </aside>
     )
-  const button = (node: NodeDetail) => (
-    <button
-      type="button"
-      className="cw-node"
-      key={node.id}
-      data-flow-node={node.id}
-      data-status={node.status}
-      aria-pressed={selected.id === node.id}
-      aria-expanded={selected.id === node.id && state.inspectorOpen}
-      aria-controls="cw-inspector"
-      aria-label={`${node.title}，${node.caption}，查看节点详情`}
-      onClick={() => inspectNode(node.id)}
-    >
-      <span className="cw-row">
-        <Icon name={node.icon} />
-        <span className="cw-node-name">{node.title}</span>
-        <span className="cw-spacer" />
-        <StatusMark status={node.status} />
-      </span>
-      <span className="cw-node-state">{node.caption}</span>
-    </button>
-  )
+  const button = (node: NodeDetail) => {
+    const presentation = presentReportNode(node, delivery?.presentation)
+    const caption = presentation?.mainLabel ?? node.caption
+    return (
+      <button
+        type="button"
+        className="cw-node"
+        key={node.id}
+        data-flow-node={node.id}
+        data-status={node.status}
+        data-report-state={presentation ? 'generated' : undefined}
+        aria-pressed={selected.id === node.id}
+        aria-expanded={selected.id === node.id && state.inspectorOpen}
+        aria-controls="cw-inspector"
+        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}` : ''}，查看节点详情`}
+        onClick={() => inspectNode(node.id)}
+      >
+        <span className="cw-row">
+          <Icon name={node.icon} />
+          <span className="cw-node-name">{node.title}</span>
+          <span className="cw-spacer" />
+          <StatusMark status={node.status} />
+        </span>
+        <span className="cw-node-state">{caption}</span>
+        {presentation && (
+          <span
+            className="cw-node-verification"
+            data-verification-state={presentation.verificationState}
+          >
+            {presentation.verificationLabel}
+          </span>
+        )}
+      </button>
+    )
+  }
   const researcherGroups = () =>
     Array.from({ length: Math.ceil(researchers.length / RESEARCHERS_PER_GROUP) }, (_, group) => {
       const first = group * RESEARCHERS_PER_GROUP
@@ -180,6 +194,7 @@ function WorkflowRunGraphForTurn({ controller }: { controller: WorkspaceControll
         <Inspector
           controller={controller}
           node={selected}
+          delivery={delivery}
           onClose={() => {
             dispatch({ type: 'inspector', open: false })
             const group = groupFor(selected.id)

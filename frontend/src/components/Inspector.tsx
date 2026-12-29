@@ -4,6 +4,8 @@ import { modelName, statusText } from '../data/mock'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { Icon } from './Icon'
 import { ExecutionHistory } from './ExecutionHistory'
+import type { ReportDelivery } from '../state/useReportDelivery'
+import { presentReportNode } from '../data/reportPresentation'
 
 const tabs: { id: InspectorTab; label: string }[] = [
   { id: 'overview', label: '概览' },
@@ -14,14 +16,17 @@ export function Inspector({
   controller,
   node,
   run,
+  delivery,
   onClose,
 }: {
   controller: WorkspaceController
   node: NodeDetail
   run?: Run
+  delivery?: ReportDelivery
   onClose: () => void
 }) {
   const { state, dispatch, isLive, liveRun } = controller
+  const presentation = presentReportNode(node, delivery?.presentation)
   const actualMode = isLive || Boolean(controller.demo.recording)
   const recordedInterruption =
     Boolean(controller.demo.recording?.observationEnded) &&
@@ -49,6 +54,7 @@ export function Inspector({
       id="cw-inspector"
       className="cw-inspector"
       data-status={node.status}
+      data-report-state={presentation ? 'generated' : undefined}
       data-live={actualMode || undefined}
       aria-label="节点检查器"
       onKeyDown={(e) => {
@@ -63,7 +69,7 @@ export function Inspector({
         <span>节点检查器</span>
         <span className="cw-spacer" />
         <span className="cw-detail-status">
-          {recordedInterruption ? '记录中断' : statusText[node.status]}
+          {presentation?.mainLabel ?? (recordedInterruption ? '记录中断' : statusText[node.status])}
         </span>
         <button
           type="button"
@@ -83,6 +89,14 @@ export function Inspector({
           <div className="cw-detail-path">{node.path}</div>
         </div>
       </div>
+      {presentation && (
+        <p
+          className="cw-node-verification"
+          data-verification-state={presentation.verificationState}
+        >
+          证据核验：{presentation.verificationLabel}
+        </p>
+      )}
       <div className="cw-inspector-tabs" role="tablist" aria-label="节点详情视图">
         {tabs.map((tab, i) => (
           <button
@@ -125,6 +139,9 @@ export function Inspector({
         tabIndex={0}
       >
         <p className="cw-detail-description">{node.description}</p>
+        {presentation && (
+          <p className="cw-detail-description">节点执行结果：{statusText[node.status]}</p>
+        )}
         <dl className="cw-detail-stats">
           <div>
             <dt>执行模型</dt>
@@ -191,19 +208,21 @@ export function Inspector({
           输出
           <span className="cw-spacer" />
           <span>
-            {pending
-              ? '待执行'
-              : recordedInterruption
-                ? '未完成'
-                : node.status === 'completed'
-                  ? '已返回'
-                  : node.status === 'failed' || node.status === 'partial'
-                    ? '未完整返回'
-                    : '处理中'}
+            {presentation
+              ? presentation.mainLabel
+              : pending
+                ? '待执行'
+                : recordedInterruption
+                  ? '未完成'
+                  : node.status === 'completed'
+                    ? '已返回'
+                    : node.status === 'failed' || node.status === 'partial'
+                      ? '未完整返回'
+                      : '处理中'}
           </span>
         </div>
         <pre className="cw-payload" data-testid="node-output">
-          {node.output}
+          {presentation ? delivery?.report.text : node.output}
         </pre>
       </div>
       <div

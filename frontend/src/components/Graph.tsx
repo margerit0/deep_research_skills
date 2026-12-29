@@ -10,6 +10,7 @@ import { currentLiveNode, livePhaseText, liveStatusText } from '../data/live'
 import { currentResearcherNode } from '../data/researchEvents'
 import { WorkflowRunGraph } from './workflow/WorkflowRunGraph'
 import { useReportDelivery } from '../state/useReportDelivery'
+import { presentReportNode } from '../data/reportPresentation'
 
 interface Wire {
   d: string
@@ -100,41 +101,54 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
       ?.querySelector<HTMLButtonElement>(`[data-flow-node="${selected.id}"]`)
       ?.focus({ preventScroll: true })
   }
-  const nodeButton = (node: NodeDetail, variant = '') => (
-    <button
-      type="button"
-      key={node.id}
-      className={`cw-node ${variant}`}
-      data-flow-node={node.id}
-      data-status={node.status}
-      aria-label={`${node.title}，${node.caption}，查看节点详情`}
-      aria-pressed={node.id === selected.id}
-      aria-expanded={node.id === selected.id && state.inspectorOpen}
-      aria-controls="cw-inspector"
-      title={actualMode && node.researcher ? node.input : undefined}
-      onClick={() => inspectNode(node.id)}
-    >
-      {node.researcher ? (
-        <>
-          <span className="cw-row cw-between">
-            <span className="cw-node-tag">
-              研究员 {String(researchers.findIndex((n) => n.id === node.id) + 1).padStart(2, '0')}
+  const nodeButton = (node: NodeDetail, variant = '') => {
+    const presentation = presentReportNode(node, delivery?.presentation)
+    const caption = presentation?.mainLabel ?? node.caption
+    return (
+      <button
+        type="button"
+        key={node.id}
+        className={`cw-node ${variant}`}
+        data-flow-node={node.id}
+        data-status={node.status}
+        data-report-state={presentation ? 'generated' : undefined}
+        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}` : ''}，查看节点详情`}
+        aria-pressed={node.id === selected.id}
+        aria-expanded={node.id === selected.id && state.inspectorOpen}
+        aria-controls="cw-inspector"
+        title={actualMode && node.researcher ? node.input : undefined}
+        onClick={() => inspectNode(node.id)}
+      >
+        {node.researcher ? (
+          <>
+            <span className="cw-row cw-between">
+              <span className="cw-node-tag">
+                研究员 {String(researchers.findIndex((n) => n.id === node.id) + 1).padStart(2, '0')}
+              </span>
+              <StatusMark key={node.status} status={node.status} />
             </span>
+            <span className="cw-node-name">{node.shortTitle}</span>
+          </>
+        ) : (
+          <span className="cw-row">
+            {['supervisor', 'report'].includes(node.id) && <Icon name={node.icon} />}
+            <span className="cw-node-name">{node.title}</span>
+            <span className="cw-spacer" />
             <StatusMark key={node.status} status={node.status} />
           </span>
-          <span className="cw-node-name">{node.shortTitle}</span>
-        </>
-      ) : (
-        <span className="cw-row">
-          {['supervisor', 'report'].includes(node.id) && <Icon name={node.icon} />}
-          <span className="cw-node-name">{node.title}</span>
-          <span className="cw-spacer" />
-          <StatusMark key={node.status} status={node.status} />
-        </span>
-      )}
-      <span className="cw-node-state">{node.caption}</span>
-    </button>
-  )
+        )}
+        <span className="cw-node-state">{caption}</span>
+        {presentation && (
+          <span
+            className="cw-node-verification"
+            data-verification-state={presentation.verificationState}
+          >
+            {presentation.verificationLabel}
+          </span>
+        )}
+      </button>
+    )
+  }
   return (
     <aside
       ref={panel}
@@ -332,7 +346,13 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
         )}
       </div>
       {state.inspectorOpen ? (
-        <Inspector controller={controller} node={selected} run={run} onClose={closeInspector} />
+        <Inspector
+          controller={controller}
+          node={selected}
+          run={run}
+          delivery={delivery}
+          onClose={closeInspector}
+        />
       ) : (
         <button
           type="button"

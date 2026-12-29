@@ -1,5 +1,6 @@
 import type { LiveResearch } from './liveSchema'
 import type { ConfirmedReport } from './reportDelivery'
+import type { NodeDetail } from './schema'
 import { reasons, reviewTimeouts } from './activityEvents'
 
 export type VerificationState = 'checking' | 'passed' | 'pending' | 'unavailable' | 'unknown'
@@ -18,6 +19,15 @@ const verificationLabels: Record<VerificationState, string> = {
   pending: '有待核实内容',
   unavailable: '核验暂未完成',
   unknown: '暂无核验记录',
+}
+
+export function presentReportNode(
+  node: Pick<NodeDetail, 'backendId' | 'modelRole'>,
+  presentation?: ReportPresentation,
+) {
+  return node.backendId === 'final_report_generation' || node.modelRole === 'FINAL_REPORT'
+    ? presentation
+    : undefined
 }
 
 // Reading a complete manuscript does not change the run or its recovery boundary.

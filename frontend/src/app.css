@@ -334,6 +334,30 @@ button {
 #atlas-conversation-workspace [data-status='partial'] .cw-mini-state {
   color: var(--cw-warn);
 }
+#atlas-conversation-workspace .cw-node[data-report-state='generated'] .cw-node-state {
+  color: var(--cw-accent-text);
+}
+#atlas-conversation-workspace .cw-node-verification {
+  display: block;
+  margin: 4px 0 0;
+  color: var(--cw-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+#atlas-conversation-workspace .cw-node-verification[data-verification-state='checking'] {
+  color: var(--cw-accent-text);
+}
+#atlas-conversation-workspace .cw-node-verification[data-verification-state='passed'] {
+  color: var(--cw-good);
+}
+#atlas-conversation-workspace .cw-node-verification[data-verification-state='pending'],
+#atlas-conversation-workspace .cw-node-verification[data-verification-state='unavailable'] {
+  color: var(--cw-warn);
+}
+#atlas-conversation-workspace .cw-inspector[data-report-state='generated'] .cw-detail-status {
+  color: var(--cw-accent-text);
+  background: var(--cw-accent-soft);
+}
 #atlas-conversation-workspace .cw-backend-models {
   left: 8px;
   bottom: 56px;
