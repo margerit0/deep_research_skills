@@ -71,34 +71,3 @@
     min-height: 32px;
   }
 }
-#atlas-conversation-workspace .cw-report-versions {
-  margin-block: 4px 14px;
-  font-size: 12px;
-  overflow-wrap: anywhere;
-  label {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-  }
-  select {
-    max-width: 100%;
-    min-height: 36px;
-    padding: 4px 8px;
-    border: 1px solid var(--cw-line);
-    border-radius: 8px;
-    background: var(--cw-card);
-    color: var(--cw-text);
-  }
-  p {
-    line-height: 1.6;
-    margin: 8px 0;
-  }
-  details {
-    margin-top: 8px;
-  }
-  details > summary {
-    cursor: pointer;
-    min-height: 30px;
-  }
-}

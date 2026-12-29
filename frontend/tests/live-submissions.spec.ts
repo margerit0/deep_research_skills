@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import type {
   GraphValues,
@@ -878,7 +878,7 @@ test('usage: snapshots reject lower watermarks and another research without fill
   expect(mergeUsageSummary(current, stale, 'study-a', 'run-a')?.run_totals.input_tokens).toBeNull()
 })
 
-async function versionBackend(page: Page) {
+async function versionBackend(page: Page, single = false) {
   const fake = await managedBackend(page)
   await send(page)
   await expect.poll(() => fake.runs.length).toBe(1)
@@ -964,16 +964,16 @@ async function versionBackend(page: Page) {
     blocking_after: 21,
   }
   const versions: NonNullable<SubmissionReceipt['report_versions']> = [
-    previous,
+    ...(single ? [] : [previous]),
     { ...latest, revision_progress: progress },
   ]
   const selection = {
     version: 1 as const,
-    preferred_report_sha256: previous.report_sha256,
+    preferred_report_sha256: single ? latest.report_sha256 : previous.report_sha256,
     latest_report_sha256: latest.report_sha256,
     action_report_sha256: latest.report_sha256,
-    reason: 'comparison_unavailable',
-    stop_reason: 'needs_evidence',
+    reason: single ? 'first_complete_report' : 'comparison_unavailable',
+    stop_reason: single ? null : 'needs_evidence',
   }
   fake.publications.set(turn, { report_versions: versions, report_selection: selection })
   fake.control.revise = true
@@ -985,31 +985,75 @@ async function versionBackend(page: Page) {
       sources: [source],
       report_versions: versions,
       report_selection: selection,
-      report_reviews: [previous.review, latest.review],
+      report_reviews: single ? [latest.review] : [previous.review, latest.review],
     },
     'success',
   )
   await refresh(page)
-  await expect(page.getByTestId('live-report')).toContainText('默认保留稿')
+  await expect(page.getByTestId('live-report')).toContainText(single ? '最新尝试' : '默认保留稿')
   return { fake, previous, latest, versions, selection, run, turn }
 }
 
-for (const width of [1440, 320])
-  test(`versions: reading and exporting preserve the selected body's review at ${width}px`, async ({
+async function saveVersionScreenshot(panel: Locator, filename: string) {
+  const directory = process.env.ATLAS_UI_SCREENSHOT_DIR
+  if (!directory) return
+  // Saving the reading choice can remount the card during screenshot capture.
+  await expect(async () => {
+    await panel.screenshot({ path: `${directory}/${filename}`, animations: 'disabled' })
+  }).toPass({ timeout: 5000 })
+}
+
+for (const { width, theme } of [
+  { width: 1440, theme: 'light' },
+  { width: 320, theme: 'light' },
+  { width: 320, theme: 'dark' },
+] as const)
+  test(`versions: reading and exporting preserve the selected body's review at ${width}px in ${theme}`, async ({
     page,
   }) => {
     await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ colorScheme: theme })
     const { fake, previous, latest } = await versionBackend(page)
+    const card = page.getByTestId('live-report')
+    const panel = card.getByTestId('report-versions')
+    await expect(panel.getByRole('heading', { name: '报告版本', exact: true })).toBeVisible()
+    await expect(panel.locator('.cw-version-tag[data-tone="preferred"]')).toHaveText('默认保留')
+    await expect(panel.locator('.cw-version-tag[data-tone="readonly"]')).toBeVisible()
+    await expect(panel.locator('.cw-version-metrics')).toHaveCount(0)
+    await saveVersionScreenshot(panel, `report-version-card-${theme}-${width}-retained.png`)
     await expect(page.getByRole('button', { name: '修订报告', exact: true })).toHaveCount(0)
     await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
-    const card = page.getByTestId('live-report')
     await expect(card).toContainText('最新尝试')
     await expect(card).toContainText('已核验 68 项 · 待核实 18 项')
-    await card.getByTestId('revision-progress').locator('summary').click()
-    await expect(card).toContainText('实际修改 10 处 · 复用 50 项证明 · 未解决 18 项')
+    await expect(panel.locator('.cw-version-tag[data-tone="preferred"]')).toHaveCount(0)
+    await expect(panel.locator('.cw-version-tag[data-tone="readonly"]')).toHaveCount(0)
+    await expect(panel.locator('.cw-version-tags')).toHaveText('最新尝试')
+    for (const [metric, value] of [
+      ['modified', '10 处'],
+      ['reused', '50 项'],
+      ['pending', '18 项'],
+      ['deferred', '3 处'],
+    ]) {
+      const item = panel.locator(`[data-metric="${metric}"] dd`)
+      await expect(item).toBeVisible()
+      await expect(item).toHaveText(value)
+    }
+    const details = card.getByTestId('revision-progress')
+    await expect(details).not.toHaveAttribute('open', '')
+    await expect(panel.getByText(/^修改位置：/)).toBeHidden()
     await expect(card).toContainText('跨稿问题尚不可可靠比较')
+    await saveVersionScreenshot(panel, `report-version-card-${theme}-${width}-latest.png`)
+    await details.locator('summary').focus()
+    await expect(details.locator('summary')).toBeFocused()
+    await details.locator('summary').press('Enter')
+    await expect(details).toHaveAttribute('open', '')
+    await expect(panel.getByText(/^修改位置：/)).toBeVisible()
     await expect(card).not.toContainText('确认解决 2')
     await expect(card).toContainText('完整阻断：22 → 21')
+    await details.locator('summary').press('Space')
+    await expect(details).not.toHaveAttribute('open', '')
+    await expect(panel.getByText(/^修改位置：/)).toBeHidden()
+    await expect(panel.locator('[data-metric="pending"] dd')).toBeVisible()
     await expect(page.getByRole('button', { name: '修订报告', exact: true })).toBeVisible()
     const downloadPromise = page.waitForEvent('download')
     await card.getByRole('button', { name: '下载 Markdown' }).click()
@@ -1029,6 +1073,9 @@ for (const width of [1440, 320])
     await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(previous.report_sha256)
     await expect(card).toContainText('默认保留稿')
     await expect(card).toContainText('已核验 66 项 · 待核实 20 项')
+    await expect(panel.locator('.cw-version-metrics')).toHaveCount(0)
+    await expect(panel.locator('.cw-version-tag[data-tone="preferred"]')).toBeVisible()
+    await expect(panel.locator('.cw-version-tag[data-tone="readonly"]')).toBeVisible()
     await expect(page.getByRole('button', { name: '修订报告', exact: true })).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
       true,
@@ -1037,6 +1084,23 @@ for (const width of [1440, 320])
     expect(fake.posts).toHaveLength(1)
     expect(fake.recoveries).toHaveLength(0)
   })
+
+test('versions: a single complete manuscript keeps its revision summary without a selector', async ({
+  page,
+}) => {
+  const { fake } = await versionBackend(page, true)
+  const panel = page.getByTestId('report-versions')
+  await expect(panel.getByRole('heading', { name: '报告版本', exact: true })).toBeVisible()
+  await expect(panel.getByText('共 1 版', { exact: true })).toBeVisible()
+  await expect(panel.getByText('第 1 版', { exact: true })).toBeVisible()
+  await expect(panel.getByRole('combobox', { name: '阅读报告版本' })).toHaveCount(0)
+  await expect(panel.locator('.cw-version-tag[data-tone="preferred"]')).toHaveText('默认保留')
+  await expect(panel.locator('[data-metric="pending"] dd')).toHaveText('18 项')
+  await expect(panel.getByTestId('revision-progress')).not.toHaveAttribute('open', '')
+  expect(fake.runs).toHaveLength(1)
+  expect(fake.posts).toHaveLength(1)
+  expect(fake.recoveries).toHaveLength(0)
+})
 
 test('versions: explicit recovery submits the selected action hash', async ({ page }) => {
   const { fake, latest } = await versionBackend(page)
@@ -1097,9 +1161,11 @@ test('versions: unavailable verification never becomes zero unresolved issues', 
   await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
   const card = page.getByTestId('live-report')
   await expect(card).toContainText('核验暂未完成')
-  await card.getByTestId('revision-progress').locator('summary').click()
-  await expect(card).toContainText('未解决数量未确认')
-  await expect(card).not.toContainText('未解决 0 项')
+  const pending = card.getByTestId('report-versions').locator('[data-metric="pending"]')
+  await expect(pending).toBeVisible()
+  await expect(pending.locator('dd')).toHaveText('数量未确认')
+  await expect(pending.locator('strong')).toHaveCount(0)
+  await expect(card.getByTestId('revision-progress')).not.toHaveAttribute('open', '')
   expect(fake.recoveries).toHaveLength(0)
 })
 
