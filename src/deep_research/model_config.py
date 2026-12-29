@@ -192,6 +192,7 @@ def init_configured_chat_model(
             kwargs["http_client"] = ResponsesClient()
         if "http_async_client" not in kwargs:
             kwargs["http_async_client"] = AsyncResponsesClient()
+    kwargs["max_retries"] = 0
     if model_provider in {"openai", "xai"} and is_grok_name(model):
         kwargs["streaming"] = True
         kwargs["max_retries"] = 0  # Each application read owns its retry budget.

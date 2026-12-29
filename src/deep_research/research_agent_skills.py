@@ -11,6 +11,8 @@ skills 存放在 ``skills/*.md`` 中，由 ``skills_loader`` 在 import 时扫�
 import asyncio
 import json
 import logging
+import hashlib
+from contextlib import nullcontext
 
 from typing_extensions import Literal
 
@@ -34,7 +36,7 @@ from deep_research.model_transport import (
 from deep_research.run_configuration import selected_model
 from deep_research.research_events import emit_research_event
 from deep_research.research_budget import (
-    MAX_QUERIES, after_tools, budget_prompt, page_selection, query_count, stage,
+    MAX_QUERIES, after_tools, budget_prompt, known_source_count, page_selection, policy_for, query_count, query_operation, query_stage, stage,
 )
 from deep_research.research_tasks import pause_transient_read, save_search_progress
 from deep_research.research_requirements import (
@@ -54,6 +56,7 @@ from deep_research.state_research import (
 )
 from deep_research.utils import (
     InvalidTavilyQuery,
+    validate_tavily_query,
     get_today_str,
     tavily_search,
     think_tool,
@@ -219,9 +222,7 @@ def llm_call(state: ResearcherState):
     emit_research_event("model_started")
     try:
         selected = selected_model("RESEARCHER", model_with_tools, tools=tools)
-        response = invoke_with_stream_retry(
-            selected,
-            [
+        messages = [
                 SystemMessage(
                     content=research_agent_prompt_with_skills.format(
                         date=get_today_str(),
@@ -231,8 +232,15 @@ def llm_call(state: ResearcherState):
                     "不换词重复已解决的问题。证据足够时立即结束检索，说明仍无法核实的限制。"
                 )
             ]
-            + decision_messages(state["researcher_messages"]),
-        )
+        messages += decision_messages(state["researcher_messages"])
+        from deep_research.usage_accounting import operation_scope
+        history_key = hashlib.sha256(json.dumps([
+            {"type": message.type, "content": message_text(message.content),
+             "tool_calls": getattr(message, "tool_calls", None), "tool_call_id": getattr(message, "tool_call_id", None)}
+            for message in state["researcher_messages"]
+        ], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        with operation_scope("investigation", [state.get("budget_task_id"), history_key], phase="investigation"):
+            response = invoke_with_stream_retry(selected, messages)
     except Exception as exc:
         emit_research_event("model_failed")
         pause_transient_read(state, "decision", exc)
@@ -266,6 +274,7 @@ def tool_node(state: ResearcherState):
     confirmed = allowed_sources(merge_sources(state.get("sources", [])), constraints)
     limit, _ = stage(len(confirmed))
     count = query_count(state)
+    shared_policy = policy_for(state)
     for tc in tool_calls:
         name = tc["name"]
         if name == request_user_input.name:
@@ -279,8 +288,20 @@ def tool_node(state: ResearcherState):
         ):
             raise ValueError("Required Skills were not loaded before search")
         key = _search_key(tc["args"]) if name == "tavily_search" else None
+        step_key = (f"query:{state.get('budget_task_id') or state.get('research_topic', 'standalone')}:{tc['id']}:"
+                    + hashlib.sha256(key.encode()).hexdigest()) if key is not None else None
         if key in reusable:
             observation = reusable[key]
+            if shared_policy:
+                from deep_research.usage_accounting import record_local
+                record_local("search", step_key, outcome="cached")
+        elif key is not None and shared_policy and (
+            state.get("budget_context", {}).get("coverage_complete")
+            or known_source_count({**state, "sources": confirmed}) >= shared_policy["source_target"]
+        ) and not state.get("budget_context", {}).get("evidence_gap"):
+            tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
+                content="已有证据达到覆盖检查目标。新增查询必须对应已记录的具体限定、冲突或必读来源缺口；未执行该查询。"))
+            continue
         elif key is not None and (count >= MAX_QUERIES or len(confirmed) >= limit):
             tool_outputs.append(ToolMessage(
                 name=name, tool_call_id=tc["id"], status="error",
@@ -288,10 +309,42 @@ def tool_node(state: ResearcherState):
             ))
             continue
         else:
+            reservation = None
+            if key is not None:
+                try:
+                    validate_tavily_query(tc["args"].get("query", ""))
+                except InvalidTavilyQuery as exc:
+                    tool_outputs.append(ToolMessage(content=str(exc), name=name, tool_call_id=tc["id"], status="error"))
+                    continue
+                if shared_policy:
+                    from deep_research.usage_accounting import reserve_operation, settle_operation, release_operation, UsageBudgetExceeded
+                    try:
+                        reservation = reserve_operation("search", step_key, dimension="query", stage=query_stage(state))
+                    except UsageBudgetExceeded:
+                        tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
+                                                       content="共享研究额度暂不可确认，未执行该查询。已保留取得的材料。"))
+                        continue
+                    if reservation is None:
+                        tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
+                                                       content="共享研究额度缺少可信执行身份，未执行该查询。已保留取得的材料。"))
+                        continue
+                    if not reservation.allowed:
+                        restored = getattr(reservation, "result", None)
+                        if reservation.status == "completed" and isinstance(restored, str):
+                            tool_outputs.append(ToolMessage(content=restored, name=name, tool_call_id=tc["id"]))
+                        else:
+                            tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
+                                content="共享研究额度已用完或该查询已派发待对账，未重复执行。请核对现有证据与缺口。"))
+                        continue
+            execution = None
             try:
-                with capture_source_evidence() as captured:
+                from deep_research.usage_accounting import operation_scope
+                with capture_source_evidence() as captured, query_operation(reservation, step_key) as execution, (
+                    operation_scope("search", step_key, phase="search") if key is not None else nullcontext()
+                ):
                     if key is not None:
-                        count += 1
+                        if not shared_policy:
+                            count += 1
                         args = dict(tc["args"])
                         if "max_results" in args:
                             args["max_results"] = min(3, max(1, int(args["max_results"])))
@@ -300,8 +353,24 @@ def tool_node(state: ResearcherState):
                     else:
                         observation = _invoke_tool(name, tc["args"], constraints)
             except InvalidTavilyQuery as exc:
+                if reservation is not None and not execution["dispatched"]:
+                    release_operation(reservation)
                 tool_outputs.append(ToolMessage(content=str(exc), name=name, tool_call_id=tc["id"], status="error"))
                 continue
+            except Exception:
+                if reservation is not None:
+                    if execution and execution["dispatched"]:
+                        count += 1
+                        settle_operation(reservation, outcome="failed")
+                    else:
+                        release_operation(reservation)
+                raise
+            if reservation is not None:
+                if execution["dispatched"]:
+                    count += 1
+                    settle_operation(reservation, result=observation)
+                elif not execution["local"]:
+                    release_operation(reservation)
             evidence.extend(captured)
             returned = extract_search_sources(message_text(observation)) if key is not None else []
             if returned:
@@ -310,6 +379,10 @@ def tool_node(state: ResearcherState):
                 search_results[receipt_key] = observation
                 tool_ids[receipt_key] = tc["id"]
                 confirmed = allowed_sources(merge_sources(confirmed, returned), constraints)
+                save_search_progress(confirmed, merge_source_evidence(
+                    state.get("source_evidence", []), evidence, sources=confirmed,
+                ), dict(search_results), dict(tool_ids), count)
+            elif key is not None:
                 save_search_progress(confirmed, merge_source_evidence(
                     state.get("source_evidence", []), evidence, sources=confirmed,
                 ), dict(search_results), dict(tool_ids), count)
@@ -379,14 +452,19 @@ async def acompress_research(state: ResearcherState) -> dict:
         async def read_batch(messages):
             key = batch_id(messages)
             if key not in saved:
-                if compatible:
-                    response = await ainvoke_compression(selected, messages)
-                else:
-                    response = await asyncio.to_thread(invoke_with_stream_retry, selected, messages, compression=True)
+                from deep_research.usage_accounting import operation_scope
+                with operation_scope("compression", key, phase="compression"):
+                    if compatible:
+                        response = await ainvoke_compression(selected, messages)
+                    else:
+                        response = await asyncio.to_thread(invoke_with_stream_retry, selected, messages, compression=True)
                 note = message_text(response.content)
                 if not is_research_note(note):
                     raise IncompleteModelStream("Invalid compression note")
                 saved[key] = note
+            else:
+                from deep_research.usage_accounting import record_local
+                record_local("compression", [state.get("budget_task_id"), key], outcome="cached")
             return saved[key]
 
         async with asyncio.timeout(COMPRESSION_TOTAL if compatible else None):

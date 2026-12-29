@@ -14,13 +14,18 @@ from deep_research.model_transport import IncompleteModelStream
 
 
 def usage(value):
-    value = value or {}
-    incoming = value.get("prompt_tokens") or 0
-    outgoing = value.get("completion_tokens") or 0
+    if not isinstance(value, dict):
+        return None
+    from deep_research.usage_accounting import observe_usage
+    observe_usage({"usage": value})
+    incoming = value.get("prompt_tokens")
+    outgoing = value.get("completion_tokens")
+    if type(incoming) is not int or type(outgoing) is not int:
+        return None
     return {"input_tokens": incoming, "output_tokens": outgoing,
         "total_tokens": value.get("total_tokens") or incoming + outgoing,
-        "input_tokens_details": {"cached_tokens": (value.get("prompt_tokens_details") or {}).get("cached_tokens") or 0},
-        "output_tokens_details": {"reasoning_tokens": (value.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0}}
+        "input_tokens_details": {"cached_tokens": (value.get("prompt_tokens_details") or {}).get("cached_tokens")},
+        "output_tokens_details": {"reasoning_tokens": (value.get("completion_tokens_details") or {}).get("reasoning_tokens")}}
 
 
 def envelope(value, output, status="completed"):
@@ -96,6 +101,9 @@ class Events:
         if data == "[DONE]":
             return self.close() if self.chat else [(frame + "\n\n").encode()]
         value = json.loads(data)
+        from deep_research.usage_accounting import observe_usage
+        if isinstance(value, dict):
+            observe_usage(value.get("response", value))
         if self.chat is None:
             self.chat = isinstance(value, dict) and "choices" in value
         if not self.chat:

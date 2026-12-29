@@ -342,8 +342,9 @@ def test_invalid_remaining_plan_cannot_commit_a_prospective_pool(monkeypatch, mo
     state, draft, review, previous = remaining_case(monkeypatch, target=23 if mode == "new_target" else 2,
                                                    progress=mode != "no_progress")
     context = state["_report_review_context"]
-    with pytest.raises(full.RevisionStopped):
+    with pytest.raises(full.RevisionStopped) as stopped:
         next_revision(state, draft, review, previous=previous)
+    assert stopped.value.reason == ("no_progress" if mode == "no_progress" else "no_safe_targets")
     assert context.seconds == 1008 and context.revision_allocation is None
 
 
@@ -394,8 +395,9 @@ def test_full_rewrite_cannot_allocate_when_complete_cost_exceeds_the_hard_pool(m
     context = state["_report_review_context"]
     context.step_seconds = {step: [200, 200] for step in ("claim_review", "excerpt_review", "consistency_review")}
     complete_review(monkeypatch, state, draft, review, drafts=1, duration=200)
-    with pytest.raises(full.RevisionStopped):
+    with pytest.raises(full.RevisionStopped) as stopped:
         next_revision(state, draft, review)
+    assert stopped.value.reason == "review_budget"
     assert reservation(review)["pending_batches"] == 3
     assert reservation(review)["estimated_seconds"] == 1000
     assert context.seconds == 1008 and context.revision_allocation is None
@@ -443,9 +445,10 @@ def test_full_rewrite_second_draft_uses_the_original_shared_pool(monkeypatch):
     current = refusal(revised, issues=["全文篇幅需要调整"], issue_claim_ids=[0], review_budget={}, review_batches=3)
     context.elapsed = 1500
     complete_review(monkeypatch, state, revised, current, drafts=2, duration=20)
-    assert next_revision(state, revised, current, previous=review) is None
+    with pytest.raises(full.RevisionStopped):
+        next_revision(state, revised, current, previous=review)
     assert context.seconds == 1800 and context.revision_allocation == allocation
-    assert reservation(current)["pending_batches"] == 3
+    assert "revision_reservation" not in current["review_budget"]
     complete_review(monkeypatch, state, revised, current, drafts=3, duration=20)
     with pytest.raises(full.RevisionStopped):
         next_revision(state, revised, current)

@@ -10,6 +10,8 @@ import type {
 } from '../src/data/liveSchema'
 import { reportScope } from '../src/data/reportEvents'
 import { fakeLangGraph } from './langgraph-fixture'
+import type { UsageSummary } from '../src/data/researchUsage'
+import { mergeUsageSummary } from '../src/data/researchUsage'
 
 async function managedBackend(page: Page) {
   const fake = await fakeLangGraph(page)
@@ -26,6 +28,7 @@ async function managedBackend(page: Page) {
     recoverable: true,
     wrongIdentity: false,
     unavailable: false,
+    rejectRecoveryHash: false,
     node: 'final_report_generation' as 'final_report_generation' | 'clarify_with_user',
   }
   type Entry = {
@@ -43,6 +46,10 @@ async function managedBackend(page: Page) {
   const tasks = new Map<string, NonNullable<SubmissionReceipt['tasks']>>()
   const posts: { turn: string; body: unknown }[] = []
   const recoveries: { id: string; body: unknown }[] = []
+  const publications = new Map<
+    string,
+    Pick<SubmissionReceipt, 'usage_summary' | 'report_versions' | 'report_selection'>
+  >()
   const checkpoint = crypto.randomUUID()
   function receipt(entry: Entry): SubmissionReceipt {
     const last = entry.attempts.at(-1)!
@@ -93,9 +100,16 @@ async function managedBackend(page: Page) {
                   : 'model_call_may_repeat',
               node: control.node,
               checkpoint_id: checkpoint,
+              ...(publications.get(entry.turn)?.report_selection?.action_report_sha256
+                ? {
+                    report_sha256: publications.get(entry.turn)!.report_selection!
+                      .action_report_sha256!,
+                  }
+                : {}),
             }
           : { allowed: false, reason: 'unavailable' },
       run,
+      ...publications.get(entry.turn),
     }
   }
   await page.route(/\/api\/threads\/[^/]+\/state\/[^/]+$/, async (route) => {
@@ -127,6 +141,7 @@ async function managedBackend(page: Page) {
       const body = route.request().postDataJSON()
       if (recoveryId) {
         recoveries.push({ id: recoveryId, body })
+        if (control.rejectRecoveryHash) return reply({ reason: 'recovery_report_changed' }, 409)
         if (control.dropRecovery) return route.abort()
         if (!entry) return reply({}, 404)
         if (!entry.attempts.some((attempt) => attempt.attempt_id === recoveryId)) {
@@ -214,7 +229,7 @@ async function managedBackend(page: Page) {
       'running',
     )
   }
-  return { ...fake, control, posts, recoveries, interrupt, tasks }
+  return { ...fake, control, posts, recoveries, interrupt, tasks, publications }
 }
 
 const status = (page: Page) => page.getByTestId('live-status').last()
@@ -601,6 +616,521 @@ async function tavilyBackend(page: Page, available = true) {
   return fake
 }
 const tavilyButton = (page: Page) => page.getByRole('button', { name: '选择Tavily 供应商' })
+
+async function budgetBackend(page: Page) {
+  const fake = await configurable(page)
+  fake.config.catalog!.research_budget_policy_version = 1
+  fake.config.catalog!.default_research_budget_profile = 'standard'
+  fake.config.catalog!.research_budget_profiles = [
+    {
+      id: 'quick',
+      label: '快速',
+      query_limit: 12,
+      summary_limit: 10,
+      supervisor_limit: 3,
+      source_target: 20,
+    },
+    {
+      id: 'standard',
+      label: '标准',
+      query_limit: 24,
+      summary_limit: 24,
+      supervisor_limit: 4,
+      source_target: 45,
+    },
+    {
+      id: 'deep',
+      label: '深度',
+      query_limit: 40,
+      summary_limit: 50,
+      supervisor_limit: 6,
+      source_target: 80,
+    },
+  ].map((profile) => ({ ...profile, version: 1 })) as NonNullable<
+    NonNullable<typeof fake.config.catalog>['research_budget_profiles']
+  >
+  return fake
+}
+
+test('budget: standard is negotiated and displays hard limits at 320px', async ({ page }) => {
+  const fake = await budgetBackend(page)
+  await page.setViewportSize({ width: 320, height: 900 })
+  await page.goto('/')
+  await page.getByRole('button', { name: '查看后端模型' }).click()
+  await expect(page.getByRole('combobox', { name: '研究预算档位' })).toHaveValue('standard')
+  await expect(page.getByTestId('budget-profile-limits')).toContainText(
+    '24 次新查询、24 次摘要请求、4 轮',
+  )
+  await expect(page.getByTestId('budget-profile-limits')).toContainText('目标 45 个')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  )
+  await page.getByRole('combobox', { name: '研究预算档位' }).press('Escape')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('预算默认测试')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.posts.length).toBe(1)
+  expect(fake.posts[0].body).toMatchObject({ selection: { research_budget_profile: 'standard' } })
+  expect((fake.posts[0].body as { selection: object }).selection).not.toHaveProperty('query_limit')
+})
+
+test('budget: an accepted profile survives clarification, changed defaults and reload', async ({
+  page,
+}) => {
+  const fake = await budgetBackend(page)
+  await page.goto('/')
+  await page.getByRole('button', { name: '查看后端模型' }).click()
+  await page.getByRole('combobox', { name: '研究预算档位' }).selectOption('deep')
+  await page.getByRole('combobox', { name: '研究预算档位' }).press('Escape')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('按深度研究')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.runs.length).toBe(1)
+  fake.clarify()
+  await refresh(page)
+  await expect(status(page)).toHaveAttribute('data-status', 'awaiting_input')
+  fake.config.catalog!.default_research_budget_profile = 'quick'
+  await page.reload()
+  await page.getByRole('button', { name: '查看后端模型' }).click()
+  await expect(page.getByRole('combobox', { name: '研究预算档位' })).toHaveValue('deep')
+  await expect(page.getByRole('combobox', { name: '研究预算档位' })).toBeDisabled()
+  await page.getByRole('combobox', { name: '研究预算档位' }).press('Escape')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('继续原研究范围')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.posts.length).toBe(2)
+  expect(fake.posts[1].body).toMatchObject({ selection: { research_budget_profile: 'deep' } })
+})
+
+test('budget: an older service receives no budget field', async ({ page }) => {
+  const fake = await configurable(page)
+  await send(page)
+  await expect.poll(() => fake.posts.length).toBe(1)
+  expect((fake.posts[0].body as { selection: object }).selection).not.toHaveProperty(
+    'research_budget_profile',
+  )
+  await page.getByRole('button', { name: '查看后端模型' }).click()
+  await expect(page.getByRole('combobox', { name: '研究预算档位' })).toHaveCount(0)
+})
+
+test('budget: an unsupported policy version keeps existing controls without promising a profile', async ({
+  page,
+}) => {
+  const fake = await budgetBackend(page)
+  fake.config.catalog!.research_budget_policy_version = 2
+  await send(page)
+  await expect.poll(() => fake.posts.length).toBe(1)
+  expect((fake.posts[0].body as { selection: object }).selection).not.toHaveProperty(
+    'research_budget_profile',
+  )
+  await page.getByRole('button', { name: '查看后端模型' }).click()
+  await expect(page.getByRole('combobox', { name: '研究员模型', exact: true })).toBeVisible()
+  await expect(page.getByRole('combobox', { name: '研究预算档位' })).toHaveCount(0)
+})
+
+test('budget: a historical submission without a policy never acquires the upgraded default', async ({
+  page,
+}) => {
+  const fake = await configurable(page)
+  await send(page)
+  await expect.poll(() => fake.runs.length).toBe(1)
+  fake.clarify()
+  await refresh(page)
+  await expect(status(page)).toHaveAttribute('data-status', 'awaiting_input')
+  fake.config.catalog!.research_budget_policy_version = 1
+  fake.config.catalog!.default_research_budget_profile = 'standard'
+  fake.config.catalog!.research_budget_profiles = [
+    {
+      version: 1,
+      id: 'standard',
+      label: '标准',
+      query_limit: 24,
+      summary_limit: 24,
+      supervisor_limit: 4,
+      source_target: 45,
+    },
+  ]
+  await page.reload()
+  await page.getByRole('button', { name: '查看后端模型' }).click()
+  await expect(page.getByRole('combobox', { name: '研究员模型', exact: true })).toBeDisabled()
+  await expect(page.getByRole('combobox', { name: '研究预算档位' })).toHaveCount(0)
+  expect((await research(page)).config.research_budget).toBeUndefined()
+  expect((await research(page)).config.selection?.research_budget_profile).toBeUndefined()
+  expect(fake.posts).toHaveLength(1)
+})
+
+function usageFixture(researchId: string, runId: string, reviews = 20): UsageSummary {
+  const totals = {
+    model_requests: reviews + 1,
+    search_requests: 0,
+    new_queries: 0,
+    retries: 1,
+    corrections: 0,
+    fallbacks: 0,
+    local_reuse: 5,
+    original_reads: 0,
+    failed_requests: 1,
+    unknown_requests: 0,
+    input_tokens: 1000,
+    output_tokens: 200,
+    total_tokens: 1200,
+    cache_read_tokens: 400,
+    reasoning_tokens: 50,
+  }
+  const costs = {
+    actual: [],
+    estimated: [{ currency: 'TEST', amount: '2.4', requests: 1, rate_versions: ['fictional-v1'] }],
+    unknown_requests: reviews,
+  }
+  return {
+    version: 1,
+    as_of: 10,
+    research_id: researchId,
+    run_id: runId,
+    budget: {
+      version: 1,
+      profile: 'standard',
+      stage: 'cross_check',
+      query_limit: 24,
+      summary_limit: 24,
+      supervisor_limit: 4,
+      source_target: 45,
+      queries: { used: 24, reserved: 0, remaining: 0 },
+      summaries: { used: 20, reserved: 1, remaining: 3 },
+      supervisor: { used: 4, reserved: 0, remaining: 0 },
+      reason: 'query_limit',
+    },
+    run_totals: totals,
+    research_totals: {
+      ...totals,
+      model_requests: 196 + reviews + 1,
+      search_requests: 36,
+      new_queries: 36,
+    },
+    by_stage: [
+      { phase: 'revision', operation: 'review', totals: { ...totals, model_requests: reviews } },
+      { phase: 'revision', operation: 'writing', totals: { ...totals, model_requests: 1 } },
+    ],
+    coverage: {
+      complete: false,
+      requests_observed: reviews + 1,
+      token_complete_requests: 1,
+      token_incomplete_requests: reviews,
+      unknown_dispatches: 0,
+      hidden_retry_requests: 0,
+    },
+    costs: { run: structuredClone(costs), research: structuredClone(costs) },
+  }
+}
+
+for (const reviews of [20, 42])
+  test(`usage: revision ${reviews} counts stay separate from research totals and late actual cost`, async ({
+    page,
+  }) => {
+    const fake = await managedBackend(page)
+    await send(page)
+    await expect.poll(() => fake.runs.length).toBe(1)
+    const run = fake.runs[0]
+    const turn = String(run.metadata.atlas_turn_id)
+    const summary = usageFixture(String(run.metadata.atlas_research_id), run.run_id, reviews)
+    fake.publications.set(turn, { usage_summary: summary })
+    fake.change(
+      { research_status: 'partial', notes: ['保存的研究材料'], usage_summary: summary },
+      'success',
+    )
+    await refresh(page)
+    const panel = page.getByTestId('research-usage')
+    await panel.locator('summary').first().click()
+    await expect(
+      panel.locator('.cw-usage-totals').getByText(String(reviews + 1), { exact: true }),
+    ).toBeVisible()
+    await expect(panel).toContainText('TEST 2.4')
+    await expect(panel).toContainText('记录不全')
+    await expect(panel).toContainText('已知总 Token')
+    await expect(panel).toContainText('1,200')
+    await panel.getByRole('button', { name: '整项研究' }).click()
+    await expect(
+      panel.locator('.cw-usage-totals').getByText(String(196 + reviews + 1), { exact: true }),
+    ).toBeVisible()
+    const late = structuredClone(summary)
+    late.as_of = 11
+    late.costs.run.actual = [{ currency: 'TEST', amount: '2.1', requests: 1 }]
+    late.costs.run.estimated = []
+    fake.publications.set(turn, { usage_summary: late })
+    await refresh(page)
+    await panel.getByRole('button', { name: '本次运行' }).click()
+    await expect(panel).toContainText('TEST 2.1')
+    await expect(panel).not.toContainText('TEST 2.4')
+    await refresh(page)
+    await expect(
+      panel.locator('.cw-usage-totals').getByText(String(reviews + 1), { exact: true }),
+    ).toBeVisible()
+    expect(fake.runs).toHaveLength(1)
+    expect(fake.posts).toHaveLength(1)
+  })
+
+test('usage: snapshots reject lower watermarks and another research without filling unknown tokens', () => {
+  const current = usageFixture('study-a', 'run-a')
+  current.run_totals.input_tokens = null
+  const stale = { ...current, as_of: 9 }
+  const foreign = { ...current, as_of: 100, research_id: 'study-b' }
+  expect(mergeUsageSummary(current, stale, 'study-a', 'run-a')).toBe(current)
+  expect(mergeUsageSummary(current, foreign, 'study-a', 'run-a')).toBe(current)
+  expect(mergeUsageSummary(undefined, foreign, 'study-a', 'run-a')).toBeUndefined()
+  expect(mergeUsageSummary(current, stale, 'study-a', 'run-a')?.run_totals.input_tokens).toBeNull()
+})
+
+async function versionBackend(page: Page) {
+  const fake = await managedBackend(page)
+  await send(page)
+  await expect.poll(() => fake.runs.length).toBe(1)
+  const run = fake.runs[0]
+  const turn = String(run.metadata.atlas_turn_id)
+  const researchId = String(run.metadata.atlas_research_id)
+  const source = { title: '离线版本证据', url: 'https://example.com/version-evidence' }
+  const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+  const make = (changed: boolean) => {
+    const title = changed ? '最新尝试' : '默认保留稿'
+    const lines = Array.from(
+      { length: 86 },
+      (_, index) =>
+        `第 ${index + 1} 项保留用户方向和适用限定${changed && index < 10 ? '，已局部修改' : ''} [1]。`,
+    )
+    const text = `# ${title}\n\n${lines.join('\n\n')}\n\n## 来源\n\n[1] ${source.url}`
+    const pending = Array.from(
+      { length: changed ? 18 : 20 },
+      (_, index) => index + (changed ? 69 : 67),
+    )
+    const verified = Array.from({ length: changed ? 68 : 66 }, (_, index) => index + 1)
+    const globals = Array.from({ length: changed ? 3 : 2 }, (_, index) => ({
+      claim_id: 0,
+      message: `整稿条件 ${index + 1} 仍需核对`,
+    }))
+    const writing = crypto.randomUUID()
+    const review = {
+      status: 'completed' as const,
+      passed: false as const,
+      writing_attempt_id: writing,
+      report_sha256: hash(text),
+      claim_parser_version: 2,
+      claim_context_version: 1,
+      claim_locations: lines.map((line) => {
+        const start = text.indexOf(line)
+        return {
+          start: [...text.slice(0, start)].length,
+          end: [...text.slice(0, start + line.length)].length,
+          sha256: hash(line),
+        }
+      }),
+      issues: pending.slice(0, 12).map((id) => `第 ${id} 项条件尚待核实`),
+      issue_claim_ids: pending.slice(0, 12),
+      verification_summary: {
+        version: 1 as const,
+        eligible_ids: Array.from({ length: 86 }, (_, index) => index + 1),
+        verified_ids: verified,
+        pending_ids: pending,
+        findings: [
+          ...pending.map((id) => ({ claim_id: id, message: `第 ${id} 项条件尚待核实` })),
+          ...globals,
+        ],
+      },
+    }
+    return {
+      version_id: hash(text),
+      report_sha256: hash(text),
+      parent_report_sha256: null as string | null,
+      research_id: researchId,
+      run_id: run.run_id,
+      turn_id: turn,
+      attempt_id: turn,
+      writing_attempt_id: writing,
+      complete: true as const,
+      text,
+      review,
+    }
+  }
+  const previous = make(false),
+    latest = make(true)
+  latest.parent_report_sha256 = previous.report_sha256
+  const progress = {
+    version: 1 as const,
+    comparable: false,
+    modified_ids: Array.from({ length: 10 }, (_, index) => index + 1),
+    reused_ids: Array.from({ length: 50 }, (_, index) => index + 11),
+    pending_ids: Array.from({ length: 18 }, (_, index) => index + 69),
+    deferred_ids: [18, 68, 80],
+    resolved_issue_ids: [],
+    new_issue_ids: [],
+    unmatched_issue_ids: ['unmatched-condition'],
+    blocking_before: 22,
+    blocking_after: 21,
+  }
+  const versions: NonNullable<SubmissionReceipt['report_versions']> = [
+    previous,
+    { ...latest, revision_progress: progress },
+  ]
+  const selection = {
+    version: 1 as const,
+    preferred_report_sha256: previous.report_sha256,
+    latest_report_sha256: latest.report_sha256,
+    action_report_sha256: latest.report_sha256,
+    reason: 'comparison_unavailable',
+    stop_reason: 'needs_evidence',
+  }
+  fake.publications.set(turn, { report_versions: versions, report_selection: selection })
+  fake.control.revise = true
+  fake.change(
+    {
+      research_status: 'partial',
+      research_phase: 'writing',
+      notes: ['保留两个版本的研究笔记'],
+      sources: [source],
+      report_versions: versions,
+      report_selection: selection,
+      report_reviews: [previous.review, latest.review],
+    },
+    'success',
+  )
+  await refresh(page)
+  await expect(page.getByTestId('live-report')).toContainText('默认保留稿')
+  return { fake, previous, latest, versions, selection, run, turn }
+}
+
+for (const width of [1440, 320])
+  test(`versions: reading and exporting preserve the selected body's review at ${width}px`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 })
+    const { fake, previous, latest } = await versionBackend(page)
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toHaveCount(0)
+    await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+    const card = page.getByTestId('live-report')
+    await expect(card).toContainText('最新尝试')
+    await expect(card).toContainText('已核验 68 项 · 待核实 18 项')
+    await card.getByTestId('revision-progress').locator('summary').click()
+    await expect(card).toContainText('实际修改 10 处 · 复用 50 项证明 · 未解决 18 项')
+    await expect(card).toContainText('跨稿问题尚不可可靠比较')
+    await expect(card).not.toContainText('确认解决 2')
+    await expect(card).toContainText('完整阻断：22 → 21')
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toBeVisible()
+    const downloadPromise = page.waitForEvent('download')
+    await card.getByRole('button', { name: '下载 Markdown' }).click()
+    const download = await downloadPromise
+    const stream = await download.createReadStream()
+    let exported = ''
+    for await (const part of stream!) exported += part.toString()
+    expect(exported).toContain(latest.text)
+    expect(exported).toContain('核验提示')
+    expect(exported).not.toContain(previous.text)
+    await refresh(page)
+    await expect(card).toContainText('最新尝试')
+    await page.reload()
+    await expect(page.getByRole('combobox', { name: '阅读报告版本' })).toHaveValue(
+      latest.report_sha256,
+    )
+    await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(previous.report_sha256)
+    await expect(card).toContainText('默认保留稿')
+    await expect(card).toContainText('已核验 66 项 · 待核实 20 项')
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toHaveCount(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+      true,
+    )
+    expect(fake.runs).toHaveLength(1)
+    expect(fake.posts).toHaveLength(1)
+    expect(fake.recoveries).toHaveLength(0)
+  })
+
+test('versions: explicit recovery submits the selected action hash', async ({ page }) => {
+  const { fake, latest } = await versionBackend(page)
+  await page.getByRole('button', { name: '切换到可操作版本' }).click()
+  await page.getByRole('button', { name: '修订报告', exact: true }).click()
+  await expect.poll(() => fake.recoveries.length).toBe(1)
+  expect(fake.recoveries[0].body).toMatchObject({ report_sha256: latest.report_sha256 })
+  expect(fake.runs).toHaveLength(2)
+})
+
+test('versions: a backend preferred-version update keeps the manuscript already being read', async ({
+  page,
+}) => {
+  const { fake, previous, latest, versions, selection, turn } = await versionBackend(page)
+  await expect
+    .poll(async () => (await research(page)).selectedReportSha256)
+    .toBe(previous.report_sha256)
+  fake.publications.set(turn, {
+    report_versions: versions,
+    report_selection: {
+      ...selection,
+      preferred_report_sha256: latest.report_sha256,
+      reason: 'verified_improvement',
+    },
+  })
+  await refresh(page)
+  await expect(page.getByTestId('live-report')).toContainText('默认保留稿')
+  await expect(page.getByRole('combobox', { name: '阅读报告版本' })).toHaveValue(
+    previous.report_sha256,
+  )
+  expect(fake.recoveries).toHaveLength(0)
+})
+
+test('versions: unavailable verification never becomes zero unresolved issues', async ({
+  page,
+}) => {
+  const { fake, latest, versions, selection, turn } = await versionBackend(page)
+  const incomplete = versions.map((version) =>
+    version.report_sha256 !== latest.report_sha256
+      ? version
+      : {
+          ...version,
+          review: {
+            status: 'unavailable' as const,
+            writing_attempt_id: version.writing_attempt_id,
+            report_sha256: version.report_sha256,
+            error_type: 'ReportReviewBudgetError' as const,
+          },
+          revision_progress: {
+            ...version.revision_progress!,
+            pending_ids: [],
+            blocking_after: null,
+          },
+        },
+  )
+  fake.publications.set(turn, { report_versions: incomplete, report_selection: selection })
+  await refresh(page)
+  await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('核验暂未完成')
+  await card.getByTestId('revision-progress').locator('summary').click()
+  await expect(card).toContainText('未解决数量未确认')
+  await expect(card).not.toContainText('未解决 0 项')
+  expect(fake.recoveries).toHaveLength(0)
+})
+
+test('versions: a server-side parent race rejects the request without leaving a retrying write', async ({
+  page,
+}) => {
+  const { fake, latest } = await versionBackend(page)
+  await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+  fake.control.rejectRecoveryHash = true
+  await page.getByRole('button', { name: '修订报告', exact: true }).click()
+  await expect.poll(() => fake.recoveries.length).toBe(1)
+  await expect
+    .poll(async () => (await research(page)).turns.at(-1)?.recoveryRequest)
+    .toBeUndefined()
+  expect(fake.runs).toHaveLength(1)
+})
+
+test('versions: a second page changing the action parent only reconciles the stale click', async ({
+  page,
+}) => {
+  const { fake, latest, previous, turn, versions, selection } = await versionBackend(page)
+  await page.getByRole('combobox', { name: '阅读报告版本' }).selectOption(latest.report_sha256)
+  await expect(page.getByRole('button', { name: '修订报告', exact: true })).toBeVisible()
+  fake.publications.set(turn, {
+    report_versions: versions,
+    report_selection: { ...selection, action_report_sha256: previous.report_sha256 },
+  })
+  await page.getByRole('button', { name: '修订报告', exact: true }).click()
+  await expect(page.getByRole('button', { name: '修订报告', exact: true })).toHaveCount(0)
+  expect(fake.recoveries).toHaveLength(0)
+  expect(fake.runs).toHaveLength(1)
+})
 async function chooseTavily(page: Page, provider: 'official' | 'ivanli') {
   await tavilyButton(page).click()
   await page

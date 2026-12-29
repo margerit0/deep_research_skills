@@ -65,5 +65,21 @@ def synchronous_search_client(client):
     proxies = {**get_environ_proxies(client.base_url), **(client.proxies or {})}
     proxy = select_proxy(client.base_url, proxies)
     if proxy and urlsplit(proxy).scheme.lower() in {"socks5", "socks5h"}:
-        return _SocksTavilySearch(client, proxy)
-    return client
+        client = _SocksTavilySearch(client, proxy)
+    from deep_research.usage_accounting import usage_enabled
+    return _MeteredTavilySearch(client) if usage_enabled() else client
+
+
+class _MeteredTavilySearch:
+    def __init__(self, client):
+        self.client = client
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+    def search(self, *args, **kwargs):
+        from deep_research.usage_accounting import request_attempt
+        with request_attempt(messages=[args, kwargs], operation="search") as usage:
+            result = self.client.search(*args, **kwargs)
+            usage.observe(result)
+            return result

@@ -83,6 +83,7 @@ class Selection(BaseModel):
     models: dict[str, str]
     skills: SkillsSelection
     tavily_provider: Literal["official", "ivanli"] | None = None
+    research_budget_profile: Literal["quick", "standard", "deep"] | None = None
 
 
 def revision(value):
@@ -256,6 +257,8 @@ def catalog():
                 **{key: definition[key] for key in ("model", "provider", "max_tokens")},
             }
         )
+    from deep_research.research_budget import budget_catalog
+
     return {
         "models": entries,
         **({"balanced": profiles,
@@ -264,6 +267,7 @@ def catalog():
         "defaults": dict(_defaults),
         "skills": deepcopy(SKILLS_METADATA),
         "tavily_providers": tavily_catalog(),
+        **budget_catalog(),
     }
 
 
@@ -281,7 +285,7 @@ def normalize_selection(value):
     return value
 
 
-def resolve_selection(value=None):
+def resolve_selection(value=None, *, supports_research_budget=True):
     from deep_research.model_config import public_model_config
     from deep_research.skills_loader import SKILLS_METADATA, SKILLS_BODY
 
@@ -294,6 +298,10 @@ def resolve_selection(value=None):
             "skills": {"mode": "auto", "allowed": []},
         }
     )
+    from deep_research.research_budget import budget_enabled, profile_snapshot
+    requested_budget = selection.get("research_budget_profile")
+    if requested_budget is not None and (not budget_enabled() or not supports_research_budget):
+        raise ConfigurationError("research_budget_unsupported")
     if any(
         identifier not in {item["id"] for item in directory["models"]}
         for identifier in selection["models"].values()
@@ -327,6 +335,14 @@ def resolve_selection(value=None):
         configuration_version=1, selection=selection, skill_revisions=skills,
         tavily_config_id=tavily_id,
     )
+    if supports_research_budget and budget_enabled():
+        snapshot["research_budget"] = profile_snapshot(requested_budget or "standard")
+        from deep_research.usage_accounting import configured_usage_rates
+        if rates := configured_usage_rates():
+            prices = {"kind": "pricing", "rates": rates}
+            identifier = revision(prices)
+            archive(identifier, prices)
+            snapshot["research_budget"]["pricing_revision"] = identifier
     snapshot["models"] = [
         {
             "role": role,
@@ -345,6 +361,32 @@ def validate_snapshot(snapshot):
     if snapshot.get("configuration_version") != 1:
         raise ConfigurationError("configuration_version_unsupported")
     selection = normalize_selection(snapshot["selection"])
+    from deep_research.research_budget import profile_snapshot
+    budget = snapshot.get("research_budget")
+    if budget is not None:
+        if not isinstance(budget, dict) or budget.get("version") != 1:
+            raise ConfigurationError("research_budget_version_unsupported")
+        try:
+            expected_budget = profile_snapshot(budget.get("profile"))
+        except ValueError:
+            raise ConfigurationError("research_budget_snapshot_mismatch") from None
+        # A frozen policy remains valid when the entry point is disabled later.
+        # Prices are independently archived and may be absent.
+        actual_budget = {key: value for key, value in budget.items() if key != "pricing_revision"}
+        if actual_budget != expected_budget or (
+            selection.get("research_budget_profile") is not None
+            and selection["research_budget_profile"] != budget.get("profile")
+        ):
+            raise ConfigurationError("research_budget_snapshot_mismatch")
+        if "pricing_revision" in budget:
+            identifier = budget["pricing_revision"]
+            if not isinstance(identifier, str) or not identifier:
+                raise ConfigurationError("pricing_snapshot_mismatch")
+            prices = archive(identifier)
+            if prices.get("kind") != "pricing" or not isinstance(prices.get("rates"), list):
+                raise ConfigurationError("pricing_snapshot_mismatch")
+    elif selection.get("research_budget_profile") is not None:
+        raise ConfigurationError("research_budget_snapshot_mismatch")
     expected = [
         {
             "role": role,
@@ -393,18 +435,19 @@ def configuration_scope(snapshot):
 
 def configured_node(function):
     from deep_research.activity_events import capture_activity
+    from deep_research.usage_accounting import usage_scope
     if inspect.iscoroutinefunction(function):
 
         @wraps(function)
         async def async_node(state):
-            with configuration_scope(state.get("effective_config")), capture_activity(state, function.__name__):
+            with configuration_scope(state.get("effective_config")), capture_activity(state, function.__name__), usage_scope(state, function.__name__):
                 return await function(state)
 
         return async_node
 
     @wraps(function)
     def sync_node(state):
-        with configuration_scope(state.get("effective_config")), capture_activity(state, function.__name__):
+        with configuration_scope(state.get("effective_config")), capture_activity(state, function.__name__), usage_scope(state, function.__name__):
             return function(state)
 
     return sync_node
@@ -413,6 +456,17 @@ def configured_node(function):
 def active_model_revision(role):
     snapshot = _active.get()
     return (snapshot["selection"]["models"] if snapshot else _defaults).get(role)
+
+
+def active_tavily_revision():
+    snapshot = _active.get()
+    return snapshot.get("tavily_config_id") if snapshot else None
+
+
+def active_research_budget():
+    """Return the frozen policy without adding one to historical executions."""
+    snapshot = _active.get()
+    return deepcopy(snapshot.get("research_budget")) if snapshot else None
 
 
 def selected_tavily_client(fallback, *, asynchronous=False):

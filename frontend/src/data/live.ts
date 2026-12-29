@@ -6,6 +6,7 @@ import type { NodeDetail, NodeStatus } from './schema'
 import type { ServerRun } from '../api/langgraph'
 import { eventTimeline, getResearcherNodes, mergeResearchEvents } from './researchEvents'
 import { matchesWorkflowBinding, currentWorkflowNode, getWorkflowNodes } from './workflowRuntime'
+import { mergeUsageSummary } from './researchUsage'
 
 export const liveStatusText = {
   running: '运行中',
@@ -125,6 +126,14 @@ export function applySnapshot(
     ),
   }
   if (matches) {
+    if (values.report_versions !== undefined) next.reportVersions = values.report_versions
+    if (values.report_selection !== undefined) next.reportSelection = values.report_selection
+    next.usageSummary = mergeUsageSummary(
+      run.usageSummary,
+      values.usage_summary,
+      run.id,
+      server.run_id,
+    )
     next.config = values.effective_config ?? run.config
     next.phase = values.research_phase ?? run.phase
     const proposal = values.scoping
@@ -245,6 +254,9 @@ export function applySnapshot(
     ]
   }
   if (!matches && !apiRunning && !apiFailed) {
+    next.reportVersions = undefined
+    next.reportSelection = undefined
+    next.usageSummary = undefined
     next.status = 'failed'
     next.report = ''
     next.errors = [

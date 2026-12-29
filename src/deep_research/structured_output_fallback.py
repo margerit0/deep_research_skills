@@ -19,6 +19,8 @@ from pydantic import BaseModel, ValidationError
 
 from deep_research.call_retries import MAX_ATTEMPTS, RETRY_DELAYS, transient_read
 from deep_research.review_diagnostics import safe_provider_error
+from deep_research.usage_accounting import request_attempt, request_mode, observe_usage
+from deep_research.usage_accounting import install_sdk_dispatch_hooks, require_dispatch_metering
 from deep_research.model_transport import (
     TRANSIENT_STREAM_ERROR_CODES, IncompleteModelStream, complete_grok_message, invoke_with_stream_retry,
     is_grok_model, is_responses_model, retry_grok_read, retryable_model_read,
@@ -101,13 +103,16 @@ class _DecisionBudget:
         self.grok_json_models = models if models is not None else set()
         from deep_research.activity_events import CallStatus
         self.status = CallStatus("model", maximum)
+        self.model, self.prompt, self.mode = None, None, "native"
 
-    def read(self, request):
+    def read(self, request, *, mode=None):
         while self.attempts < self.maximum:
             self.attempts += 1
             try:
-                with self.status.reading():
-                    return request()
+                with self.status.reading(), request_mode(mode or self.mode), request_attempt(self.model, self.prompt) as usage:
+                    result = request()
+                    usage.observe(result)
+                    return result
             except Exception as exc:
                 if self.attempts == self.maximum or not (
                     _retryable_json_read(exc) or transient_read(exc)
@@ -243,6 +248,7 @@ def invoke_with_validated_output(model, schema: type[StructuredResponseT], promp
                                  **options) -> StructuredResponseT:
     """Opt into two feedback rounds within one transport budget per decision."""
     budget = _DecisionBudget()
+    budget.model = model
     initial = prompt + (
         "\n\n输出必须严格使用下列 JSON Schema 的字段、嵌套结构与取值。"
         "返回完整 JSON 对象，所有必填字段都须存在；没有内容的数组返回 []。"
@@ -251,6 +257,7 @@ def invoke_with_validated_output(model, schema: type[StructuredResponseT], promp
     feedback = []
     current = initial
     for correction in range(3):
+        budget.prompt, budget.mode = current, "correction" if correction else "native"
         try:
             result = invoke_with_structured_output_fallback(
                 model, schema, current, _budget=budget, **options
@@ -301,6 +308,7 @@ def _read_json_stream(response, *, assistant_text=False):
         last = payload
         if payload.get("usage") is not None:
             usage = payload["usage"]
+            observe_usage(payload)
         choices = payload.get("choices")
         if choices is not None and not isinstance(choices, list):
             raise StructuredOutputStreamError("invalid_choices", finish_reason=finish)
@@ -364,10 +372,12 @@ def _read_grok_decision(base, bound, schema, prompt, budget):
     params.update(messages=[{"role": "user", "content": prompt}], stream=True)
     params.setdefault("stream_options", {"include_usage": True})
     client = base.root_client.with_options(max_retries=0)
+    install_sdk_dispatch_hooks(client)
     native_format = type_to_response_format_param(schema)
     key = (base.model_name, base.root_client)
 
     def read():
+        require_dispatch_metering()
         fmt = {"type": "json_object"} if key in budget.grok_json_models else native_format
         if base.rate_limiter is not None:
             base.rate_limiter.acquire(blocking=True)
@@ -574,8 +584,11 @@ def invoke_with_responses_json_fallback(model, schema, prompt, *, _budget=None):
         schema, prompt, disable_thinking=False,
     ))]
     def read():
-        return fallback.invoke(messages)
-    response = _budget.read(read) if _budget else retry_grok_read(fallback, read)
+        response = fallback.invoke(messages)
+        observe_usage(response)
+        return response
+    with request_mode("fallback"):
+        response = _budget.read(read, mode="fallback") if _budget else retry_grok_read(fallback, read, messages=messages)
     return schema.model_validate_json(extract_message_text(response))
 
 
@@ -622,7 +635,7 @@ def invoke_with_raw_http_json_fallback(
     streaming = stream if stream is not None else getattr(base, "streaming", False) is True
     # A configured ChatOpenAI already owns transport, SDK retry limits, timeout,
     # and headers. Reuse it for streaming rather than dropping those settings.
-    client = base.root_client if streaming and isinstance(base, ChatOpenAI) else OpenAI(
+    client = base.root_client.with_options(max_retries=0) if streaming and isinstance(base, ChatOpenAI) else OpenAI(
         base_url=resolved_base_url, api_key=resolved_api_key or "EMPTY", max_retries=0,
     )
     if streaming and isinstance(base, ChatOpenAI) and (
@@ -630,6 +643,7 @@ def invoke_with_raw_http_json_fallback(
         or client.api_key != (resolved_api_key or "EMPTY")
     ):
         client = client.with_options(base_url=resolved_base_url, api_key=resolved_api_key or "EMPTY")
+    install_sdk_dispatch_hooks(client)
 
     max_attempts = 2 if disable_thinking else 1
 
@@ -653,6 +667,7 @@ def invoke_with_raw_http_json_fallback(
                 request_options["extra_body"] = {**(params.get("extra_body") or {}), **(extra_body or {})} or None
                 request_options["timeout"] = base.request_timeout if base.request_timeout is not None else client.timeout
             def read_json():
+                require_dispatch_metering()
                 if isinstance(base, ChatOpenAI) and base.rate_limiter is not None:
                     base.rate_limiter.acquire(blocking=True)
                 with client.chat.completions.with_streaming_response.create(
@@ -660,16 +675,21 @@ def invoke_with_raw_http_json_fallback(
                 ) as response:
                     return _read_json_stream(response)
 
-            response_dict = (_budget.read(read_json) if _budget else
-                             retry_grok_read(model, read_json, retryable=_retryable_json_read))
+            with request_mode("fallback"):
+                response_dict = (_budget.read(read_json, mode="fallback") if _budget else
+                                 retry_grok_read(model, read_json, retryable=_retryable_json_read, messages=request_messages))
         else:
             if isinstance(base, ChatOpenAI):
                 params = {**base._default_params, **bound_options}
                 if params.get("reasoning_effort") is not None:
                     request_options["reasoning_effort"] = params["reasoning_effort"]
             def read_raw():
-                return client.chat.completions.with_raw_response.create(**request_options)
-            raw_response = _budget.read(read_raw) if _budget else retry_grok_read(model, read_raw, retryable=lambda _: False)
+                require_dispatch_metering()
+                response = client.chat.completions.with_raw_response.create(**request_options)
+                observe_usage(json.loads(response.content.decode("utf-8")))
+                return response
+            with request_mode("fallback"):
+                raw_response = _budget.read(read_raw, mode="fallback") if _budget else retry_grok_read(model, read_raw, retryable=lambda _: False, messages=request_messages)
             response_dict = json.loads(raw_response.content.decode("utf-8"))
 
         choices = response_dict.get("choices")
@@ -737,6 +757,9 @@ def invoke_with_structured_output_fallback(
     _budget: _DecisionBudget | None = None,
 ) -> StructuredResponseT:
     """优先使用原生结构化输出，不可用时则从文本中解析 JSON。"""
+    from deep_research.model_transport import single_request_model, is_compatible_model
+    from deep_research.usage_accounting import UsageBudgetExceeded
+    model = single_request_model(model)
     resolved_base_url, api_key = model_connection(model, base_url, api_key)
     disable_thinking = should_disable_thinking_for_json_fallback(
         model,
@@ -769,15 +792,18 @@ def invoke_with_structured_output_fallback(
     )
     if not grok_scoping:
         native_options = {"method": native_method} if native_method else {}
-        if grok:
+        if grok or is_compatible_model(model):
             native_options["include_raw"] = True
         structured_output_model = model.with_structured_output(schema, **native_options)
 
     def read_native():
-        result = structured_output_model.invoke([HumanMessage(content=prompt)])
-        if not grok:
+        from deep_research.model_transport import invoke_measured
+        result = invoke_measured(structured_output_model, [HumanMessage(content=prompt)])
+        if not (grok or is_compatible_model(model)):
             return result
-        complete_grok_message(model, result["raw"])
+        observe_usage(result["raw"])
+        if grok:
+            complete_grok_message(model, result["raw"])
         if result["parsing_error"]:
             raise result["parsing_error"]
         if result["parsed"] is None:
@@ -789,9 +815,11 @@ def invoke_with_structured_output_fallback(
             return _read_grok_decision(base, bound, schema, prompt, _budget)
         return cast(
             StructuredResponseT,
-            _budget.read(read_native) if _budget else retry_grok_read(model, read_native),
+            _budget.read(read_native) if _budget else retry_grok_read(model, read_native, messages=prompt),
         )
     except Exception as exc:
+        if isinstance(exc, UsageBudgetExceeded):
+            raise
         if (_budget and not _allow_compatibility_fallback(exc, _budget)) or (grok and _grok_read_failed(exc)):
             raise
         if is_responses_model(model):
@@ -811,10 +839,12 @@ def invoke_with_structured_output_fallback(
             if _budget:
                 def read_text():
                     message = fallback_model.invoke(messages)
+                    observe_usage(message)
                     return complete_grok_message(fallback_model, message) if grok else message
 
-                return schema.model_validate_json(extract_message_text(_budget.read(read_text)))
-            raw_response = invoke_with_stream_retry(fallback_model, messages) if grok else retry_grok_read(fallback_model, lambda: fallback_model.invoke(messages))
+                return schema.model_validate_json(extract_message_text(_budget.read(read_text, mode="fallback")))
+            with request_mode("fallback"):
+                raw_response = invoke_with_stream_retry(fallback_model, messages) if grok else retry_grok_read(fallback_model, lambda: fallback_model.invoke(messages), messages=messages)
             raw_text = extract_message_text(raw_response)
             return schema.model_validate_json(extract_json_object(raw_text))
         except Exception as exc:

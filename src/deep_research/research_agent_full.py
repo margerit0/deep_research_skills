@@ -5,6 +5,7 @@ research_status and the active/report research identifiers before showing a repo
 """
 
 import asyncio
+from copy import deepcopy
 import hashlib
 import logging
 from uuid import uuid4
@@ -22,10 +23,12 @@ from deep_research.report_claims import (
     CLAIM_PARSER_VERSION, legacy_report_claims, parse_claims, report_claims, scope_candidates_to_recheck,
 )
 from deep_research.report_coverage import reconcile_coverage
+from deep_research.report_versions import keep_report_version, report_version_state, stop_report_versions
+from deep_research.research_budget import bounded_writing_notes, confirmed_directions
 from deep_research.report_scope import SCOPE_REVIEW_VERSION
 from deep_research.report_repair import (
     InvalidClaimRepair, can_allocate_revision_budget, can_verify_revision, has_revision_progress, plan_claim_revision,
-    plan_remaining_revision,
+    plan_remaining_revision, plan_citation_revision,
 )
 from deep_research.research_tasks import accepted_task_id, capture_tasks, report_task_replies
 from deep_research.research_agent_scope import (
@@ -161,6 +164,8 @@ def prepare_research(state: AgentState) -> Command:
         "sources": [],
         "source_evidence": [],
         "report_reviews": [],
+        "report_versions": [],
+        "report_selection": {},
         "research_events": [],
     }
     if not same_research:
@@ -277,6 +282,9 @@ async def supervisor_subgraph(state: AgentState) -> Command:
                     "research_brief": state["research_brief"],
                     "user_requirements": state.get("user_requirements", ""),
                     "research_constraints": constraints_for(state),
+                    "effective_config": state.get("effective_config"),
+                    "coverage_requirements": confirmed_directions(state),
+                    "scoping": state.get("scoping"),
                     "notes": [],
                     "raw_notes": [],
                     "sources": [],
@@ -317,6 +325,7 @@ async def supervisor_subgraph(state: AgentState) -> Command:
             sources=allowed_sources(result.get("sources", []), constraints_for(state))),
         "research_errors": result.get("research_errors", []),
         "supervisor_status": result.get("supervisor_status", "failed"),
+        "research_coverage": result.get("research_coverage", {}),
     }
     if update["supervisor_status"] == "awaiting_input":
         # Preserve the input used to reconstruct the supervisor's saved rounds.
@@ -362,8 +371,10 @@ async def final_report_generation(state: AgentState):
         )
     if organized is not None:
         notes = [organized]
+    notes = bounded_writing_notes(state, notes)
     errors = list(state.get("research_errors", []))
     reviews = []
+    report_state = dict(state)
     review_context = ReportReviewContext()
     if not state.get("sources"):
         errors.append(
@@ -376,7 +387,7 @@ async def final_report_generation(state: AgentState):
     try:
         task_replies = report_task_replies(state)
         report_state = {**state, "_report_task_replies": task_replies, "_report_review_context": review_context,
-                        "_writer_ranges": []}
+                        "_writer_ranges": [], "coverage_requirements": confirmed_directions(state)}
         evidence = state.get("source_evidence", [])
         complete_evidence = bool(evidence) and all(
             item["body_kind"] == "raw_content" and not item["truncated"] for item in evidence
@@ -461,8 +472,10 @@ async def final_report_generation(state: AgentState):
                     **({"revision_of_report_sha256": reviews[-1]["report_sha256"]} if repair and reviews else {}),
                     **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewBudgetError, ReportReviewFormatError, ReportReviewRequestError, InvalidClaimRepair)) else {}),
                 }))
+                reviews[-1] = retain_candidate(report_state, candidate, reviews[-1], writing_attempt_id)
                 raise
             reviews.append(review_record(candidate, writing_attempt_id, {"status": "completed", **decision}))
+            reviews[-1] = retain_candidate(report_state, candidate, reviews[-1], writing_attempt_id)
             if decision["passed"]:
                 if not report_citations_within_sources(
                         candidate, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
@@ -485,11 +498,15 @@ async def final_report_generation(state: AgentState):
         generation_failed = isinstance(exc, ReportGenerationError)
         cause = exc.__cause__ if generation_failed else None
         _log_report_failure(cause or exc)
+        report_state.update(stop_report_versions(report_state,
+            unavailable_review_reason(reviews[-1]) if reviews and reviews[-1].get("status") == "unavailable"
+            else unactionable_revision_reason(reviews[-1]) if reviews else "writing_failed"))
         return {
             "research_status": "partial",
             "final_report": "",
             "report_research_id": "",
             "report_reviews": reviews,
+            **report_version_state(report_state),
             "research_errors": [
                 *errors,
                 research_error(
@@ -500,11 +517,82 @@ async def final_report_generation(state: AgentState):
                 ),
             ],
         }
-    return complete_report(state, report, report_identity, reviews, errors)
+    if not reviews:
+        record = review_record(report, report_identity["report_writing_attempt_id"], {"status": "unavailable"})
+        retain_candidate(report_state, report, record, report_identity["report_writing_attempt_id"], identity=report_identity)
+    return complete_report(report_state, report, report_identity, reviews, errors)
 
 
 class RevisionStopped(ValueError):
     """Keep the last completed decision when another write cannot be justified."""
+
+    def __init__(self, message, *, reason=None):
+        super().__init__(message)
+        self._reason = reason
+
+    @property
+    def reason(self):
+        return self._reason or {
+            "No completed rejected draft to revise": "review_unavailable",
+            "No verifiable remaining local edit": "no_safe_targets",
+            "Report revision stopped without progress": "no_progress",
+            "Insufficient budget to verify another draft": "review_budget",
+            "No safely authorized edit or necessary full revision": "no_safe_targets",
+        }.get(str(self), "no_safe_targets")
+
+
+def unavailable_review_reason(review):
+    """Keep a real review allowance failure distinct from unavailable verification."""
+    return "review_budget" if review.get("error_type") == "ReportReviewBudgetError" else "review_unavailable"
+
+
+def unactionable_revision_reason(review):
+    """Explain an already refused plan without granting targets or requesting a model."""
+    issue_set = review.get("issue_set")
+    if (not isinstance(issue_set, dict) or issue_set.get("version") != 1 or issue_set.get("complete") is not True
+            or issue_set.get("report_sha256") != review.get("report_sha256")
+            or not isinstance(issue_set.get("issues"), list)):
+        return "no_safe_targets"
+    issues = [row for row in issue_set["issues"] if isinstance(row, dict)]
+    if any(row.get("type") == "citation" or row.get("strategy") == "repair_citation" for row in issues):
+        return "needs_citation_change"
+    if any(row.get("location") == "uncertain" or row.get("ambiguous") is True for row in issues):
+        return "ambiguous_location"
+    if (any(row.get("type") in {"evidence_missing", "excerpt"}
+            or row.get("strategy") in {"supplement", "recheck_archive"} for row in issues)
+            or review.get("evidence_gaps") or review.get("rejected_source_support")):
+        return "needs_evidence"
+    return "no_safe_targets"
+
+
+def retain_candidate(state, report, review, writing_attempt_id, *, identity=None, parent_sha256=None, edited_ids=()):
+    """Save only a writer-finished body with its own latest review."""
+    owned = deepcopy(review)
+    from langgraph.config import get_config
+    try:
+        config = atlas_run_config() or get_config()
+    except RuntimeError:
+        config = {}
+    if identity is None:
+        configurable = config.get("configurable", {})
+        identity = {"report_run_id": str(configurable.get("run_id") or ""),
+                    "report_turn_id": state.get("active_turn_id", ""),
+                    "report_attempt_id": str(config.get("metadata", {}).get("atlas_attempt_id") or
+                                             configurable.get("run_id") or ""),
+                    "report_writing_attempt_id": writing_attempt_id}
+    identity = {**identity, "thread_id": identity.get("thread_id") or config.get("configurable", {}).get("thread_id", "")}
+    owned.update(research_id=state.get("active_research_id", ""),
+                  run_id=identity.get("report_run_id", ""),
+                  turn_id=identity.get("report_turn_id", state.get("active_turn_id", "")),
+                  attempt_id=identity.get("report_attempt_id", ""))
+    update = keep_report_version(state, report, owned, identity, parent_sha256=parent_sha256, edited_ids=edited_ids)
+    state.update(update)
+    version = next((row for row in update["report_versions"] if row["report_sha256"] == owned["report_sha256"]), None)
+    if version and version.get("revision_progress"):
+        owned["revision_progress"] = version["revision_progress"]
+        if version["review"].get("issue_set"):
+            owned["issue_set"] = version["review"]["issue_set"]
+    return owned
 
 
 def next_revision(state, candidate, review, *, previous=None):
@@ -518,11 +606,25 @@ def next_revision(state, candidate, review, *, previous=None):
         if earlier:
             repair = plan_remaining_revision(state, candidate, review, previous, earlier)
             if not repair:
-                raise RevisionStopped("No verifiable remaining local edit")
+                reason = unactionable_revision_reason(review) if has_revision_progress(review, previous) else "no_progress"
+                if reason == "no_safe_targets":
+                    context = state["_report_review_context"]
+                    batches = max(context.batches, review.get("review_batches", 0))
+                    reads = 2 * batches + 1 if batches else 1 + int(not context.excerpts_reviewed)
+                    reads += int(bool(state.get("source_evidence") and context.conditions is None
+                                      and not context.previous_conditions))
+                    if not context.can_review(reads):
+                        reason = "review_budget"
+                raise RevisionStopped("No verifiable remaining local edit", reason=reason)
         elif not has_revision_progress(review, previous):
             raise RevisionStopped("Report revision stopped without progress")
+        else:
+            raise RevisionStopped("No verifiable remaining local edit")
     if repair is None:
-        repair = plan_claim_revision(state, candidate, review)
+        repair = plan_citation_revision(state, candidate, review) or plan_claim_revision(state, candidate, review)
+    if repair is None and not necessary_full_revision(state, candidate, review):
+        raise RevisionStopped("No safely authorized edit or necessary full revision",
+                              reason=unactionable_revision_reason(review))
     if not can_verify_revision(state, candidate, review, repair, prospective=True):
         raise RevisionStopped("Insufficient budget to verify another draft")
     context = state["_report_review_context"]
@@ -531,6 +633,27 @@ def next_revision(state, candidate, review, *, previous=None):
         if isinstance(review.get("review_budget"), dict):
             review["review_budget"]["revision_allocation"] = dict(context.revision_allocation)
     return repair
+
+
+def necessary_full_revision(state, candidate, review):
+    """A missing local plan is not permission to rewrite the whole report."""
+    if (review.get("status") != "completed" or review.get("passed") is not False
+            or review.get("report_sha256") != hashlib.sha256(candidate.encode()).hexdigest()):
+        return False
+    if approximate_report_length(state) is not None and review.get("body_han_bounds"):
+        lower, upper = review["body_han_bounds"]
+        count = review.get("body_han_count")
+        if type(count) is int and not lower <= count <= upper:
+            return True
+    import re
+    structured = any(row.get("location") == "global" and row.get("type") == "global"
+               and re.search(r"全文|整稿|结构|篇幅|汉字", row.get("reason", ""))
+               for row in (review.get("issue_set") or {}).get("issues", []))
+    ids, issues = review.get("issue_claim_ids"), review.get("issues", [])
+    legacy = (not review.get("issue_set") and isinstance(ids, list) and len(ids) == len(issues)
+              and bool(ids) and all(type(number) is int and number == 0 for number in ids)
+              and any(re.search(r"全文|整稿|结构|篇幅|汉字", message) for message in issues))
+    return bool(structured or legacy)
 
 
 def targeted_revision(state, candidate, decision):
@@ -603,6 +726,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
     recorder.start()
     published = False
     draft_complete = False
+    writer_requests = 0
     reviews = list(state["report_reviews"])
     context = ReportReviewContext()
     original_sha = previous.get("revision_of_report_sha256") or previous["report_sha256"]
@@ -616,6 +740,9 @@ async def retry_report_review(state, thread_id, parent, attempt):
         and not (previous.get("rejected_source_support")
                  and can_complete_release_excerpts(candidate, state, previous["rejected_source_support"]))
     )
+    accepted_action = (atlas_run_config() or {}).get("metadata", {}).get("atlas_report_action")
+    if accepted_action is not None and accepted_action != "revise_report":
+        manual = False
     # A legacy number can now identify a different table cell or sentence.
     # Preserve the old decision for history but never use it to pick edit targets.
     reparse = bool(manual and (
@@ -633,10 +760,15 @@ async def retry_report_review(state, thread_id, parent, attempt):
     steps = report_review_step_store(state, candidate)
     report_state = {
         **state,
+        "coverage_requirements": confirmed_directions(state),
         "_report_task_replies": report_task_replies(state),
         "_report_review_context": context,
         "_writer_ranges": previous.get("writer_ranges", []),
     }
+    retain_candidate(report_state, candidate, previous, previous["writing_attempt_id"], identity={
+        "report_run_id": parent["run_id"], "report_turn_id": state.get("active_turn_id", ""),
+        "report_attempt_id": parent["attempt_id"],
+    })
     if not manual and not correction_for_revision and not attempt.get("supplemental_evidence"):
         restored = restore_claim_revision(report_state, thread_id, parent, candidate)
         if restored:
@@ -685,6 +817,11 @@ async def retry_report_review(state, thread_id, parent, attempt):
             **({"revision_of_report_sha256": original_sha,
                 "required_supplemental_correction": correction} if correction else {}),
         }))
+        reviews[-1] = retain_candidate(report_state, report, reviews[-1], recorder.writing_attempt_id, identity={
+            "report_run_id": recorder.identity.run_id, "report_turn_id": recorder.identity.turn_id,
+            "report_attempt_id": recorder.attempt_id,
+        }, parent_sha256=revision_parent["report_sha256"] if failure_target == "revision_review" else None,
+            edited_ids=local_repair.spans if local_repair and failure_target == "revision_review" else ())
         return reviews[-1]
 
     failure_target = "review"
@@ -710,12 +847,18 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 try:
                     repair = next_revision(report_state, candidate, decision,
                                            previous=first_decision if revision else None)
-                except RevisionStopped:
+                except RevisionStopped as stopped:
                     if decision is previous:
                         reviews.append({**previous, "writing_attempt_id": recorder.writing_attempt_id})
+                        retain_candidate(report_state, candidate, reviews[-1], recorder.writing_attempt_id, identity={
+                            "report_run_id": recorder.identity.run_id, "report_turn_id": recorder.identity.turn_id,
+                            "report_attempt_id": recorder.attempt_id,
+                        })
+                    report_state.update(stop_report_versions(report_state, stopped.reason))
                     break
             else:
                 if not can_verify_revision(report_state, candidate, decision):
+                    report_state.update(stop_report_versions(report_state, "review_budget"))
                     break
                 repair = None
             correction_for_revision = correction
@@ -752,7 +895,11 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 messages = repair or targeted_revision(report_state, candidate, decision)
                 status = CallStatus("model", 2 if manual and not revision else 1, "report_generation")
                 try:
-                    if repair and repair.scope_edit:
+                    if repair and repair.strategy == "citation_repair":
+                        revised = repair.citation_report
+                        repair.validate(revised)
+                        recorder.delta(revised)
+                    elif repair and repair.scope_edit:
                         revised = repair.merge([repair.scope_edit])
                         recorder.delta(revised)
                     else:
@@ -795,6 +942,13 @@ async def retry_report_review(state, thread_id, parent, attempt):
             recorder.emit("finished", sha256=hashlib.sha256(candidate.encode()).hexdigest())
             draft_complete = True
             failure_target = "revision_review"
+            running = review_record(candidate, recorder.writing_attempt_id, {
+                "status": "running", "revision_of_report_sha256": revision_parent["report_sha256"],
+            })
+            retain_candidate(report_state, candidate, running, recorder.writing_attempt_id, identity={
+                "report_run_id": recorder.identity.run_id, "report_turn_id": recorder.identity.turn_id,
+                "report_attempt_id": recorder.attempt_id,
+            }, parent_sha256=revision_parent["report_sha256"], edited_ids=repair.spans if repair else ())
             decision = await audit(candidate, correction=correction)
         if decision["passed"] and report_citations_within_sources(
                 candidate, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
@@ -810,7 +964,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 "report_writing_attempt_id": recorder.writing_attempt_id,
             }
             published = True
-            return complete_report(state, candidate, identity, reviews, errors)
+            return complete_report(report_state, candidate, identity, reviews, errors)
     except Exception as exc:
         _log_report_failure(exc)
         if failure_target == "revision":
@@ -822,6 +976,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
                 **({"reason": str(exc)} if isinstance(exc, SubmissionConflict) else {}),
                 **({"diagnostics": exc.diagnostics} if isinstance(exc, InvalidClaimRepair) else {}),
             }
+            report_state.update(stop_report_versions(report_state, "writing_failed"))
         else:
             reviews.append(review_record(candidate, recorder.writing_attempt_id, {
                 "status": "unavailable", "error_type": type(exc).__name__,
@@ -833,11 +988,22 @@ async def retry_report_review(state, thread_id, parent, attempt):
                     "required_supplemental_correction": correction_for_revision} if correction_for_revision else {}),
                 **({"diagnostics": exc.diagnostics} if isinstance(exc, (ReportReviewBudgetError, ReportReviewFormatError, ReportReviewRequestError, InvalidClaimRepair)) else {}),
             }))
+            if draft_complete:
+                retain_candidate(report_state, candidate, reviews[-1], recorder.writing_attempt_id, identity={
+                    "report_run_id": recorder.identity.run_id, "report_turn_id": recorder.identity.turn_id,
+                    "report_attempt_id": recorder.attempt_id,
+                }, parent_sha256=revision_parent["report_sha256"] if manual and failure_target == "revision_review" else None)
+            report_state.update(stop_report_versions(report_state, unavailable_review_reason(reviews[-1])))
     finally:
         if not published and not draft_complete:
             recorder.emit("failed")
         recorder.close()
-    return {"research_status": "partial", "research_phase": "writing", "report_reviews": reviews}
+    selection = report_state.get("report_selection", {})
+    if selection and not selection.get("stop_reason"):
+        report_state.update(stop_report_versions(report_state, "write_limit" if writer_requests >= 2
+                                                else unactionable_revision_reason(reviews[-1])))
+    return {"research_status": "partial", "research_phase": "writing", "report_reviews": reviews,
+            **report_version_state(report_state)}
 
 
 def complete_report(state, report, report_identity, reviews, errors):
@@ -847,6 +1013,7 @@ def complete_report(state, report, report_identity, reviews, errors):
     return {
         "final_report": report,
         "report_reviews": reviews,
+        **report_version_state(state),
         **report_identity,
         "report_research_id": state.get("active_research_id", ""),
         "research_status": "partial"

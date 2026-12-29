@@ -75,7 +75,7 @@ def capture_source_evidence():
         _evidence.reset(token)
 
 
-def record_source_evidence(url: str, result: dict, *, section_id: str | None = None) -> None:
+def record_source_evidence(url: str, result: dict, *, section_id: str | None = None) -> dict | None:
     records = _evidence.get()
     observed = _observed_evidence.get()
     body = result.get("raw_content") or result.get("content") or ""
@@ -98,6 +98,7 @@ def record_source_evidence(url: str, result: dict, *, section_id: str | None = N
         records.append(record)
     if observed is not None:
         observed.append(dict(record))
+    return dict(record)
 
 
 def merge_source_evidence(*groups, sources: list[dict]) -> list[SourceEvidence]:

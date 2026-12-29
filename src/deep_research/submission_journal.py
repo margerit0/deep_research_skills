@@ -270,6 +270,11 @@ class SubmissionJournal:
                         FOREIGN KEY(run_id) REFERENCES attempts(run_id)
                     )
                 """)
+                db.execute("""CREATE TABLE IF NOT EXISTS report_action_parents (
+                    run_id TEXT PRIMARY KEY, report_sha256 TEXT NOT NULL,
+                    FOREIGN KEY(run_id) REFERENCES attempts(run_id))""")
+                from deep_research.usage_accounting import initialize_usage_tables
+                initialize_usage_tables(db)
                 yield db
         finally:
             db.close()
@@ -309,6 +314,9 @@ class SubmissionJournal:
             raw = item.pop("supplemental_evidence")
             if raw is not None:
                 item["supplemental_evidence"] = json.loads(raw)
+            parent = db.execute("SELECT report_sha256 FROM report_action_parents WHERE run_id=?", (item["run_id"],)).fetchone()
+            if parent:
+                item["report_sha256"] = parent[0]
         # Old databases need no workflow migration just to read their receipts.
         if db.execute(
             "SELECT 1 FROM sqlite_master WHERE name='workflow_submission_bindings'"
@@ -394,9 +402,11 @@ class SubmissionJournal:
                     json.dumps(configuration, ensure_ascii=False),
                 ),
             )
+            from deep_research.usage_accounting import freeze_research_usage
+            freeze_research_usage(db, thread_id, payload["research_id"], configuration)
 
     def reserve_recovery(
-        self, record, attempt_id, parent_run_id, checkpoint_id, node, *, kind="resume", supplemental_evidence=None,
+        self, record, attempt_id, parent_run_id, checkpoint_id, node, *, kind="resume", supplemental_evidence=None, report_sha256=None,
     ):
         with self.connection() as db:
             if record.get("workflow_binding"):
@@ -416,11 +426,13 @@ class SubmissionJournal:
                 source = db.execute(
                     "SELECT evidence FROM report_review_sources WHERE run_id=?", (prior["run_id"],)
                 ).fetchone()
+                parent = db.execute("SELECT report_sha256 FROM report_action_parents WHERE run_id=?", (prior["run_id"],)).fetchone()
                 if (
                     prior["kind"] != kind
                     or prior["parent_run_id"] != parent_run_id
                     or prior["checkpoint_id"] != checkpoint_id
                     or (json.loads(source[0]) if source else None) != supplemental_evidence
+                    or (parent[0] if parent else None) != report_sha256
                 ):
                     raise SubmissionConflict("recovery_payload_conflict")
             else:
@@ -450,6 +462,8 @@ class SubmissionJournal:
                         "INSERT INTO report_review_sources VALUES (?, ?)",
                         (run_id, json.dumps(supplemental_evidence, ensure_ascii=False)),
                     )
+                if report_sha256 is not None:
+                    db.execute("INSERT INTO report_action_parents VALUES (?,?)", (run_id, report_sha256))
         return self.get(record["thread_id"], record["turn_id"])
 
     def mark(self, run_id, *, dispatched=False, rejected=False):

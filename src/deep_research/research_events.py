@@ -229,7 +229,12 @@ def researcher_task(call_id: str, topic: str, iteration: int, *, task_id: str | 
     """Give every actual delegation its own identity, including later rounds."""
     recorder = _recorder.get()
     if recorder is None:
-        yield
+        token = _task.set(_Task(task_id, iteration)) if task_id else None
+        try:
+            yield
+        finally:
+            if token is not None:
+                _task.reset(token)
         return
     identity = f"{recorder.research_id}/{recorder.turn_id}/{recorder.capture_id}/{iteration}/{call_id}"
     token = _task.set(_Task(task_id or str(uuid5(NAMESPACE_URL, identity)), iteration))

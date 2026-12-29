@@ -2,6 +2,7 @@
 
 import json
 import time
+import hashlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Lock
@@ -12,7 +13,8 @@ from langgraph.config import get_config
 
 from deep_research.event_journal import INSTANCE_ID
 from deep_research.research_requirements import constraints_for
-from deep_research.source_evidence import SOURCE_LIMIT, has_compression_fallback
+from deep_research.source_evidence import SOURCE_LIMIT, has_compression_fallback, merge_source_evidence
+from deep_research.workflow_contract import merge_sources
 from deep_research.submission_journal import (
     SubmissionConflict,
     digest,
@@ -22,6 +24,7 @@ from deep_research.submission_journal import (
 
 _active = ContextVar("research_tasks", default=None)
 _progress = ContextVar("research_progress", default=None)
+_materials = ContextVar("research_materials", default=None)
 RESUME_TASK = "恢复此任务"
 USE_MATERIAL = "用已有材料继续"
 
@@ -34,10 +37,49 @@ def capture_progress(tasks, task_id, job_id, saved):
         tasks.save_progress(task_id, values, job_id=job_id)
         latest.update(values)
     token = _progress.set(persist if tasks else None)
+    material_token = _materials.set({"tasks": tasks, "task_id": task_id, "job_id": job_id,
+                                     "latest": latest, "queries": set()} if tasks else None)
     try:
         yield latest
     finally:
         _progress.reset(token)
+        _materials.reset(material_token)
+
+
+def save_page_archive(record):
+    """Persist an admitted source before any page model can start."""
+    scope = _materials.get()
+    if scope is None or record is None:
+        return
+    from deep_research.research_budget import current_query_identity
+    latest = scope["latest"]
+    sources = merge_sources(latest.get("sources", []), [
+        {key: record[key] for key in ("url", "title", "retrieval") if key in record}
+    ])
+    evidence = merge_source_evidence(latest.get("source_evidence", []), [record], sources=sources)
+    count = max(latest.get("search_count", 0), len(latest.get("successful_searches", {})))
+    query = current_query_identity()
+    if query is not None and query not in scope["queries"]:
+        scope["queries"].add(query)
+        count += 1
+    if persist := _progress.get():
+        persist({"sources": sources, "source_evidence": evidence, "search_count": count})
+
+
+def cached_page_summary(url, body_sha256, model_revision):
+    scope = _materials.get()
+    if scope is None or model_revision is None:
+        return None
+    return scope["tasks"].page_summary(scope["task_id"], url, body_sha256, model_revision,
+                                      job_id=scope["job_id"])
+
+
+def save_page_summary(url, body_sha256, model_revision, summary):
+    scope = _materials.get()
+    if scope is None or model_revision is None:
+        return
+    scope["tasks"].page_summary(scope["task_id"], url, body_sha256, model_revision,
+                                summary=summary, job_id=scope["job_id"])
 
 
 def save_search_progress(sources, evidence, searches, tool_ids, search_count):
@@ -527,6 +569,38 @@ class ResearchTasks:
                        (json.dumps(progress, ensure_ascii=False), task_id))
         from deep_research.activity_events import task_progress
         task_progress("saved", len(progress["sources"]))
+
+    def page_summary(self, task_id, url, body_sha256, model_revision, *, summary=None, job_id=None):
+        """Cache only a successful exact-input summary in this research scope."""
+        if summary is not None and (not isinstance(summary, str) or not summary.strip() or len(summary) > SOURCE_LIMIT):
+            return None
+        with self.journal.connection() as db:
+            row = self.task(db, task_id)
+            if row["status"] != "running" or row["owner"] != INSTANCE_ID:
+                raise SubmissionConflict("research_task_claim_lost")
+            if job_id is not None and not db.execute(
+                """SELECT 1 FROM research_worker_jobs WHERE id=? AND task_id=? AND turn_id=?
+                   AND status='running' AND owner=? AND lease_until>?""",
+                (job_id, task_id, self.turn_id, INSTANCE_ID, time.time()),
+            ).fetchone():
+                raise SubmissionConflict("research_worker_lease_lost")
+            # Material content belongs to the private task store, never usage
+            # metadata. This additive table does not change historical rows.
+            db.execute("""CREATE TABLE IF NOT EXISTS research_page_summaries (
+                thread_id TEXT NOT NULL, research_id TEXT NOT NULL,
+                version INTEGER NOT NULL, url TEXT NOT NULL,
+                body_sha256 TEXT NOT NULL, model_revision TEXT NOT NULL,
+                summary TEXT NOT NULL, summary_sha256 TEXT NOT NULL,
+                PRIMARY KEY(thread_id,research_id,version,url,body_sha256,model_revision))""")
+            key = (*self.scope, 1, url, body_sha256, model_revision)
+            if summary is not None:
+                db.execute("INSERT OR IGNORE INTO research_page_summaries VALUES(?,?,?,?,?,?,?,?)",
+                           (*key, summary, hashlib.sha256(summary.encode()).hexdigest()))
+            cached = db.execute("""SELECT summary,summary_sha256 FROM research_page_summaries
+                WHERE thread_id=? AND research_id=? AND version=? AND url=? AND body_sha256=? AND model_revision=?""", key).fetchone()
+        if cached and hashlib.sha256(cached["summary"].encode()).hexdigest() == cached["summary_sha256"]:
+            return cached["summary"]
+        return None
 
     def finish(self, task_id, status, result, *, job_id=None):
         with self.journal.connection() as db:

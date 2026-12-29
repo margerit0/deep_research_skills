@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 import { reportDetails } from '../data/live'
 import type { LiveResearch, LiveThread } from '../data/liveSchema'
 import { reportHasGap, savedReportStream, writingDrafts } from '../data/reportEvents'
@@ -7,6 +7,7 @@ import { DeferredDetails } from './DeferredDetails'
 import { Icon } from './Icon'
 import { RetrievedSources } from './RetrievedSources'
 import { useReportDelivery } from '../state/useReportDelivery'
+import { revisionReason } from '../data/reportVersions'
 import './researchMaterials.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
@@ -21,15 +22,47 @@ export function LiveReport({
   thread,
   research,
   replayState,
+  onSelectVersion,
 }: {
   thread: LiveThread
   research: LiveResearch
   replayState?: 'ready' | 'pending' | 'retrying' | 'incomplete'
+  onSelectVersion?: (sha256: string) => void
 }) {
   const delivery = useReportDelivery(research, thread)
-  const reportKey = research.report
-    ? research.reportIdentity?.writingAttemptId || `published-${research.id}`
-    : delivery?.report.writingAttemptId
+  const reportKey =
+    delivery?.report.writingAttemptId ??
+    (research.report
+      ? research.reportIdentity?.writingAttemptId || `published-${research.id}`
+      : undefined)
+  const reports = delivery?.reports ?? (delivery ? [delivery.report] : [])
+  const selection = research.reportSelection
+    ? {
+        ...research.reportSelection,
+        action_report_sha256: research.execution?.report_selection?.action_report_sha256 ?? null,
+      }
+    : undefined
+  const selectedVersion = reports.findIndex(
+    (report) => report.reportSha256 === delivery?.report.reportSha256,
+  )
+  const progress = delivery?.report.revisionProgress ?? delivery?.report.review?.revision_progress
+  // Keep the manuscript already being read stable when a later review changes
+  // the server's preferred version. This stores a reading choice only.
+  useEffect(() => {
+    if (
+      delivery &&
+      onSelectVersion &&
+      !research.selectedReportSha256 &&
+      (research.reportSelection || research.reportVersions?.length)
+    )
+      onSelectVersion(delivery.report.reportSha256)
+  }, [
+    delivery?.report.reportSha256,
+    research.selectedReportSha256,
+    research.reportSelection,
+    research.reportVersions,
+    onSelectVersion,
+  ])
   const stream = savedReportStream(thread, research)
   const attempts = stream ? writingDrafts(stream) : []
   const active = attempts.at(-1)
@@ -84,15 +117,106 @@ export function LiveReport({
           presentation={delivery.presentation}
           verification={delivery.verification}
           versionLabel={
-            (active && active.id !== delivery.report.writingAttemptId) ||
-            (research.status === 'running' &&
-              delivery.report.runId !== research.turns.at(-1)?.runId)
-              ? '上一版完整报告'
-              : undefined
+            selection
+              ? `第 ${reports.length - selectedVersion} 版${delivery.report.reportSha256 === selection.preferred_report_sha256 ? ' · 默认保留' : ''}${delivery.report.reportSha256 === selection.latest_report_sha256 ? ' · 最新尝试' : ''}`
+              : (active && active.id !== delivery.report.writingAttemptId) ||
+                  (research.status === 'running' &&
+                    delivery.report.runId !== research.turns.at(-1)?.runId)
+                ? '上一版完整报告'
+                : undefined
           }
           testId="live-report"
           disclaimer="报告由模型自动生成，事实与引用请以来源原文为准。"
-        />
+        >
+          {(reports.length > 1 || selection || progress) && (
+            <div className="cw-report-versions" data-testid="report-versions">
+              {reports.length > 1 && (
+                <label>
+                  阅读版本
+                  <select
+                    aria-label="阅读报告版本"
+                    value={delivery.report.reportSha256}
+                    onChange={(event) => onSelectVersion?.(event.target.value)}
+                  >
+                    {reports.map((report, index) => (
+                      <option
+                        key={`${report.reportSha256}-${report.writingAttemptId}`}
+                        value={report.reportSha256}
+                      >
+                        第 {reports.length - index} 版
+                        {report.reportSha256 === selection?.preferred_report_sha256
+                          ? ' · 默认保留'
+                          : ''}
+                        {report.reportSha256 === selection?.latest_report_sha256
+                          ? ' · 最新尝试'
+                          : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {selection && (
+                <>
+                  <p>默认保留原因：{revisionReason(selection.reason)}。</p>
+                  {selection.stop_reason && (
+                    <p>本次停止原因：{revisionReason(selection.stop_reason)}。</p>
+                  )}
+                  {selection.action_report_sha256 &&
+                    delivery.report.reportSha256 !== selection.action_report_sha256 && (
+                      <p>
+                        当前阅读版本只读。继续修订或核验须选择当前受理允许的版本。
+                        {reports.some(
+                          (report) => report.reportSha256 === selection.action_report_sha256,
+                        ) && (
+                          <button
+                            type="button"
+                            className="cw-quiet"
+                            onClick={() => onSelectVersion?.(selection.action_report_sha256!)}
+                          >
+                            切换到可操作版本
+                          </button>
+                        )}
+                      </p>
+                    )}
+                </>
+              )}
+              {progress && (
+                <details data-testid="revision-progress">
+                  <summary>本次修订进展</summary>
+                  <p>
+                    实际修改 {progress.modified_ids.length} 处 · 复用 {progress.reused_ids.length}{' '}
+                    项证明 · 未解决
+                    {delivery.verification.pendingIds
+                      ? ` ${delivery.verification.pendingIds.length} 项`
+                      : '数量未确认'}{' '}
+                    · 暂缓 {progress.deferred_ids.length} 处
+                  </p>
+                  {progress.modified_ids.length > 0 && (
+                    <p>修改位置：{progress.modified_ids.join('、')}</p>
+                  )}
+                  {progress.deferred_ids.length > 0 && (
+                    <p>暂缓位置：{progress.deferred_ids.join('、')}</p>
+                  )}
+                  {progress.comparable ? (
+                    <p>
+                      确认解决 {progress.resolved_issue_ids.length} 个问题 · 新增{' '}
+                      {progress.new_issue_ids.length} 个问题 · 未匹配{' '}
+                      {progress.unmatched_issue_ids.length} 个问题
+                    </p>
+                  ) : (
+                    <p>跨稿问题尚不可可靠比较，修改数量不代表解决数量。</p>
+                  )}
+                  {progress.blocking_before !== null && progress.blocking_after !== null && (
+                    <p>
+                      完整阻断：{progress.blocking_before} → {progress.blocking_after}
+                      。是否继续写作与默认保留稿分别判断。
+                    </p>
+                  )}
+                </details>
+              )}
+            </div>
+          )}
+        </LazyReportCard>
       )}
       {(history.length > 0 || notes.length > 0 || research.sources.length > 0) && (
         <section className="cw-materials" aria-label="研究材料">

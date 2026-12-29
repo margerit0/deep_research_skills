@@ -13,6 +13,7 @@ export type ReportDelivery = {
   report: ConfirmedReport
   verification: ReportVerification
   presentation: ReportPresentation
+  reports?: ConfirmedReport[]
 }
 
 const pending = new WeakMap<LiveResearch, Map<string, Promise<ReportDelivery | undefined>>>()
@@ -22,10 +23,13 @@ function load(research: LiveResearch, thread?: LiveThread) {
   let result = entries.get(scope)
   if (!result) {
     result = confirmResearchReports(research, thread).then(async (reports) => {
-      const report = reports[0]
+      const selected =
+        research.selectedReportSha256 ?? research.reportSelection?.preferred_report_sha256
+      const report = reports.find((item) => item.reportSha256 === selected) ?? reports[0]
       if (!report) return
       return {
         report,
+        reports,
         verification: await reportVerification(report, research.sources, research),
         presentation: presentReport(research, report),
       }
@@ -55,7 +59,7 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
         }
       : undefined
   const fallback: ReportDelivery | undefined =
-    published && research
+    published && research && !research.selectedReportSha256 && !research.reportVersions?.length
       ? {
           report: published,
           verification: { findings: [] },
@@ -88,6 +92,10 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
   if (!report) return fallback
   if (
     research.turns.at(-1)?.id !== saved.research.turns.at(-1)?.id ||
+    research.selectedReportSha256 !== saved.research.selectedReportSha256 ||
+    (!research.selectedReportSha256 &&
+      research.reportSelection?.preferred_report_sha256 !==
+        saved.research.reportSelection?.preferred_report_sha256) ||
     JSON.stringify(research.config) !== JSON.stringify(saved.research.config) ||
     JSON.stringify(research.workflow?.document) !==
       JSON.stringify(saved.research.workflow?.document)
@@ -100,46 +108,55 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
       stream.turnId === report.turnId &&
       stream.attemptId === report.attemptId,
   )
-  const retained = report.published
-    ? research.report === report.text &&
-      JSON.stringify(research.reportIdentity) === JSON.stringify(saved.research.reportIdentity)
-    : !research.report &&
-      previous &&
-      research.reportStreams?.some(
-        (stream) =>
-          !stream.archived &&
-          !stream.conflicts.length &&
-          stream.researchId === research.id &&
-          stream.serverUrl === previous.serverUrl &&
-          stream.threadId === previous.threadId &&
-          stream.runId === report.runId &&
-          stream.turnId === report.turnId &&
-          stream.attemptId === report.attemptId &&
-          stream.journalId === previous.journalId &&
-          stream.unconfirmedBefore === previous.unconfirmedBefore &&
-          stream.events.length >= previous.events.length &&
-          previous.events.every(
-            (event, index) =>
-              stream.events[index] === event ||
-              JSON.stringify(stream.events[index]) === JSON.stringify(event),
-          ),
-      )
+  const version = research.reportVersions?.find(
+    (item) => item.report_sha256 === report.reportSha256,
+  )
+  const retained = version
+    ? version.research_id === research.id &&
+      version.text === report.text &&
+      version.writing_attempt_id === report.writingAttemptId
+    : report.published
+      ? research.report === report.text &&
+        JSON.stringify(research.reportIdentity) === JSON.stringify(saved.research.reportIdentity)
+      : !research.report &&
+        previous &&
+        research.reportStreams?.some(
+          (stream) =>
+            !stream.archived &&
+            !stream.conflicts.length &&
+            stream.researchId === research.id &&
+            stream.serverUrl === previous.serverUrl &&
+            stream.threadId === previous.threadId &&
+            stream.runId === report.runId &&
+            stream.turnId === report.turnId &&
+            stream.attemptId === report.attemptId &&
+            stream.journalId === previous.journalId &&
+            stream.unconfirmedBefore === previous.unconfirmedBefore &&
+            stream.events.length >= previous.events.length &&
+            previous.events.every(
+              (event, index) =>
+                stream.events[index] === event ||
+                JSON.stringify(stream.events[index]) === JSON.stringify(event),
+            ),
+        )
   if (!retained) return fallback
   const reviews = research.reportReviews
-  const currentReview = reviews
-    ? reviews.at(-1) === undefined
-      ? undefined
-      : [...reviews]
-          .reverse()
-          .find(
-            (review) =>
-              review?.writing_attempt_id === report.writingAttemptId &&
-              review.report_sha256 === report.reportSha256,
-          )
-    : research.reportReviewResult?.writing_attempt_id === report.writingAttemptId &&
-        research.reportReviewResult.report_sha256 === report.reportSha256
-      ? research.reportReviewResult
-      : report.review
+  const currentReview = version
+    ? version.review
+    : reviews
+      ? reviews.at(-1) === undefined
+        ? undefined
+        : [...reviews]
+            .reverse()
+            .find(
+              (review) =>
+                review?.writing_attempt_id === report.writingAttemptId &&
+                review.report_sha256 === report.reportSha256,
+            )
+      : research.reportReviewResult?.writing_attempt_id === report.writingAttemptId &&
+          research.reportReviewResult.report_sha256 === report.reportSha256
+        ? research.reportReviewResult
+        : report.review
   if (
     currentReview !== report.review &&
     JSON.stringify(currentReview) !== JSON.stringify(report.review)

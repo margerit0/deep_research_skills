@@ -48,6 +48,10 @@ class ResearcherState(TypedDict):
     planned_clarification_question: str
     clarification_question: str
     evidence_missing: bool
+    budget_task_id: str
+    effective_config: dict
+    coverage_requirements: list[dict]
+    budget_context: dict
 
 class ResearcherOutputState(TypedDict):
     """

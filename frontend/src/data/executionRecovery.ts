@@ -1,5 +1,6 @@
 import type { GraphValues, LiveResearch, SubmissionReceipt } from './liveSchema'
 import { applySnapshot, safeHttpUrl } from './live'
+import { mergeUsageSummary } from './researchUsage'
 
 export function applyReceipt(
   research: LiveResearch,
@@ -19,6 +20,14 @@ export function applyReceipt(
   let next =
     server && values ? applySnapshot(research, server, values, receipt.attempt_id) : { ...research }
   if (receipt.configuration) next.config = receipt.configuration
+  if (receipt.report_versions !== undefined) next.reportVersions = receipt.report_versions
+  if (receipt.report_selection !== undefined) next.reportSelection = receipt.report_selection
+  next.usageSummary = mergeUsageSummary(
+    next.usageSummary,
+    receipt.usage_summary,
+    research.id,
+    receipt.run_id,
+  )
   if (interrupted) {
     const confirmed = receipt.tasks?.filter((task) => task.status === 'completed') ?? []
     // Native checkpoints may be older than evidence already confirmed locally.
@@ -64,6 +73,9 @@ export function applyReceipt(
       receipt.run_id !== pending.parentRunId ||
       (receipt.recovery.allowed &&
         (receipt.recovery.checkpoint_id !== pending.checkpointId ||
+          (pending.reportSha256 !== undefined &&
+            receipt.recovery.report_sha256 !== undefined &&
+            pending.reportSha256 !== receipt.recovery.report_sha256) ||
           receipt.recovery.node !== pending.node ||
           (research.execution?.recovery.allowed &&
             research.execution.recovery.reason !== receipt.recovery.reason))))

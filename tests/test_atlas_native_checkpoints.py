@@ -135,6 +135,8 @@ def test_receipt_does_not_seal_terminal_pending_writes(monkeypatch):
 
     monkeypatch.setattr(submission_api, "read_snapshot", read)
     monkeypatch.setattr(submission_api, "read_tasks", lambda *args, **kwargs: [])
+    # This native durability fixture has no accounting database or requests.
+    monkeypatch.setattr("deep_research.usage_accounting.receipt_usage", lambda *args: None)
     monkeypatch.setattr(submission_api, "flush_native", flush)
     monkeypatch.setattr(
         submission_api,

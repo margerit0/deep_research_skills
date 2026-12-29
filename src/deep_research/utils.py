@@ -73,6 +73,8 @@ def _tavily_search_with_retry(query: str, **kwargs) -> dict:
     from deep_research.activity_events import activity_tool
     client = synchronous_search_client(selected_tavily_client(tavily_client))
     with activity_tool("search"):
+        from deep_research.research_budget import dispatch_query
+        dispatch_query()
         return retry_read(
             lambda: client.search(query, **kwargs),
             retryable=lambda exc: isinstance(exc, TavilyTimeoutError) or transient_read(exc),
@@ -119,6 +121,7 @@ def summarize_webpage_content(webpage_content: str, *, propagate=False) -> str:
         包含关键摘录的格式化摘要
     """
     try:
+        from deep_research.usage_accounting import request_attempt
         # 为摘要任务设置结构化输出模型。
         # method="function_calling" 是必需的: langchain-openai 1.x 默认的
         # method="json_schema" 会把请求走成 OpenAI Responses API 的
@@ -140,10 +143,13 @@ def summarize_webpage_content(webpage_content: str, *, propagate=False) -> str:
             # A streaming parser can yield a seemingly valid partial object.
             # Require the final message and exactly one complete tool call.
             bound = selected.bind_tools([Summary], tool_choice=Summary.__name__)
-            response = complete_research_message(selected, bound.invoke([HumanMessage(content=prompt)], stream=True))
-            if len(response.tool_calls) != 1 or response.tool_calls[0]["name"] != Summary.__name__:
-                raise IncompleteModelStream("Incomplete summary")
-            summary = Summary.model_validate(response.tool_calls[0]["args"])
+            messages = [HumanMessage(content=prompt)]
+            with request_attempt(selected, messages, operation="page_summary") as request:
+                response = complete_research_message(selected, bound.invoke(messages, stream=True))
+                request.observe(response)
+                if len(response.tool_calls) != 1 or response.tool_calls[0]["name"] != Summary.__name__:
+                    raise IncompleteModelStream("Incomplete summary")
+                summary = Summary.model_validate(response.tool_calls[0]["args"])
         else:
             structured_model = selected.with_structured_output(Summary, method="function_calling")
             messages = [HumanMessage(content=prompt)]
@@ -151,18 +157,22 @@ def summarize_webpage_content(webpage_content: str, *, propagate=False) -> str:
                 # Consume structured chunks locally. This avoids waiting for the
                 # complete summary before the gateway can send response headers.
                 summary = None
-                chunks = structured_model.stream(messages)
-                try:
-                    for value in chunks:
-                        if value is not None:
-                            summary = value
-                finally:
-                    if callable(getattr(chunks, "close", None)):
-                        chunks.close()
-                if summary is None:
-                    raise ValueError("Empty webpage summary stream")
+                with request_attempt(selected, messages, operation="page_summary") as request:
+                    chunks = structured_model.stream(messages)
+                    try:
+                        for value in chunks:
+                            request.observe(value)
+                            if value is not None:
+                                summary = value
+                    finally:
+                        if callable(getattr(chunks, "close", None)):
+                            chunks.close()
+                    if summary is None:
+                        raise IncompleteModelStream("Empty webpage summary stream")
             else:
-                summary = structured_model.invoke(messages)
+                with request_attempt(selected, messages, operation="page_summary") as request:
+                    summary = structured_model.invoke(messages)
+                    request.observe(summary)
 
         # 以清晰的结构格式化摘要
         formatted_summary = (
@@ -253,6 +263,15 @@ class InvalidTavilyQuery(ValueError):
     """The Worker can revise a search rejected by local query validation."""
 
 
+def validate_tavily_query(query):
+    """Reject malformed queries before a query reservation becomes dispatch."""
+    keywords = re.sub(r'(?i)(?<!\w)-?site:(?:"[^"]*"|[^\s()]+)', " ", query)
+    keywords = re.sub(r"https?://[^\s()]+", " ", keywords, flags=re.I)
+    keywords = re.sub(r"\b(?:AND|OR|NOT)\b", " ", keywords)
+    if not any(char.isalnum() for char in keywords):
+        raise InvalidTavilyQuery("请在查询中加入待核实事实的关键词，并保留原有 site: 限定。")
+
+
 @tool(parse_docstring=True)
 def tavily_search(
     query: str,
@@ -269,14 +288,11 @@ def tavily_search(
     Returns:
         带摘要的搜索结果格式化字符串
     """
-    keywords = re.sub(r'(?i)(?<!\w)-?site:(?:"[^"]*"|[^\s()]+)', " ", query)
-    keywords = re.sub(r"https?://[^\s()]+", " ", keywords, flags=re.I)
-    keywords = re.sub(r"\b(?:AND|OR|NOT)\b", " ", keywords)
-    if not any(char.isalnum() for char in keywords):
-        raise InvalidTavilyQuery("请在查询中加入待核实事实的关键词，并保留原有 site: 限定。")
-    from deep_research.research_budget import remaining_pages, seen_pages, select_pages
+    validate_tavily_query(query)
+    from deep_research.research_budget import remaining_pages, reuse_query_locally, seen_pages, select_pages
 
     if reused := reused_specified_sources(max_results):
+        reuse_query_locally()
         pages = select_pages(deduplicate_search_results(reused), query, max_results)
         return format_search_output(process_search_results(pages))
 

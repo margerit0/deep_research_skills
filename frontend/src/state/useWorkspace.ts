@@ -27,6 +27,7 @@ export const STORAGE_KEY = WORKSPACE_STORAGE_KEY
 type Action =
   | { type: 'scope-draft'; turnId: string; selection: ScopeSelection }
   | { type: 'live-config'; selection: RunSelection }
+  | { type: 'report-select'; researchId: string; reportSha256: string }
   | { type: 'config'; config: Partial<Config> }
   | { type: 'theme'; theme: Workspace['theme'] }
   | { type: 'draft'; text: string }
@@ -128,6 +129,19 @@ function reducer(state: Workspace, action: Action): Workspace {
     threads: state.threads.map((t) => (t.id === next.id ? next : t)),
   })
   switch (action.type) {
+    case 'report-select':
+      if (!thread.live || !/^[a-f0-9]{64}$/.test(action.reportSha256)) return state
+      return update({
+        ...thread,
+        live: {
+          ...thread.live,
+          researches: thread.live.researches.map((research) =>
+            research.id === action.researchId
+              ? { ...research, selectedReportSha256: action.reportSha256 }
+              : research,
+          ),
+        },
+      })
     case 'live-config':
       if (
         !thread.live ||

@@ -95,6 +95,144 @@ def test_tavily_default_preserves_legacy_payload_and_hides_private_configuration
         assert private not in public
 
 
+@pytest.mark.parametrize("profile,limits", [("quick", (12, 10, 3, 20)), ("standard", (24, 24, 4, 45)), ("deep", (40, 50, 6, 80))])
+def test_research_budget_profiles_freeze_without_changing_legacy_intent(tavily_directory, profile, limits):
+    chosen = selection(tavily_directory)
+    assert config.normalize_selection(chosen) == chosen
+    default = config.resolve_selection(chosen)
+    assert default["selection"] == chosen and default["research_budget"]["profile"] == "standard"
+    selected = config.resolve_selection({**chosen, "research_budget_profile": profile})
+    policy = selected["research_budget"]
+    assert tuple(policy[key] for key in ("query_limit", "summary_limit", "supervisor_limit", "source_target")) == limits
+    assert sum(policy["stage_query_limits"]) == policy["query_limit"]
+    config.validate_snapshot(selected)
+    old = deepcopy(default)
+    del old["research_budget"]
+    config.validate_snapshot(old)
+    with config.configuration_scope(old):
+        assert config.active_research_budget() is None
+    directory = config.catalog()
+    assert directory["default_research_budget_profile"] == "standard"
+    assert directory["research_budget_policy_version"] == 1
+    assert [item["id"] for item in directory["research_budget_profiles"]] == ["quick", "standard", "deep"]
+
+
+@pytest.mark.parametrize("bad", [{"research_budget_profile": "unlimited"}, {"research_budget": {"query_limit": 999}}, {"query_limit": 999}])
+def test_research_budget_rejects_client_quota_overrides(tavily_directory, bad):
+    with pytest.raises(ValueError):
+        config.resolve_selection({**selection(tavily_directory), **bad})
+
+
+def test_budget_disable_and_workflow_boundary_preserve_frozen_history(tavily_directory, monkeypatch):
+    chosen = selection(tavily_directory)
+    frozen = config.resolve_selection({**chosen, "research_budget_profile": "quick"})
+    assert "research_budget" not in config.resolve_selection(chosen, supports_research_budget=False)
+    with pytest.raises(config.ConfigurationError, match="research_budget_unsupported"):
+        config.resolve_selection({**chosen, "research_budget_profile": "quick"}, supports_research_budget=False)
+    monkeypatch.setenv("ATLAS_RESEARCH_BUDGET", "0")
+    assert "research_budget_profiles" not in config.catalog()
+    assert "research_budget" not in config.resolve_selection(chosen)
+    config.validate_snapshot(frozen)
+    with pytest.raises(config.ConfigurationError):
+        config.resolve_selection({**chosen, "research_budget_profile": "deep"})
+    for change in ({"version": 2}, {"query_limit": 999}, {"profile": "deep"}):
+        damaged = deepcopy(frozen)
+        damaged["research_budget"].update(change)
+        with pytest.raises(config.ConfigurationError):
+            config.validate_snapshot(damaged)
+
+
+@pytest.mark.parametrize("initial_prices", [True, False])
+def test_research_pricing_is_frozen_at_acceptance_across_replay_and_clarification(tavily_directory, monkeypatch, tmp_path, initial_prices):
+    from deep_research.usage_accounting import receipt_usage, usage_scope
+
+    prices = [{"version": "fictional-v1", "model_revision": "fixture-model", "currency": "TEST",
+               "unit": "1000", "input": "2", "cache_read": "1", "output": "4"}]
+    monkeypatch.setenv("ATLAS_USAGE_RATES", json.dumps(prices if initial_prices else []))
+    frozen = config.resolve_selection(selection(tavily_directory))
+    config.validate_snapshot(frozen)
+    if initial_prices:
+        assert config.archive(frozen["research_budget"]["pricing_revision"]) == {"kind": "pricing", "rates": prices}
+    else:
+        assert "pricing_revision" not in frozen["research_budget"]
+    journal = SubmissionJournal(tmp_path / "frozen-submissions.sqlite3")
+    payload = {"research_id": "research", "text": "Question", "expected_turn_id": None}
+    accepted = journal.reserve("thread", "turn", payload, frozen)
+    changed = [{**prices[0], "version": "fictional-v2", "input": "200"}]
+    monkeypatch.setenv("ATLAS_USAGE_RATES", json.dumps(changed))
+    latest = config.resolve_selection(selection(tavily_directory))
+    assert journal.reserve("thread", "turn", payload, latest)["configuration"] == frozen
+    reopened = SubmissionJournal(journal.path)
+    followup = reopened.reserve("thread", "clarification", {**payload, "text": "Confirmed directions", "expected_turn_id": "turn"}, frozen)
+    assert followup["configuration"] == frozen
+    run_id = accepted["attempts"][0]["run_id"]
+    saved = {"active_turn_id": "turn", "active_research_id": "research", "effective_config": frozen}
+    with usage_scope(saved, "supervisor", journal=reopened, thread_id="thread", run_id=run_id) as current:
+        attempt = current.ledger.start_attempt(current, "model_request", "frozen-rate", "model", "fixture-model")
+        current.ledger.finish_attempt(current, attempt, usage={"input_tokens": 1000, "output_tokens": 200, "cache_read_tokens": 400})
+    costs = receipt_usage(reopened, "thread", "research", run_id)["costs"]["run"]
+    assert [item["amount"] for item in costs["estimated"]] == (["2.4"] if initial_prices else [])
+    assert costs["unknown_requests"] == int(not initial_prices)
+
+
+@pytest.mark.parametrize("role,node,operation", [("SUPERVISOR", "supervisor", "supervisor_decision"),
+                                                  ("SUMMARIZATION", "tool_node", "page_summary")])
+def test_model_rates_use_archived_provider_and_role_revision(tavily_directory, monkeypatch, tmp_path, role, node, operation):
+    from langchain_core.messages import AIMessage
+    from deep_research.usage_accounting import operation_scope, receipt_usage, request_attempt, usage_scope
+
+    chosen = selection(tavily_directory)
+    identifier = chosen["models"][role]
+    price = {"version": "fictional-v1", "provider": "openai", "model_revision": identifier,
+             "currency": "TEST", "unit": "1000", "input": "2", "cache_read": "1", "output": "4"}
+    monkeypatch.setenv("ATLAS_USAGE_RATES", json.dumps([price]))
+    frozen = config.resolve_selection(chosen)
+    journal = SubmissionJournal(tmp_path / "provider-prices.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "research", "text": "Question", "expected_turn_id": None}, frozen)
+    run = record["attempts"][0]["run_id"]
+    saved = {"active_turn_id": "turn", "active_research_id": "research", "effective_config": frozen}
+    with config.configuration_scope(frozen), usage_scope(saved, node, journal=journal, thread_id="thread", run_id=run):
+        with operation_scope(operation, "fixed-step"), request_attempt(SimpleNamespace(model_name="fixture")) as observation:
+            observation.observe(AIMessage(content="Complete fixture output", usage_metadata={
+                "input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200,
+                "input_token_details": {"cache_read": 400},
+            }))
+    assert receipt_usage(journal, "thread", "research", run)["costs"]["run"]["estimated"][0]["amount"] == "2.4"
+    with journal.connection() as db:
+        row = db.execute("SELECT provider,model_revision FROM research_usage_attempts").fetchone()
+        assert (row["provider"], row["model_revision"]) == ("openai", identifier)
+
+
+def test_search_rates_use_archived_search_provider_and_request_unit(tavily_directory, monkeypatch, tmp_path):
+    from deep_research.usage_accounting import receipt_usage, request_attempt, usage_scope
+
+    frozen = config.resolve_selection(selection(tavily_directory))
+    price = {"version": "fictional-search-v1", "provider": "official", "model_revision": frozen["tavily_config_id"],
+             "currency": "TEST", "unit": "10", "search_request": "1"}
+    monkeypatch.setenv("ATLAS_USAGE_RATES", json.dumps([price]))
+    frozen = config.resolve_selection(selection(tavily_directory))
+    journal = SubmissionJournal(tmp_path / "search-prices.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": "research", "text": "Question", "expected_turn_id": None}, frozen)
+    run = record["attempts"][0]["run_id"]
+    saved = {"active_turn_id": "turn", "active_research_id": "research", "effective_config": frozen}
+    with config.configuration_scope(frozen), usage_scope(saved, "tool_node", journal=journal, thread_id="thread", run_id=run):
+        with request_attempt(operation="search", step_key="search-with-no-token-usage"):
+            pass
+    usage = receipt_usage(journal, "thread", "research", run)
+    assert usage["run_totals"]["search_requests"] == 1
+    assert usage["run_totals"]["total_tokens"] is None
+    assert usage["costs"]["run"]["estimated"][0]["amount"] == "0.1"
+
+
+@pytest.mark.parametrize("reference", [None, "", "model", "missing"])
+def test_research_pricing_rejects_unavailable_or_wrong_kind_archive(tavily_directory, reference):
+    chosen = selection(tavily_directory)
+    frozen = config.resolve_selection(chosen)
+    frozen["research_budget"]["pricing_revision"] = chosen["models"]["SCOPING"] if reference == "model" else reference
+    with pytest.raises(config.ConfigurationError):
+        config.validate_snapshot(frozen)
+
+
 @pytest.mark.parametrize("bad", [{"tavily_provider": "unknown"}, {"tavily_base_url": "https://arbitrary.invalid"}])
 def test_tavily_rejects_unknown_provider_and_client_endpoint(tavily_directory, bad):
     with pytest.raises(ValueError):

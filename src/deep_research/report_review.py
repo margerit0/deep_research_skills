@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 import httpx
 from langchain_core.messages import HumanMessage, SystemMessage
 from openai import APIError, LengthFinishReasonError
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, ValidationError
 from pydantic.json_schema import SkipJsonSchema
 
 from deep_research import review_stream
@@ -21,6 +21,7 @@ from deep_research.review_diagnostics import safe_provider_error, safe_validatio
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.report_coverage import TaskCoverage, coverage_candidates, verified_coverage
 from deep_research.report_claims import CLAIM_PARSER_VERSION, claim_context, parse_claims, report_body, report_claims
+from deep_research.report_issues import build_issue_set, compatible_positions, decision_issue_records
 from deep_research.report_scope import (
     SCOPE_REVIEW_VERSION, author_scope_candidate, inline_labels, is_scope_note, missing_ids,
 )
@@ -97,12 +98,38 @@ REVIEW_LEVELS = (
 )
 
 
+class IssueRelation(BaseModel):
+    """Optional explicit edit targets and read-only context from the same reader."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    issue_index: int = Field(ge=0, le=11)
+    target_ids: list[Annotated[int, Field(ge=1, le=MAX_CLAIMS)]] = Field(default_factory=list, max_length=MAX_CLAIMS)
+    context_ids: list[Annotated[int, Field(ge=1, le=MAX_CLAIMS)]] = Field(default_factory=list, max_length=MAX_CLAIMS)
+    location: Literal["single", "joint", "global", "uncertain"] = "single"
+    type: Literal["statement", "condition", "contradiction", "excerpt", "citation", "evidence_missing", "scope", "global"] = "statement"
+
+
+class RequirementCoverage(BaseModel):
+    """Optional same-reader binding of a confirmed direction to actual report claims."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    direction_id: str = Field(min_length=1, max_length=128)
+    claim_ids: list[Annotated[int, Field(ge=1, le=MAX_CLAIMS)]] = Field(min_length=1, max_length=MAX_CLAIMS)
+
+
 class ReviewDecision(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     passed: bool
     issues: list[str] = Field(max_length=12, description="严重错误，仅记录必须阻止发布的事项。")
     warnings: list[ReviewNote] = Field(default_factory=list, max_length=12, description="一般问题，可随成稿提示。")
     suggestions: list[ReviewNote] = Field(default_factory=list, max_length=12, description="可选改进，不要求重写。")
+    issue_relations: list[IssueRelation] = Field(default_factory=list, max_length=12, description=(
+        "可选。issue_index 从0开始，target_ids只列实际错误的编辑目标，context_ids只列正确或只读对照。"
+        "共同错误填joint，无法唯一确定填uncertain。缺省仍按原契约处理，不为补此字段重试。"))
+    requirement_coverage: list[RequirementCoverage] = Field(default_factory=list, max_length=32, description=(
+        "可选。只为已确认且报告实际回答的用户方向列出direction_id和正文claim_ids。缺证、遗漏或不确定不填；"
+        "不得以范围声明、标题或来源数量证明回答完整。缺省不触发额外请求。"))
+    _issue_records: list = PrivateAttr(default_factory=list)
 
 
 class EvidenceGap(BaseModel):
@@ -429,6 +456,14 @@ class ReportReviewContext:
         if call.pending is not None:
             self.saved_step(*call.pending)
             call.pending = None
+        if call.cached:
+            from deep_research.usage_accounting import record_local
+            local_key = getattr(call, "receipt_key", None) or getattr(call, "cache_key", None)
+            if local_key is None and self.conditions is not None:
+                local_key = "source_conditions:" + hashlib.sha256(json.dumps(
+                    [row.model_dump() for row in self.conditions], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+            if local_key:
+                record_local("report_review", local_key, outcome="cached")
         self.progress.checked.update(checked)
         call.emit("finished", outcome="cached" if call.cached else None)
 
@@ -649,6 +684,54 @@ def source_excerpt(anchor, evidence):
     raise ValueError("Source condition excerpt is outside the visible evidence or has changed")
 
 
+def complete_contiguous_excerpts(support, evidence):
+    """Complete a selected paragraph/list inside its identical, already visible archive.
+
+    This only changes the text submitted to the independent reader. Neither a
+    matching object name nor successful expansion supplies a passing decision.
+    """
+    repairs = []
+    for item in support:
+        if item.get("task_replies") or item.get("scope_candidate"):
+            continue
+        anchors = []
+        original_anchors = item.get("evidence", [])
+        for anchor in original_anchors:
+            source_excerpt(anchor, evidence)
+            expanded = anchor
+            for source in evidence["sources"]:
+                if (source["url"], source["body_sha256"]) != (anchor["url"], anchor["body_sha256"]):
+                    continue
+                left, right = anchor["start"] - source["start"], anchor["end"] - source["start"]
+                if not 0 <= left < right <= len(source["text"]):
+                    continue
+                text = source["text"]
+                # Parallel line items belong to the same nonempty paragraph.
+                # Double newlines and the actual view delimit the expansion.
+                first = text.rfind("\n\n", 0, left)
+                first = 0 if first < 0 else first + 2
+                last = text.find("\n\n", right)
+                last = len(text) if last < 0 else last
+                block = text[first:last]
+                item_line = re.compile(r"^[ \t]*(?:[-*+]\s+|\d+[.)、]\s*|[A-Za-z][A-Za-z0-9 ()/_-]{0,40}[:：])")
+                line_start = max(first, text.rfind("\n", first, left) + 1)
+                selected_line = text[line_start:text.find("\n", left) if text.find("\n", left) >= 0 else last]
+                parallel = sum(bool(item_line.match(line)) for line in block.splitlines()) >= 2
+                if (first <= left and right <= last and 0 < last - first <= 6000
+                        and parallel and item_line.match(selected_line) and not block.lstrip().startswith("#")):
+                    expanded = source_span(source, first, text[first:last])
+                break
+            if expanded not in anchors:
+                anchors.append(expanded)
+            already_visible = any((other["url"], other["body_sha256"]) == (expanded["url"], expanded["body_sha256"])
+                                  and other["start"] <= expanded["start"] and expanded["end"] <= other["end"]
+                                  for other in original_anchors)
+            if expanded != anchor and not already_visible:
+                repairs.append({"claim_id": item["claim_id"], "previous": dict(anchor), "current": dict(expanded)})
+        item["evidence"] = anchors
+    return repairs
+
+
 def release_decision_excerpt_issues(claims, support, evidence, *, complete=False):
     """Check release proof and, before semantic review, add visible proposal fields."""
     issues = {}
@@ -717,6 +800,12 @@ def can_complete_release_excerpts(report, state, rejected):
         issues = release_decision_excerpt_issues([claim], [{**item, "evidence": anchors}], evidence, complete=True)
         if not issues and len(anchors) > len(item["evidence"]):
             return True
+        isolated = [{**item, "evidence": list(item["evidence"])}]
+        try:
+            if complete_contiguous_excerpts(isolated, evidence):
+                return True
+        except ValueError:
+            pass
     return False
 
 
@@ -1041,9 +1130,11 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
             first_read = False
 
         try:
-            raw, finish_reason = await review_stream.read_with_retry(reviewer, [
-                SystemMessage(content=system_prompt), HumanMessage(content=content),
-            ], call, allowance, count_attempt)
+            from deep_research.usage_accounting import operation_scope, request_mode
+            with operation_scope("report_review", key), request_mode("correction" if repair else "native"):
+                raw, finish_reason = await review_stream.read_with_retry(reviewer, [
+                    SystemMessage(content=system_prompt), HumanMessage(content=content),
+                ], call, allowance, count_attempt)
         except LengthFinishReasonError as exc:
             visible = "".join(message_text(choice.message.content) for choice in exc.completion.choices)
             raise ReportReviewFormatError(visible, "length", ["incomplete_response"]) from None
@@ -1218,6 +1309,9 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
 async def review_source_excerpts(model, claims, support, evidence, context, result, *, call=None, report=None,
                                  private_claim_ids=()):
     """Judge only the resolved excerpts that would be saved as public proof."""
+    expansions = complete_contiguous_excerpts(support, evidence)
+    if expansions:
+        result.setdefault("excerpt_repairs", []).extend(expansions)
     for claim, item in zip(claims, support):
         if not item.get("scope_candidate"):
             continue
@@ -1737,56 +1831,22 @@ def _merge_notes(decisions, key):
     return list(dict.fromkeys(note for decision in decisions for note in getattr(decision, key)))[:12]
 
 
-def _located_issues(decision, claims):
-    """Retain valid sibling IDs. Infer a missing ID only from unambiguous text."""
+def _merge_requirement_coverage(decisions):
+    merged = {}
+    for decision in decisions:
+        for row in decision.requirement_coverage:
+            merged.setdefault(row.direction_id, set()).update(row.claim_ids)
+    return [RequirementCoverage(direction_id=key, claim_ids=sorted(numbers)) for key, numbers in merged.items()]
+
+
+def _located_issues(decision, claims, report=None):
+    """Use one normalization for the complete ledger and legacy detail pairing."""
+    records = decision_issue_records(decision, claims, report)
+    decision._issue_records = records
+    reasons, positions = compatible_positions(records, decision, claims)
     valid = {row["claim_id"] for row in claims}
-    # One shared defect can have several explicit targets. Expand only an
-    # unambiguous one-to-many mapping, never guess a many-to-many pairing.
-    ids = decision.issue_claim_ids
-    label = r"(?:断言|claims?)\s*#?\s*"
-    join = r"(?:以及|[,，、/&与和及]|and\b)"
-    if len(decision.issues) == 1:
-        issue = decision.issues[0]
-        groups = list(re.finditer(
-            label + r"(\d+(?:\s*" + join + r"\s*(?:" + label + r")?\d+)+)",
-            issue, re.I,
-        ))
-        group = groups[0] if len(groups) == 1 else None
-        explicit = len(ids) > 1 and set(ids) <= valid and len(set(ids)) == len(ids)
-        if groups and not group:
-            return [0]
-        if group:
-            targets = list(map(int, re.findall(r"\d+", group[1])))
-            before, after = issue[:group.start()], issue[group.end():]
-            # Lists in parentheses or later in the sentence are equally
-            # attributable. Keep the complete finding, and reject any extra
-            # named target, range or alternative rather than pairing by order.
-            if (not explicit or len(targets) != len(ids) or set(targets) != set(ids)
-                    or re.search(label + r"\d+", before + after, re.I)
-                    or re.match(r"\s*(?:至|[–—-]|or\b|to\b)\s*(?:" + label + r")?\d+", after, re.I)):
-                return [0]
-            detail = after.lstrip() if not before.strip() else before + "本条断言" + after
-            decision.issues = [f"断言 {n} " + detail for n in ids]
-        elif explicit:
-            decision.issues *= len(ids)
-    reported = decision.issue_claim_ids if len(decision.issue_claim_ids) == len(decision.issues) else []
-    positions = []
-    for i, issue in enumerate(decision.issues):
-        cid = reported[i] if reported else 0
-        names = {int(n) for n in re.findall(label + r"(\d+)", issue, re.I)}
-        if names and (len(names) != 1 or cid and cid not in names
-                      or re.search(label + r"\d+\s*(?:" + join + r"|至|[–—-]|or\b|to\b)\s*(?:"
-                                   + label + r")?\d+", issue, re.I)):
-            positions.append(0)
-            continue
-        if not cid and names:
-            cid = next(iter(names))
-        if not cid:
-            quoted = [row["claim_id"] for row in claims if len(row["text"]) >= 8 and row["text"] in issue]
-            if len(quoted) == 1:
-                cid = quoted[0]
-        positions.append(cid if cid in valid else 0)
-    return positions
+    decision.issues = reasons
+    return [number if number in valid else 0 for number in positions]
 
 
 def _ranges(view, selected):
@@ -1946,9 +2006,13 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
             # Retain this view only for resolving the correction's line numbers.
             source_anchor(correction.source, view, raw, finish)
             views[index] = view
-        decision.issue_claim_ids = _located_issues(decision, claims)
-        blocked = set(decision.issue_claim_ids) | {g.claim_id for g in decision.evidence_gaps}
-        if not decision.passed and (0 in blocked or correction):
+        decision.issue_claim_ids = _located_issues(decision, claims, report)
+        for row in decision._issue_records:
+            row["review_step_sha256"] = call.cache_key
+            row["review_batch"] = index
+        blocked = (set(decision.issue_claim_ids) | {g.claim_id for g in decision.evidence_gaps}
+                   | {number for row in decision._issue_records for number in row["potential_ids"]})
+        if not decision.passed and correction:
             context.save_step(call)
             return decision, [], {}
         if decision.passed:
@@ -2014,7 +2078,7 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
     # No global second audit. Reallocate only for claims with real evidence gaps.
     retries = []
     for index, (decision, proof, rejected) in enumerate(results, 1):
-        if decision.passed or getattr(decision, "supplemental_correction", None) or 0 in decision.issue_claim_ids:
+        if decision.passed or getattr(decision, "supplemental_correction", None):
             continue
         claims, selected = groups[index - 1]
         gaps = {gap.claim_id for gap in decision.evidence_gaps} | set(rejected)
@@ -2066,6 +2130,8 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         kept = [(cid, issue) for cid, issue in zip(previous.issue_claim_ids, previous.issues) if cid not in target_ids]
         current.issues.extend(issue for _, issue in kept)
         current.issue_claim_ids.extend(cid for cid, _ in kept)
+        current._issue_records.extend(row for row in previous._issue_records
+                                      if not set(row["target_ids"]) & target_ids)
         current.passed = not current.issues
         current.warnings = _merge_notes([previous, current], "warnings")
         current.suggestions = _merge_notes([previous, current], "suggestions")
@@ -2086,7 +2152,8 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
             for index, *_ in retries:
                 archive_checks[index]["status"] = "budget_exhausted"
 
-    extra = {"batch_ranges": [ranges[i] for i in sorted(ranges)]}
+    extra = {"batch_ranges": [ranges[i] for i in sorted(ranges)],
+             "_issue_records": [row for decision, _, _ in results for row in decision._issue_records]}
     if archive_checks:
         statuses = {c["status"] for c in archive_checks.values()}
         extra["archive_check"] = {
@@ -2152,7 +2219,8 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         )]
         fields = dict(passed=False, issues=issues[:12], issue_claim_ids=positions[:12],
                       warnings=_merge_notes(decisions, "warnings"), suggestions=_merge_notes(decisions, "suggestions"),
-                      evidence_gaps=[gap for d in decisions for gap in d.evidence_gaps][:12])
+                      evidence_gaps=[gap for d in decisions for gap in d.evidence_gaps][:12],
+                      requirement_coverage=_merge_requirement_coverage(decisions))
         decision = (SupplementReviewDecision(**fields, supplemental_correction=correction) if correction
                     else GroundedReviewDecision(**fields))
         if rejected:
@@ -2219,6 +2287,9 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
     )
     decision.warnings = _merge_notes([decision, *decisions], "warnings")
     decision.suggestions = _merge_notes([decision, *decisions], "suggestions")
+    decision.requirement_coverage = _merge_requirement_coverage([decision, *decisions])
+    decision.issue_claim_ids = _located_issues(decision, substantive, report)
+    extra["_issue_records"].extend(decision._issue_records)
     combined = GroundedReviewDecision(**decision.model_dump())
     return combined, raw, finish, proof, extra
 
@@ -2309,6 +2380,12 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         + evidence_fidelity_instructions + report_requirements_context(state)
         + REVIEW_LEVELS
     )
+    from deep_research.research_budget import confirmed_directions
+    report_directions = confirmed_directions(state)
+    if report_directions:
+        prompt += ("\n已确认的报告方向如下。可在同一次决定的requirement_coverage中，仅为确实已回答的方向"
+                   "列direction_id和正文claim_ids。必须核对语义与实际依据；遗漏不能靠缩短报告改善。\n"
+                   + json.dumps(report_directions, ensure_ascii=False))
     if grounded:
         prompt += (
             "每项严重问题须在 issue_claim_ids 同一位置给出待修订 claim_id。需新增断言、改动来源表、"
@@ -2516,6 +2593,11 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
+    if grounded and not groups:
+        decision.issue_claim_ids = _located_issues(decision, claims, report)
+        for row in decision._issue_records:
+            row["review_step_sha256"] = getattr(context.pending_step, "cache_key", None)
+        extra["_issue_records"] = decision._issue_records
     claim_receipt = _scope_receipt(decision, context.pending_step, report) if not groups else None
     for gap in getattr(decision, "evidence_gaps", []):
         if decision.passed or gap.source_id > len(evidence["sources"]) or gap.claim_id > len(claims):
@@ -2523,6 +2605,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
     result = decision.model_dump(exclude={"support", "condition_coverage", "supplemental_correction", "task_coverage"})
     result.update(extra)
     complete_findings = result.pop("_verification_findings", [])
+    complete_issue_records = result.pop("_issue_records", [])
     if groups:
         result["review_batches"] = len(groups)
         if not decision.passed:
@@ -2686,10 +2769,23 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             report, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
         _prepend_programmatic_issue(result, REPORT_SOURCE_ISSUE, len(claims))
     if grounded:
+        complete_findings.extend((number, row["reason"]) for row in complete_issue_records
+                                 for number in set(row["target_ids"]) | set(row["potential_ids"]))
         summary = _verification_summary(report, result, claims, excluded_ids=notes,
                                         findings=complete_findings)
         if summary is not None:
             result["verification_summary"] = summary
+        known_directions = {row["id"] for row in report_directions}
+        proven = set((summary or {}).get("verified_ids", []))
+        result["requirement_coverage"] = [
+            {**row, "verified": row["direction_id"] in known_directions
+             and bool(row["claim_ids"]) and set(row["claim_ids"]) <= proven}
+            for row in result.get("requirement_coverage", [])
+        ]
+    result["issue_set"] = build_issue_set(
+        report, result, records=complete_issue_records, findings=complete_findings,
+        research_id=state.get("active_research_id", ""),
+    )
     if not result["passed"]:
         positions = _issue_positions(result, len(claims))
         findings = list(zip(result["issues"], positions))[:12]
@@ -2784,5 +2880,13 @@ def revision_messages(messages, report, decision, state):
 
 
 def review_record(report, writing_attempt_id, decision):
-    return {"writing_attempt_id": writing_attempt_id, "claim_parser_version": CLAIM_PARSER_VERSION,
-            "report_sha256": hashlib.sha256(report.encode()).hexdigest(), **decision}
+    record = {"writing_attempt_id": writing_attempt_id, "claim_parser_version": CLAIM_PARSER_VERSION,
+              "report_sha256": hashlib.sha256(report.encode()).hexdigest(), **decision}
+    if not isinstance(record.get("issue_set"), dict) and record.get("status") != "completed":
+        record["issue_set"] = build_issue_set(
+            report, record, complete=record.get("status") == "completed",
+        )
+    for issue in (record.get("issue_set") or {}).get("issues", []):
+        for observation in issue.get("observations", []):
+            observation.setdefault("writing_attempt_id", writing_attempt_id)
+    return record

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "provenance": "OpenSpec acceptance.md 的脱敏历史读数；不是新执行结果",
+  "initial": {
+    "model_attempts": {"brief": 1, "coordination": 41, "summary": 107, "writing": 1, "verification": 46},
+    "new_queries": 36,
+    "search_attempts": null,
+    "source_counts": [25, 22, 25, 22],
+    "merged_sources": 87,
+    "writer_sources": 24,
+    "cited_urls": 17,
+    "summary_pages": 64,
+    "first_success": 21,
+    "summary_retries": 43,
+    "retry_recovered": 10,
+    "final_fallback": 33,
+    "original_pages": 27,
+    "local_cached_pages": 3,
+    "notes_chars": 124638,
+    "known_supervisor_input_tokens": 228563,
+    "known_supervisor_cache_read_tokens": 161024,
+    "known_supervisor_output_tokens": 4373,
+    "actual_cost": null
+  },
+  "revision_a": {"review_before": 7, "review_final": 20, "writing": 1, "local_reuse": 5, "search_attempts": 0},
+  "revision_b": {"review_before": 30, "review_final": 42, "writing": 1, "local_reuse": 2, "search_attempts": 0},
+  "fictional_rate": {"version": "fixture-v1", "model_revision": "fixture-model", "currency": "TEST", "unit": 1000, "input": "2", "cache_read": "1", "output": "4"}
+}

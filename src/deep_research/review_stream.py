@@ -134,12 +134,19 @@ def _reasoning(chunk):
 
 
 async def _chunks(model, messages):
-    if not hasattr(model, "astream"):
-        yield await model.ainvoke(messages)
-        return
-    async with aclosing(model.astream(messages)) as stream:
-        async for chunk in stream:
+    from deep_research.model_transport import single_request_model
+    from deep_research.usage_accounting import request_attempt
+    model = single_request_model(model)
+    with request_attempt(model, messages, operation="report_review") as usage:
+        if not hasattr(model, "astream"):
+            chunk = await model.ainvoke(messages)
+            usage.observe(chunk)
             yield chunk
+            return
+        async with aclosing(model.astream(messages)) as stream:
+            async for chunk in stream:
+                usage.observe(chunk)
+                yield chunk
 
 
 async def _read_stream(model, messages, call):

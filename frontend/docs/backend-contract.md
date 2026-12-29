@@ -1,5 +1,33 @@
 # 星图工作台后端接口约定 · v1
 
+## 研究预算与用量
+
+标准研究的模型目录通过 `catalog.research_budget_policy_version: 1`、`research_budget_profiles` 和 `default_research_budget_profile` 协商预算能力。每档含 `id`、`label`、`version`、`query_limit`、`summary_limit`、`supervisor_limit`、`source_target`；可附首轮委派、阶段查询分配与上下文字符限制。新研究只提交 `selection.research_budget_profile: quick | standard | deep`，默认标准，不发送任意额度或费率。未声明能力、旧服务和已绑定的发布流程不发送新字段。
+
+回执 `configuration.research_budget` 固定实际档位与策略版本，`profile` 为所选档位；标准档为 24 次新查询、24 次摘要外发、4 轮主管决策，45 个来源是覆盖检查目标。省略选择的新研究由服务固定默认策略，原始提交摘要不补写字段。补答、重放、恢复和显式修订沿用原快照，不重置额度；历史无策略的快照保持无策略。
+
+有可用后端费率时，快照另含 `pricing_revision` 指向按内容哈希归档的价格定义。首次受理在同一事务内固定该研究的费率；后续环境变化不重价，缺失价格不补猜。匹配供应商、模型修订与请求实际派发时间后才估算，适用区间为 `valid_from` 含起点、`valid_until` 不含终点。
+
+回执可附 `usage_summary: {version:1, as_of, research_id, run_id, budget, run_totals, research_totals, by_stage, coverage, costs}`。`as_of` 是单调数据库水位。工作台按服务、研究和运行归属替换快照，拒绝较低水位和其他研究的数据；活动帧、核验累计进度和节点耗时不叠加到请求总数。旧服务缺少用量时保留报告与原有恢复，提示未提供计量。
+
+`budget` 为 `null` 或包含策略、阶段、三项硬上限及 `queries/summaries/supervisor: {used,reserved,remaining}`、`source_target`、限制原因。`run_totals/research_totals` 分别列出模型请求、搜索请求、新查询、重试、纠正、兼容回退、本地复用、原文直用、失败及未知回执次数，并保留 `input_tokens/output_tokens/total_tokens/cache_read_tokens/reasoning_tokens`。Token 字段为数值或 `null`，零和缺失分开。缓存是输入的子集，推理是输出的子集，不再次相加。
+
+`by_stage` 按 `phase` 与 `operation` 保留本次运行的分项。`coverage` 明示已观察请求、Token 完整与缺失请求、派发未知及不可见内部重试。`costs.run/research` 各自包含 `actual`、`estimated` 和 `unknown_requests`；金额为定点字符串，按币种分列，估算附 `rate_versions`。同一请求实付覆盖估算，各栏不相加。界面明确标识“已知实付”“估算”“未知费用”，不将不完整读数视为完整账单。
+
+## 完整报告版本与当前操作
+
+检查点及回执可附 `report_versions` 和 `report_selection`。托管检查点保存正文事件的身份引用；回执只读校验已有完整正文后展开 `text`，避免每次检查点重复嵌入各版报告。公开版本含 `report_sha256/version_id`、父稿摘要、研究/运行/提交/受理/写作身份、`complete:true`、该稿最新 `review` 和可选 `revision_progress`。工作台逐份核对归属、完整正文及 SHA-256；错误或残稿不开放报告阅读与导出。运行中可回看已确认版本，操作许可仍以当前终态回执为准；版本读回不产生新执行。
+
+`report_selection: {version:1,preferred_report_sha256,latest_report_sha256,action_report_sha256,reason,stop_reason}` 分别指定默认保留、最新尝试和当前受理允许操作的稿件。后台默认选择变化不覆盖用户已选择的阅读版本。每稿正文、断言位置、核验意见、风险导出与发布资格只取该稿，不能借用另一稿的通过结果；同稿重审取最新可信决定。
+
+`review.issue_set` 在兼容意见裁剪之前保留完整问题，含 `complete`、稿件摘要及 `issues`。每个问题记录稳定 `issue_id`、类型、严重度、`single/joint/global/uncertain` 定位、明确 `target_ids`、只读 `context_ids`、潜在关联、策略和状态。兼容 `issues/issue_claim_ids` 仍最多十二条，不能据此推算完整问题数。`revision_progress` 分开展示实际修改、复用证明、未解决与暂缓位置、确认解决/新增/未匹配的问题身份、可比性和完整阻断前后数；修改位置数量不等于解决数量。
+
+`report_selection.stop_reason` 区分 `no_safe_targets`、`ambiguous_location`、`needs_citation_change`、`needs_evidence`、`no_progress`、`write_limit`、`review_budget`、`review_unavailable`；实际写作失败另记 `writing_failed`。缺失、未知版本或不完整问题记录不猜测具体定位。默认稿保留的 `reason` 可进一步区分退化、核心覆盖变化和不可比，与计划停止原因独立。工作台兼容旧停止码并给出受控中文说明。
+
+恢复按钮仅在当前阅读稿等于受理允许的 `action_report_sha256` 时开放。发起前重新 GET 回执，复核受理、检查点、原因、父稿摘要和用户选择；发生另一页面推进时只对账。回执 `recovery.report_sha256` 为当前父稿，新的恢复 POST 附 `report_sha256`；旧客户端省略时继续沿用既有服务端边界校验。切换、展开、定位、复制和下载不调用执行接口，较早稿不会因可阅读而获得修订权。
+
+服务端原生 run metadata 以 `atlas_report_action` 固定已受理的报告动作，`resume` 沿原报告命令继承。`retry_report_review` 不因后来发现问题而获得 `revise_report` 的语义写作许可。历史动作字段缺失时保守保持同稿核验或初稿生成边界，不回写旧审核。
+
 ## Skill 进化中心
 
 本机工作台通过 `GET /atlas/config` 中的 `skill_evolution_version: 1` 显示入口。旧服务省略字段。以下路径以 `/atlas/skill-evolution` 为前缀，实验 ID 是服务端分配的 UUID。POST 仅接收 JSON，单次请求上限 8 MiB。接口限定回环地址及本地浏览器来源，不接受服务器路径、凭据和模型地址。可在后端设置 `ATLAS_SKILL_EVOLUTION_ENABLED=false` 关闭。

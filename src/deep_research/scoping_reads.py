@@ -39,9 +39,13 @@ async def search_once(query, timeout):
         AsyncTavilyClient(api_base_url=os.getenv("TAVILY_API_URL") or None), asynchronous=True,
     )
     try:
-        data = await client.search(
-            safe_query(query), max_results=3, include_raw_content=False, timeout=timeout
-        )
+        public_query = safe_query(query)
+        from deep_research.usage_accounting import request_attempt
+        with request_attempt(messages=[public_query, timeout], operation="search") as usage:
+            data = await client.search(
+                public_query, max_results=3, include_raw_content=False, timeout=timeout
+            )
+            usage.observe(data)
     except TavilyTimeout as exc:
         raise TimeoutError() from exc
     if (

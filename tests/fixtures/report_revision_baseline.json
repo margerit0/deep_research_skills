@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "fixture": "tests/revision_architecture_fixtures.py",
+  "legacy_commit": "c354bb6",
+  "basis": "同一脱敏原始分批响应通过真实 review_report 入口；不是两次真实用户研究的账单或21/43次历史执行",
+  "boundary": "本对照统计原始审核至局部计划；后续修订写作、完整重审和版本选择由独立集成测试验证",
+  "paid_calls": false,
+  "legacy_command": "uv run --locked --extra dev python tests/revision_architecture_fixtures.py --source D:/deep_research_public_preview/src",
+  "candidate_command": "uv run --locked --extra dev python tests/revision_architecture_fixtures.py",
+  "cases": [
+    {
+      "case": "R1",
+      "legacy": {"model_requests": 10, "search_requests": 0, "verified": 27, "pending": 7, "legacy_details": 5, "local_targets": [], "full_issue_set": false, "passed": false},
+      "candidate": {"model_requests": 11, "search_requests": 0, "verified": 28, "pending": 6, "legacy_details": 5, "local_targets": [11, 14, 16, 24], "full_issue_set": true, "passed": false},
+      "legacy_operations": {"source_selection": 1, "claim_review": 5, "excerpt_review": 4},
+      "candidate_operations": {"source_selection": 1, "claim_review": 5, "excerpt_review": 5},
+      "reason": "多一次独立摘录核验，保留原先被0号意见丢弃的同批证明；作者说明26仍由两个既有步骤核对"
+    },
+    {
+      "case": "R2",
+      "legacy": {"model_requests": 17, "search_requests": 0, "verified": 39, "pending": 47, "legacy_details": 12, "local_targets": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10], "full_issue_set": false, "passed": false},
+      "candidate": {"model_requests": 21, "search_requests": 0, "verified": 66, "pending": 20, "legacy_details": 12, "local_targets": [1, 2, 3, 4, 5, 6, 7, 15, 18, 59, 68, 80], "full_issue_set": true, "passed": false},
+      "legacy_operations": {"source_selection": 1, "claim_review": 11, "excerpt_review": 5},
+      "candidate_operations": {"source_selection": 1, "claim_review": 11, "excerpt_review": 9},
+      "reason": "恢复四批独立摘录核验；先纳入15/59和18/68/80关联组，再限制十二个编辑位置，完整阻断为20+2=22"
+    }
+  ],
+  "unknown": ["真实Token及费用", "真实供应商延迟", "真实报告语义质量"],
+  "quality_gate": "两套策略均未发布；不能把增加的必要核验请求伪装为成本节省"
+}

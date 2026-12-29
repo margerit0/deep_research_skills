@@ -132,6 +132,54 @@ def test_report_supplement_is_durably_bound_to_the_recovery_attempt(journal):
         })
 
 
+@pytest.mark.parametrize("kind,action,expected", [
+    ("review", "revise_report", "revise_report"),
+    ("review", "retry_report_review", "retry_report_review"),
+    ("review", "add_report_evidence", "add_report_evidence"),
+    ("review", None, "retry_report_review"),
+    ("review", "unrecognized_action", "retry_report_review"),
+    ("write", None, "retry_report_generation"),
+])
+def test_nested_report_resume_preserves_original_action_without_new_permission(journal, monkeypatch, kind, action, expected):
+    record = journal.reserve("thread", "turn", {"research_id": "research", "text": "Question", "expected_turn_id": None})
+    record = journal.reserve_recovery(record, "report-command", record["attempts"][-1]["run_id"], "checkpoint", "final_report_generation", kind=kind)
+    command = record["attempts"][-1]
+    record = journal.reserve_recovery(record, "resume-one", command["run_id"], "checkpoint", "final_report_generation")
+    record = journal.reserve_recovery(record, "resume-two", record["attempts"][-1]["run_id"], "checkpoint", "final_report_generation")
+    record["attempts"][-2]["owner_id"] = "previous-instance"
+    metadata = {"atlas_turn_id": "turn", "atlas_research_id": "research", "atlas_attempt_id": command["attempt_id"]}
+    if action is not None:
+        metadata["atlas_report_action"] = action
+    original = {"thread_id": "thread", "run_id": command["run_id"], "status": "error", "metadata": metadata}
+    conn = SimpleNamespace(store={"runs": [original]})
+    snapshot = SimpleNamespace(values={"active_research_id": "research", "active_turn_id": "turn"},
+                               next=(), config={"configurable": {"checkpoint_id": "checkpoint"}})
+    created, stopped = [], []
+
+    async def read(*_):
+        return snapshot
+
+    async def stop(_conn, run_id, status):
+        stopped.append((str(run_id), status))
+
+    async def create(_conn, thread_id, payload, _headers, run_id):
+        created.append(payload)
+        conn.store["runs"].append({"thread_id": thread_id, "run_id": run_id, "status": "pending", "metadata": payload["metadata"]})
+
+    monkeypatch.setattr(submission_api, "read_snapshot", read)
+    monkeypatch.setattr(submission_api, "recovery_boundary", lambda *_: {"allowed": True, "node": "final_report_generation"})
+    monkeypatch.setattr(submission_api, "native_modules", lambda: (None, None, SimpleNamespace(set_status=stop)))
+    monkeypatch.setattr(submission_api, "create_native", create)
+    monkeypatch.setattr(submission_api, "flush_native", lambda: None)
+    asyncio.run(submission_api.dispatch(conn, journal, record, {}))
+    asyncio.run(submission_api.dispatch(conn, journal, record, {}))
+    assert len(created) == len(stopped) == 1
+    assert created[0]["input"] is None
+    assert created[0]["metadata"]["atlas_report_action"] == expected
+    assert created[0]["command"] == {"goto": "final_report_generation"}
+    assert journal.get("thread", "turn")["attempts"][-1]["dispatched"]
+
+
 def test_semantic_review_recovery_requires_missing_proof_and_configured_origin(journal, monkeypatch):
     record = reserve(journal)
     attempt = record["attempts"][0]

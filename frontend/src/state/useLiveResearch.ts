@@ -1164,7 +1164,7 @@ export function useLiveResearch(
       }
       scope = { version: 1, action: 'start' }
     }
-    const selection: RunSelection | undefined = continuing
+    let selection: RunSelection | undefined = continuing
       ? last.config.selection
       : config.configuration_version === 1 &&
           config.submission_recovery_version === 1 &&
@@ -1177,6 +1177,22 @@ export function useLiveResearch(
             ...(config.catalog.tavily_providers ? { tavily_provider: 'official' as const } : {}),
           })
         : undefined
+    if (selection && !continuing) {
+      const { research_budget_profile, ...existingSelection } = selection
+      const supported =
+        !live.workflow &&
+        config.catalog?.research_budget_policy_version === 1 &&
+        !!config.catalog.research_budget_profiles?.length
+      selection = supported
+        ? {
+            ...existingSelection,
+            research_budget_profile:
+              research_budget_profile ??
+              config.catalog?.default_research_budget_profile ??
+              'standard',
+          }
+        : existingSelection
+    }
     const directory = config.catalog
     if (
       selection &&
@@ -1188,6 +1204,10 @@ export function useLiveResearch(
         selection.skills.allowed.some(
           (name) => !directory.skills.some((skill) => skill.name === name),
         ) ||
+        (selection.research_budget_profile !== undefined &&
+          !directory.research_budget_profiles?.some(
+            (profile) => profile.id === selection.research_budget_profile,
+          )) ||
         (selection.tavily_provider !== undefined &&
           !directory.tavily_providers?.some(
             (provider) => provider.id === selection.tavily_provider && provider.available,
@@ -1428,6 +1448,8 @@ export function useLiveResearch(
       const boundary = receipt.recovery
       const existing = next.turns.at(-1)!.recoveryRequest
       const displayed = research.execution
+      const readingHash =
+        research.selectedReportSha256 ?? research.reportSelection?.preferred_report_sha256
       // Reconciliation can consume a pending request, or another tab can
       // advance to a different recovery. Neither authorizes a new click.
       if (
@@ -1440,7 +1462,12 @@ export function useLiveResearch(
         boundary.reason !== displayed.recovery.reason ||
         boundary.node !== displayed.recovery.node ||
         boundary.checkpoint_id !== displayed.recovery.checkpoint_id ||
-        (research.turns.at(-1)?.recoveryRequest && !existing)
+        boundary.report_sha256 !== displayed.recovery.report_sha256 ||
+        (research.turns.at(-1)?.recoveryRequest && !existing) ||
+        (receipt.report_selection &&
+          (readingHash !== receipt.report_selection.action_report_sha256 ||
+            receipt.report_selection.action_report_sha256 !==
+              displayed?.report_selection?.action_report_sha256))
       ) {
         commitRef.current({ type: 'live', threadId, research: next })
         return
@@ -1452,6 +1479,7 @@ export function useLiveResearch(
         checkpointId: boundary.checkpoint_id!,
         node: boundary.node!,
         ...(reportSourceUrl ? { reportSourceUrl } : {}),
+        ...(boundary.report_sha256 ? { reportSha256: boundary.report_sha256 } : {}),
       }
       next = {
         ...next,
@@ -1478,20 +1506,25 @@ export function useLiveResearch(
         report_source_unavailable: '未能读取该链接的正文，请检查页面或章节链接。',
       }
       const attempted = pending
+      const reportChanged =
+        error instanceof submissions.SubmissionError && error.reason === 'recovery_report_changed'
       const sourceError =
         attempted?.turns.at(-1)?.recoveryRequest?.reportSourceUrl &&
         error instanceof submissions.SubmissionError &&
         sourceErrors[error.reason]
-      if (sourceError && attempted) {
+      if ((sourceError || reportChanged) && attempted) {
         const turns = attempted.turns.map((turn, index) =>
           index === attempted.turns.length - 1 ? { ...turn, recoveryRequest: undefined } : turn,
         )
         const research = { ...attempted, turns }
-        reread = !commitRef.current({ type: 'live', threadId, research }, true)
+        const savedRecovery = commitRef.current({ type: 'live', threadId, research }, true)
+        reread = reportChanged || !savedRecovery
       }
       updateSync(threadId, {
         state: 'error',
-        message: sourceError || '恢复请求结果待确认，已保留恢复标识。正在重新读取状态。',
+        message: reportChanged
+          ? '可操作报告已变化，请回读当前版本并重新选择。'
+          : sourceError || '恢复请求结果待确认，已保留恢复标识。正在重新读取状态。',
       })
     } finally {
       sending.current.delete(threadId)

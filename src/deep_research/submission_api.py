@@ -131,6 +131,7 @@ class Recovery(BaseModel):
     parent_run_id: str
     checkpoint_id: str
     report_source_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    report_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
     @field_validator("parent_run_id", "checkpoint_id")
     @classmethod
@@ -428,6 +429,25 @@ def report_review_boundary(record, attempt, snapshot, tasks):
     }
 
 
+def report_version_payload(values, research_id, *, action_sha256=None):
+    """Read only verified complete versions; reading never authorizes execution."""
+    from deep_research.report_versions import public_versions
+    payload = public_versions(values, research_id)
+    if payload.get("report_selection"):
+        ids = {row["report_sha256"] for row in payload.get("report_versions", [])}
+        payload["report_selection"]["action_report_sha256"] = action_sha256 if action_sha256 in ids else None
+    return payload
+
+
+def report_parent_boundary(boundary, values):
+    if not boundary:
+        return boundary
+    reviews = values.get("report_reviews") or []
+    if reviews and reviews[-1].get("report_sha256"):
+        return {**boundary, "report_sha256": reviews[-1]["report_sha256"]}
+    return boundary
+
+
 async def receipt(conn, record):
     thread_id = record["thread_id"]
     attempt = record["attempts"][-1]
@@ -475,6 +495,9 @@ async def receipt(conn, record):
             },
         },
     }
+    from deep_research.usage_accounting import receipt_usage
+    if usage := receipt_usage(get_submission_journal(), thread_id, record["research_id"], attempt["run_id"]):
+        payload["usage_summary"] = usage
     thread = next(
         (item for item in conn.store["threads"] if str(item["thread_id"]) == thread_id),
         None,
@@ -534,11 +557,15 @@ async def receipt(conn, record):
             snapshot = await read_snapshot(conn, thread_id, requested_checkpoint)
     except Exception:
         return {**payload, "status": "blocked", "reason": "checkpoint_unavailable"}
+    if snapshot.values.get("active_research_id") == record["research_id"]:
+        payload.update(report_version_payload(snapshot.values, record["research_id"]))
     if completed_state(record, attempt, snapshot) and requested_checkpoint == str(
         snapshot.config["configurable"]["checkpoint_id"]
     ):
         write_boundary = report_write_boundary(record, attempt, snapshot, tasks)
-        report_boundary = write_boundary or report_review_boundary(record, attempt, snapshot, tasks)
+        report_boundary = report_parent_boundary(write_boundary or report_review_boundary(record, attempt, snapshot, tasks), snapshot.values)
+        payload.update(report_version_payload(snapshot.values, record["research_id"],
+                                              action_sha256=(report_boundary or {}).get("report_sha256")))
         if (report_boundary and run["status"] in ("pending", "running")
                 and attempt["owner_id"] in (None, INSTANCE_ID)):
             return payload
@@ -622,8 +649,11 @@ async def dispatch(conn, journal, record, headers):
             boundary = report_write_boundary(record, parent, snapshot, tasks)
         else:
             boundary = report_review_boundary(record, review_candidate_attempt(record), snapshot, tasks)
+        boundary = report_parent_boundary(boundary, snapshot.values)
         if not boundary or boundary["checkpoint_id"] != attempt["checkpoint_id"]:
             raise SubmissionConflict("recovery_checkpoint_changed")
+        if attempt.get("report_sha256") is not None and attempt["report_sha256"] != boundary.get("report_sha256"):
+            raise SubmissionConflict("recovery_report_changed")
         supplement = attempt.get("supplemental_evidence")
         if bool(supplement) != (boundary["reason"] == "add_report_evidence"):
             raise SubmissionConflict("recovery_payload_conflict")
@@ -705,6 +735,18 @@ async def dispatch(conn, journal, record, headers):
         }
         if review_candidate_attempt(record):
             payload["metadata"]["atlas_report_review_retry"] = True
+        if attempt["kind"] in {"review", "write"}:
+            payload["metadata"]["atlas_report_action"] = boundary["reason"]
+        elif attempt["kind"] == "resume" and (command := report_command_attempt(record)):
+            original = native_run(conn, record["thread_id"], command["run_id"])
+            action = (original or {}).get("metadata", {}).get("atlas_report_action")
+            # Continue the accepted action, never derive new writing permission
+            # from a later review. Historical commands without this field only
+            # retain their review or initial-generation permission.
+            payload["metadata"]["atlas_report_action"] = action if action in {
+                "revise_report", "retry_report_review", "add_report_evidence",
+                "retry_report_generation",
+            } else ("retry_report_review" if command["kind"] == "review" else "retry_report_generation")
         if attempt["kind"] in {"review", "write"}:
             update = {"research_status": "running"}
             if attempt["kind"] == "write":
@@ -927,7 +969,8 @@ async def handle(request, operation):
                         )
                         configuration = resolve_selection(
                             body.get("selection")
-                            or (defaults.model_dump(mode="json") if defaults else None)
+                            or (defaults.model_dump(mode="json") if defaults else None),
+                            **({"supports_research_budget": False} if candidate else {}),
                         )
                     record = store.accept(
                         thread_id,
@@ -959,6 +1002,7 @@ async def handle(request, operation):
                         or prior["parent_run_id"] != body["parent_run_id"]
                         or prior["checkpoint_id"] != body["checkpoint_id"]
                         or prior_source != body.get("report_source_url")
+                        or prior.get("report_sha256") != body.get("report_sha256")
                     ):
                         raise SubmissionConflict("recovery_payload_conflict")
                     if prior["run_id"] == record["attempts"][-1]["run_id"]:
@@ -981,6 +1025,8 @@ async def handle(request, operation):
                     or boundary["checkpoint_id"] != body["checkpoint_id"]
                 ):
                     raise SubmissionConflict("recovery_checkpoint_changed")
+                if body.get("report_sha256") is not None and body["report_sha256"] != boundary.get("report_sha256"):
+                    raise SubmissionConflict("recovery_report_changed")
                 source_url = body.get("report_source_url")
                 needs_source = boundary["reason"] == "add_report_evidence"
                 if bool(source_url) != needs_source:
@@ -1013,6 +1059,7 @@ async def handle(request, operation):
                     boundary["node"],
                     kind=recovery_kind or "resume",
                     supplemental_evidence=supplemental_evidence,
+                    report_sha256=body.get("report_sha256"),
                 )
                 # Only a verified recovery request retires an orphaned running run.
                 if current["status"] == "interrupted":

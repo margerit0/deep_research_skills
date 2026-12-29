@@ -200,9 +200,12 @@ def test_last_revision_can_fix_unchanged_sibling_rejected_after_context_edit(mod
                                  (4, "第四项已修正 [1]。")))
     review = refusal(updated, issues=["断言 2 与修改后前提冲突", "断言 4 仍有遗漏"], issue_claim_ids=[2, 4])
     plan = plan_remaining_revision(state, updated, review, previous, repair)
-    assert (list(plan.spans) if plan else None) == ([2, 4] if mode == "valid" else None)
+    assert (list(plan.spans) if plan else None) == ([2, 4] if mode == "valid" else [4])
     if plan:
-        assert list(plan.apply(edits((2, "错误前提已按原文收窄 [1]。"), (4, "第四项全部修正 [1]。"))))
+        requested = [(2, "错误前提已按原文收窄 [1]。"), (4, "第四项全部修正 [1]。")] if mode == "valid" else [(4, "第四项全部修正 [1]。")]
+        assert list(plan.apply(edits(*requested)))
+        if mode != "valid":
+            assert plan.deferred_claim_ids == (2,)
     review["issue_claim_ids"][0] = 0
     assert plan_remaining_revision(state, updated, review, previous, repair) is None
 

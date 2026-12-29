@@ -40,6 +40,7 @@ async function request(thread: LiveThread, research: LiveResearch, suffix = '', 
       'report_source_origin_not_allowed',
       'report_source_unavailable',
       'invalid_submission',
+      'recovery_report_changed',
       'scope_changed', 'scope_required', 'invalid_scope_selection', 'workflow_scoping_required', 'thread_changed',
     ].includes(error.reason)
       ? error.reason
@@ -96,10 +97,17 @@ export const submitResearch = (thread: LiveThread, research: LiveResearch) => {
 }
 export const resumeResearch = (thread: LiveThread, research: LiveResearch) => {
   const recovery = research.turns.at(-1)!.recoveryRequest!
-  return request(thread, research, `/recoveries/${recovery.id}`, {
-    research_id: research.id,
-    parent_run_id: recovery.parentRunId,
-    checkpoint_id: recovery.checkpointId,
-    ...(recovery.reportSourceUrl ? { report_source_url: recovery.reportSourceUrl } : {}),
-  }, recovery.reportSourceUrl ? 45000 : 15000)
+  return request(
+    thread,
+    research,
+    `/recoveries/${recovery.id}`,
+    {
+      research_id: research.id,
+      parent_run_id: recovery.parentRunId,
+      checkpoint_id: recovery.checkpointId,
+      ...(recovery.reportSha256 ? { report_sha256: recovery.reportSha256 } : {}),
+      ...(recovery.reportSourceUrl ? { report_source_url: recovery.reportSourceUrl } : {}),
+    },
+    recovery.reportSourceUrl ? 45000 : 15000,
+  )
 }

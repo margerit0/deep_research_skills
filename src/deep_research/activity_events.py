@@ -179,6 +179,10 @@ def safe_reason(exc):
         return "server" if code >= 500 else "invalid_request"
     if name == "incompletemodelstream":
         return "incomplete"
+    if name == "structuredoutputstreamerror" and (getattr(exc, "diagnostics", {}) or {}).get("reason") in {
+        "incomplete_response", "incomplete_assistant_text", "missing_completion", "empty_stream",
+    }:
+        return "incomplete"
     if name in {"repeatedmodelreasoning", "compressionrepeatedreasoning"}:
         return "reasoning_loop"
     if name in {"validationerror", "outputparserexception", "jsondecodeerror"}:

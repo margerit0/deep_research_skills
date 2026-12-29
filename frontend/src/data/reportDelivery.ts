@@ -8,6 +8,7 @@ import type {
 } from './liveSchema'
 import { reportDigest } from './reportDigest'
 import { writingDrafts } from './reportEvents'
+import type { RevisionProgress } from './reportVersions'
 import remarkGfm from 'remark-gfm'
 import remarkParse from 'remark-parse'
 import { unified } from 'unified'
@@ -121,6 +122,9 @@ export type ConfirmedReport = {
   reportSha256: string
   published: boolean
   review?: ReportReviewResult
+  revisionProgress?: RevisionProgress
+  retentionReason?: string
+  versionId?: string
 }
 export type VerificationFinding = {
   claimId: number
@@ -224,6 +228,47 @@ async function confirmOwnedReports(
     : research.reportReviewResult
   const terminal = research.status !== 'running'
   const reports: ConfirmedReport[] = []
+  // New ledgers preserve every independently confirmed complete manuscript.
+  // Their reviews stay attached to their own body and writing identity.
+  const versions = new Map(
+    (research.reportVersions ?? []).map((version) => [version.report_sha256, version]),
+  )
+  for (const version of [...versions.values()].reverse()) {
+    const owned =
+      version.research_id === research.id &&
+      (research.turns.some(
+        (item) => item.id === version.turn_id && item.runId === version.run_id,
+      ) ||
+        (version.turn_id === turn.id &&
+          research.execution?.attempts.some(
+            (item) => item.run_id === version.run_id && item.attempt_id === version.attempt_id,
+          )))
+    if (
+      !owned ||
+      !validReportBody(version.text) ||
+      (await digest(version.text)) !== version.report_sha256
+    )
+      continue
+    const review =
+      version.review?.report_sha256 === version.report_sha256 &&
+      version.review.writing_attempt_id === version.writing_attempt_id
+        ? version.review
+        : undefined
+    reports.push({
+      text: version.text,
+      reportSha256: version.report_sha256,
+      runId: version.run_id,
+      turnId: version.turn_id,
+      attemptId: version.attempt_id,
+      writingAttemptId: version.writing_attempt_id,
+      published: false,
+      review,
+      versionId: version.version_id,
+      revisionProgress: version.revision_progress ?? review?.revision_progress,
+      retentionReason: version.retention_reason,
+    })
+  }
+  const hasVersionLedger = reports.length > 0
   if (research.report && validReportBody(research.report)) {
     const hash = await digest(research.report)
     const identity = research.reportIdentity
@@ -238,16 +283,19 @@ async function confirmOwnedReports(
         : matches(research.reportReview)
           ? research.reportReview
           : undefined)
-    reports.push({
-      text: research.report,
-      published: true,
-      reportSha256: hash,
-      runId: identity?.runId ?? turn.runId ?? '',
-      turnId: identity?.turnId ?? turn.id,
-      attemptId: identity?.attemptId,
-      writingAttemptId: identity?.writingAttemptId ?? review?.writing_attempt_id ?? '',
-      review,
-    })
+    const existing = reports.find((report) => report.reportSha256 === hash)
+    if (existing) existing.published = true
+    else
+      reports.push({
+        text: research.report,
+        published: true,
+        reportSha256: hash,
+        runId: identity?.runId ?? turn.runId ?? '',
+        turnId: identity?.turnId ?? turn.id,
+        attemptId: identity?.attemptId,
+        writingAttemptId: identity?.writingAttemptId ?? review?.writing_attempt_id ?? '',
+        review,
+      })
   }
   for (const stream of [...(research.reportStreams ?? [])].reverse()) {
     if (
@@ -272,7 +320,7 @@ async function confirmOwnedReports(
           : undefined
       // A final checkpoint chooses its actual reviewed version, not any older
       // successful write which happens to remain in the journal.
-      if (terminal && latestReview && !matching) continue
+      if (terminal && latestReview && !matching && !hasVersionLedger) continue
       const draft = writingDrafts(stream).find((item) => item.id === candidate.writingAttemptId)
       if (draft?.failedAfterFinish && !matching) continue
       if (
@@ -282,7 +330,11 @@ async function confirmOwnedReports(
             item.reportSha256 === candidate.reportSha256,
         )
       )
-        reports.push({ ...candidate, review: matching })
+        reports.push({
+          ...candidate,
+          review: matching,
+          revisionProgress: matching?.revision_progress,
+        })
     }
   }
   return reports
@@ -372,10 +424,24 @@ async function verify(
   const findings =
     summary?.findings.map((item) => ({ claimId: item.claim_id, message: item.message })) ??
     issues.map((message, index) => ({ claimId: ids?.[index] ?? 0, message }))
+  const structured =
+    review.issue_set?.report_sha256 === report.reportSha256
+      ? review.issue_set.issues
+          .filter((issue) => issue.status !== 'resolved')
+          .flatMap((issue) => {
+            const targets =
+              ['single', 'joint'].includes(issue.location) && issue.target_ids.length
+                ? issue.target_ids
+                : [0]
+            return targets.map((claimId) => ({ claimId, message: issue.reason }))
+          })
+      : []
+  findings.push(...structured)
   const explicitBlocked = new Set([
     ...(review.rejected_source_support ?? []).map((item) => item.claim_id),
     ...(ids ?? []).filter((id) => id > 0),
     ...(summary?.findings.map((item) => item.claim_id).filter((id) => id > 0) ?? []),
+    ...structured.map((item) => item.claimId).filter((id) => id > 0),
   ])
   if (
     reliable &&

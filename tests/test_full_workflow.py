@@ -980,6 +980,7 @@ def test_invalid_review_persists_safe_diagnostics_without_committing_or_regenera
     result = invoke(h.graph.ainvoke(payload, h.config))
     assert result["research_status"] == "partial" and result["final_report"] == ""
     assert result["report_reviews"][0]["diagnostics"] == error.diagnostics
+    assert result["report_selection"]["stop_reason"] == "review_unavailable"
     assert 'PRIVATE_RESPONSE' not in json.dumps(result["report_reviews"])
     assert result["source_evidence"] == evidence
     again = invoke(h.graph.ainvoke(payload, h.config))
@@ -1007,6 +1008,7 @@ def test_initial_report_budget_failure_retains_results_and_safe_diagnostics(harn
     last, = result["report_reviews"]
     assert last["status"] == "unavailable" and last["error_type"] == "ReportReviewBudgetError"
     assert last["diagnostics"] == error.diagnostics
+    assert result["report_selection"]["stop_reason"] == "review_budget"
     assert last["report_sha256"] == hashlib.sha256(original.encode()).hexdigest()
     assert h.writer.await_count == full.review_report.await_count == 1
     h.researcher.assert_awaited_once()
@@ -1169,7 +1171,8 @@ def test_explicit_revision_reuses_saved_draft_and_audits_new_text(harness, monke
         record_source_evidence(SOURCE["url"], {"raw_content": "The fee is estimated."})
     candidate = "Old text."
     previous = review_record(candidate, "old", {
-        "status": "completed", "passed": False, "issues": ["Fix the fee."],
+        "status": "completed", "passed": False,
+        "issues": ["全文结构需要调整：Fix the fee."], "issue_claim_ids": [0],
     })
     state = {"active_research_id": "r", "active_turn_id": "t", "research_status": "partial",
              "research_phase": "writing", "supervisor_status": "completed",
@@ -1435,6 +1438,9 @@ def test_explicit_revision_stops_before_unjustified_second_write(harness, monkey
     assert result["research_status"] == "partial" and not result.get("final_report")
     assert len(result["report_reviews"]) == 2 and "revision_failure" not in result["report_reviews"][-1]
     assert harness.writer.await_count == (2 if stop == "loop" else 1)
+    expected_reason = ("write_limit" if stop == "loop" else "review_budget" if stop in {"reads", "requests", "time"}
+                       else "no_progress" if stop == "unchanged" else "no_safe_targets")
+    assert result["report_selection"]["stop_reason"] == expected_reason
     assert not any(":remaining:" in key for key in saved)
     full.review_report.assert_awaited_once()
 

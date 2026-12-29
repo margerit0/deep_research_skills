@@ -63,6 +63,10 @@ class AgentState(MessagesState):
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
     report_reviews: list[dict]
+    report_versions: NotRequired[list[dict]]
+    report_selection: NotRequired[dict]
+    research_coverage: NotRequired[dict]
+    usage_summary: NotRequired[dict]
     effective_config: dict
     research_events: list[ResearchEvent]
     scoping: NotRequired[dict | None]

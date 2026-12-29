@@ -2,6 +2,7 @@ import type { BackendConfig, RunSelection } from '../data/liveSchema'
 import { roleLabels } from '../data/live'
 import { Icon } from './Icon'
 import { Picker } from './Picker'
+import { budgetLabels } from '../data/researchUsage'
 
 const effortOrder: Record<string, number> = {
   none: 0,
@@ -28,6 +29,7 @@ export function BackendControls({
   tavilyOpen = false,
   onTavilyOpen,
   onChange,
+  budgetEnabled = true,
 }: {
   config?: BackendConfig
   open: boolean
@@ -39,6 +41,7 @@ export function BackendControls({
   tavilyOpen?: boolean
   onTavilyOpen?: (open: boolean) => void
   onChange?: (selection: RunSelection) => void
+  budgetEnabled?: boolean
 }) {
   const catalog = config?.catalog
   const modelOptions =
@@ -62,6 +65,9 @@ export function BackendControls({
           models: catalog.defaults,
           skills: { mode: 'auto' as const, allowed: [] },
           ...(catalog.tavily_providers ? { tavily_provider: 'official' as const } : {}),
+          ...(budgetEnabled && catalog.research_budget_policy_version === 1
+            ? { research_budget_profile: catalog.default_research_budget_profile ?? 'standard' }
+            : {}),
         }
       : undefined)
   const selectedModel = catalog?.models.find((item) => item.id === chosen?.models.RESEARCHER)?.model
@@ -72,6 +78,11 @@ export function BackendControls({
     ]),
   )
   const canBalance = Object.entries(balanced).some(([role, id]) => chosen?.models[role] !== id)
+  const selectedBudgetProfile =
+    (locked ? config?.research_budget?.profile : undefined) ??
+    chosen?.research_budget_profile ??
+    catalog?.default_research_budget_profile ??
+    'standard'
   const model = config?.models.find((item) => item.role === 'RESEARCHER')?.model
   return (
     <>
@@ -158,6 +169,48 @@ export function BackendControls({
                     <strong>{item.model}</strong>
                   </div>
                 ))}
+            {selectable &&
+              chosen &&
+              budgetEnabled &&
+              catalog.research_budget_policy_version === 1 &&
+              (!locked ||
+                !!config?.research_budget ||
+                chosen.research_budget_profile !== undefined) &&
+              !!catalog.research_budget_profiles?.length && (
+                <div className="cw-budget-selection">
+                  <label className="cw-config-role">
+                    <span>研究预算</span>
+                    <select
+                      aria-label="研究预算档位"
+                      value={selectedBudgetProfile}
+                      disabled={locked}
+                      onChange={(event) =>
+                        onChange?.({
+                          ...chosen,
+                          research_budget_profile: event.target.value as
+                            'quick' | 'standard' | 'deep',
+                        })
+                      }
+                    >
+                      {catalog.research_budget_profiles.map((profile) => (
+                        <option key={profile.id} value={profile.id}>
+                          {profile.label ?? budgetLabels[profile.id]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {catalog.research_budget_profiles
+                    .filter((profile) => profile.id === selectedBudgetProfile)
+                    .map((profile) => (
+                      <p key={profile.id} data-testid="budget-profile-limits">
+                        最多 {profile.query_limit} 次新查询、{profile.summary_limit} 次摘要请求、
+                        {profile.supervisor_limit} 轮主管决策。来源覆盖检查目标{' '}
+                        {profile.source_target} 个，证据充分可提前停止。
+                      </p>
+                    ))}
+                  <p>发送后固定整项研究预算，补答与修订不重置额度。各档均须完整核验。</p>
+                </div>
+              )}
             {selectable ? (
               <p>
                 {locked

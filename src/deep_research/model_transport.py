@@ -19,6 +19,7 @@ from openai import APIConnectionError, APIError, APIStatusError
 from tenacity import AsyncRetrying, Retrying, retry_if_exception, stop_after_attempt, wait_exponential_jitter
 from deep_research.activity_events import CallStatus, observe_runnable_retry, safe_reason
 from deep_research.workflow_contract import message_text
+from deep_research.usage_accounting import request_attempt, observe_usage, usage_enabled
 
 
 GROK_MODEL_ATTEMPTS = 4
@@ -188,13 +189,15 @@ def research_retry_options(attempts, retryable=retryable_model_read):
                 wait=wait_exponential_jitter(initial=1, max=8), reraise=True)
 
 
-def retry_grok_read(model, read, *, retryable=retryable_model_read):
+def retry_grok_read(model, read, *, retryable=retryable_model_read, messages=None):
     """Retry one buffered model read without replaying its dependent actions."""
     grok = is_grok_model(model)
     status = CallStatus("model", GROK_MODEL_ATTEMPTS if grok else 1)
     def observed():
-        with status.reading():
-            return read()
+        with status.reading(), request_attempt(model, messages) as usage:
+            result = read()
+            usage.observe(result)
+            return result
     if not grok:
         return observed()
     return Retrying(**grok_retry_options(retryable=retryable), before_sleep=status.before_sleep)(observed)
@@ -215,7 +218,59 @@ def streaming_options(model) -> dict:
     return {"stream": True} if isinstance(model, ChatOpenAI) else {}
 
 
+def single_request_model(model):
+    """Disable SDK retries while preserving endpoint, pools and model bindings."""
+    if isinstance(model, RunnableBindingBase):
+        return model.model_copy(update={"bound": single_request_model(model.bound)})
+    changes = {}
+    for attribute, client_attribute in (("root_client", "client"), ("root_async_client", "async_client")):
+        root = getattr(model, attribute, None)
+        maximum = getattr(root, "max_retries", 0)
+        if root is not None and type(maximum) is int and maximum > 0 and hasattr(root, "with_options"):
+            client = root.with_options(max_retries=0)
+            changes[attribute] = client
+            changes[client_attribute] = client.chat.completions
+    if changes:
+        changes["max_retries"] = 0
+        return model.model_copy(update=changes)
+    return model
+
+
+def invoke_measured(model, messages, **options):
+    model = single_request_model(model)
+    with request_attempt(model, messages) as usage:
+        if hasattr(model, "with_config") and usage.id is not None:
+            from deep_research.usage_accounting import UsageStreamObserver
+            options = {**options, "config": merge_configs(options.get("config") or ensure_config(),
+                                                          {"callbacks": [UsageStreamObserver(usage)]})}
+        result = model.invoke(messages, **options)
+        usage.observe(result)
+        return result
+
+
+async def ainvoke_measured(model, messages, **options):
+    model = single_request_model(model)
+    with request_attempt(model, messages) as usage:
+        if hasattr(model, "with_config") and usage.id is not None:
+            from deep_research.usage_accounting import UsageStreamObserver
+            options = {**options, "config": merge_configs(options.get("config") or ensure_config(),
+                                                          {"callbacks": [UsageStreamObserver(usage)]})}
+        result = await model.ainvoke(messages, **options)
+        usage.observe(result)
+        return result
+
+
 def invoke_with_stream_retry(model, messages, *, compression=False):
+    from langchain_core.runnables.retry import RunnableRetry
+    if isinstance(model, RunnableRetry) and usage_enabled():
+        status = CallStatus("model", model.max_attempt_number)
+        def read_wrapped():
+            with status.reading():
+                return invoke_measured(model.bound, messages, **streaming_options(model.bound))
+        return Retrying(**research_retry_options(model.max_attempt_number,
+            retryable=lambda exc: isinstance(exc, model.retry_exception_types)),
+            before_sleep=status.before_sleep)(read_wrapped)
+    model = single_request_model(model)
     options = streaming_options(model)
     if not is_grok_model(model):
         if observed := observe_runnable_retry(model, messages, options):
@@ -230,18 +285,19 @@ def invoke_with_stream_retry(model, messages, *, compression=False):
                     if guard:
                         config = merge_configs(ensure_config(), {"callbacks": [ReasoningLoopGuard()]})
                         request = {**options, "config": config}
-                    response = complete_research_message(model, model.invoke(messages, **request))
+                    response = complete_research_message(model, invoke_measured(model, messages, **request))
                     if compression and not message_text(response.content):
                         raise IncompleteModelStream("Missing compression text")
                     return response
             return Retrying(**research_retry_options(status.maximum), before_sleep=status.before_sleep)(read)
-        return retry_grok_read(model, lambda: model.invoke(messages, **options))
-    return retry_grok_read(model, lambda: complete_grok_message(model, model.invoke(messages, **options)))
+        return retry_grok_read(model, lambda: invoke_measured(model, messages, **options), messages=messages)
+    return retry_grok_read(model, lambda: complete_grok_message(model, invoke_measured(model, messages, **options)), messages=messages)
 
 
 async def ainvoke_compression(model, messages):
     """Time the actual streamed request, including quiet or heartbeat-only streams."""
     status = CallStatus("model", RESEARCH_READ_ATTEMPTS)
+    model = single_request_model(model)
     detect = is_responses_model(model) and is_deepseek_flash_name(model.model_name)
     loop = asyncio.get_running_loop()
     loops = 0
@@ -254,7 +310,7 @@ async def ainvoke_compression(model, messages):
         return retryable_model_read(exc)
 
     async def read():
-        with status.reading():
+        with status.reading(), request_attempt(model, messages):
             start = loop.time()
             end = start + COMPRESSION_ATTEMPT
             async with asyncio.timeout_at(min(end, start + COMPRESSION_FIRST_TEXT)) as timer:
@@ -262,6 +318,7 @@ async def ainvoke_compression(model, messages):
                 parts, metadata = [], {}
                 async with aclosing(model.astream(messages)) as stream:
                     async for chunk in stream:
+                        observe_usage(chunk)
                         guard.observe_content(chunk.content)
                         metadata.update(chunk.response_metadata)
                         if chunk.invalid_tool_calls or chunk.tool_call_chunks:
@@ -286,6 +343,11 @@ async def ainvoke_compression(model, messages):
 
 async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max_attempts=None, operation=None):
     """Retry a buffered response before any tools or audit actions are dispatched."""
+    from langchain_core.runnables.retry import RunnableRetry
+    if isinstance(model, RunnableRetry) and usage_enabled():
+        max_attempts = min(max_attempts, model.max_attempt_number) if max_attempts is not None else model.max_attempt_number
+        model = model.bound
+    model = single_request_model(model)
     if max_attempts is not None:
         if type(max_attempts) is not int or max_attempts < 1:
             raise ValueError("Model request allowance must be a positive integer")
@@ -294,7 +356,7 @@ async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max
             if before_attempt is not None:
                 before_attempt()
             with status.reading():
-                response = await model.ainvoke(messages, **streaming_options(model))
+                response = await ainvoke_measured(model, messages, **streaming_options(model))
                 return complete_grok_message(model, response) if is_grok_model(model) else response
 
         return await AsyncRetrying(
@@ -307,7 +369,7 @@ async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max
             if before_attempt is not None:
                 before_attempt()
             with status.reading():
-                return complete_grok_message(model, await model.ainvoke(messages, **streaming_options(model)))
+                return complete_grok_message(model, await ainvoke_measured(model, messages, **streaming_options(model)))
 
         return await AsyncRetrying(**grok_retry_options(), before_sleep=status.before_sleep)(read)
 
@@ -315,7 +377,7 @@ async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max
         status = CallStatus("model", RESEARCH_READ_ATTEMPTS)
         async def read_research():
             with status.reading():
-                response = await model.ainvoke(messages, **streaming_options(model))
+                response = await ainvoke_measured(model, messages, **streaming_options(model))
                 return complete_research_message(model, response)
         return await AsyncRetrying(
             **research_retry_options(status.maximum),
@@ -327,7 +389,7 @@ async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max
             before_attempt()
         try:
             with status.reading():
-                return await model.ainvoke(messages, **streaming_options(model))
+                return await ainvoke_measured(model, messages, **streaming_options(model))
         except (httpx.RemoteProtocolError, httpx.ReadError, httpx.ReadTimeout) as exc:
             if attempt:
                 raise

@@ -46,7 +46,10 @@ async def plan_batch(candidates, earlier, limit, decide, previous):
     proposed = previous.get("ordered_candidates", [])
     proposal = None
     feedback = "not_requested"
-    if retryable - reassign.keys() or (len(pending) > 1 and (started or earlier)):
+    from deep_research.usage_accounting import active_budget
+    # The budgeted graph schedules fixed task identities deterministically.
+    # A scheduling-only request must not become another supervisor round.
+    if not active_budget() and (retryable - reassign.keys() or (len(pending) > 1 and (started or earlier))):
         prompt = (
             "根据已收到的阶段结果，为当前批次排列待执行任务。priority 只列待执行任务 ID 和希望改派的任务 ID。"
             "仅对 can_reassign 为 true 的任务改派，给出缺证据的具体原因及可行的新取证办法。"

@@ -197,6 +197,7 @@ export function Composer({ controller }: { controller: WorkspaceController }) {
         <div className="cw-composer-toolbar">
           {isLive ? (
             <BackendControls
+              budgetEnabled={!thread.live?.workflow}
               config={
                 lastLive && (liveBusy || lastLive.status === 'awaiting_input')
                   ? { ...lastLive.config, catalog: live.connection.config?.catalog }

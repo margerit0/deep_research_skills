@@ -54,7 +54,18 @@ async def run(journal, *, once=False):
             snapshot.get("models") != public_model_config(include_catalog=False)["models"]
         ):
             raise SubmissionConflict("configuration_changed")
-        with configuration_scope(snapshot):
+        from deep_research.usage_accounting import usage_scope
+        identity = state.get("_usage_identity") or {}
+        run_id = identity.get("run_id")
+        if not run_id:
+            record = tasks.journal.get(tasks.scope[0], tasks.turn_id)
+            attempts = record.get("attempts", []) if record else []
+            run_id = attempts[-1]["run_id"] if attempts else None
+        with configuration_scope(snapshot), usage_scope(
+            {**state, "effective_config": snapshot, "research_id": tasks.scope[1], "turn_id": tasks.turn_id},
+            "supervisor_tools", journal=tasks.journal, thread_id=tasks.scope[0],
+            run_id=run_id, managed=True, worker_job_id=job["id"],
+        ):
             await investigate(state, call, tasks, job=job)
 
     while True:

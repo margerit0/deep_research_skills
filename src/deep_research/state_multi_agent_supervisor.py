@@ -41,6 +41,10 @@ class SupervisorState(TypedDict):
     research_errors: list[ResearchError]
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
+    effective_config: dict
+    scoping: dict
+    coverage_requirements: list[dict]
+    research_coverage: dict
 
 MAX_CONCURRENT_RESEARCHERS = 3
 
@@ -60,6 +64,10 @@ class ResearchDelegation(BaseModel):
         description="Only when this task cannot begin without information only the user knows, "
                     "give the question the assigned worker must ask before searching.",
     )
+    direction_ids: list[str] = Field(default=[], max_length=32,
+                                    description="IDs of confirmed user directions this task covers; do not invent IDs.")
+    evidence_gap: str | None = Field(default=None, max_length=1000,
+                                     description="Concrete missing condition or conflict for a follow-up; empty on initial discovery.")
 
 
 class InitialResearchPlan(BaseModel):
@@ -72,7 +80,16 @@ class ConductResearch(ResearchDelegation):
     """委派独立研究。仅在该任务缺少用户独有信息时填写待答问题。"""
 
 
+class CoverageFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    direction_id: str = Field(min_length=1, max_length=128)
+    source_urls: list[str] = Field(default=[], max_length=80)
+    gaps: list[str] = Field(default=[], max_length=32)
+    conflicts: list[str] = Field(default=[], max_length=32)
+
+
 @tool
 class ResearchComplete(BaseModel):
     """用于标示研究流程已经完成的工具。"""
-    pass
+    coverage: list[CoverageFinding] = Field(default=[], max_length=32,
+                                description="One finding per confirmed direction: direction_id, source_urls, gaps, conflicts. Use only actual accepted sources.")

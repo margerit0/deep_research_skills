@@ -12,6 +12,7 @@
 
 import asyncio
 import logging
+import hashlib
 from functools import partial
 from uuid import uuid4
 
@@ -41,6 +42,10 @@ from deep_research.source_evidence import has_compression_fallback, merge_source
 from deep_research.prompts import lead_researcher_prompt
 from deep_research.research_events import emit_research_event, researcher_task
 from deep_research.research_manager import ManagerDecision, manage_round, manager_enabled, worker_concurrency
+from deep_research.research_budget import (
+    bounded_supervisor_messages, confirmed_directions, coverage_prompt, policy_for,
+    query_stage, research_source_inventory, validate_coverage,
+)
 from deep_research.research_tasks import current_tasks, capture_progress, PausedRead, USE_MATERIAL
 from deep_research.activity_events import task_progress, safe_reason
 from deep_research.submission_journal import SubmissionConflict
@@ -85,6 +90,13 @@ def get_notes_from_tool_calls(messages: list[BaseMessage]) -> list[str]:
 
 def _finish(state, messages, errors):
     """Keep successful work, but never turn an empty/failed investigation into success."""
+    coverage = state.get("research_coverage")
+    if policy_for(state):
+        coverage = coverage or validate_coverage(state, [])
+        if not coverage["complete"] and not any(error["code"] == "coverage_gap" for error in errors):
+            errors = [*errors, research_error(
+                "coverage_gap", "部分用户方向、必读来源或限定尚无完整证据，已保留实际缺口。", "supervisor_subgraph"
+            )]
     notes = get_notes_from_tool_calls(messages)
     if notes:
         status = "partial" if errors else "completed"
@@ -96,6 +108,7 @@ def _finish(state, messages, errors):
         "notes": notes,
         "supervisor_status": status,
         "research_errors": errors,
+        **({"research_coverage": coverage} if coverage is not None else {}),
     })
 
 # ===== 配置 (CONFIGURATION) =====
@@ -136,10 +149,12 @@ async def initial_delegation_fallback(state):
         + requirements_context(state)
     )
     try:
-        plan = await asyncio.to_thread(
-            invoke_with_structured_output_fallback, model, InitialResearchPlan, prompt, strategy="json_object",
-            _budget=_DecisionBudget(RESEARCH_READ_ATTEMPTS),
-        )
+        from deep_research.usage_accounting import operation_scope
+        with operation_scope("supervisor_decision", f"supervisor:{state.get('research_iterations', 0) + 1}", phase="supervisor"):
+            plan = await asyncio.to_thread(
+                invoke_with_structured_output_fallback, model, InitialResearchPlan, prompt, strategy="json_object",
+                _budget=_DecisionBudget(RESEARCH_READ_ATTEMPTS),
+            )
     except StructuredOutputStreamError as exc:
         if exc.diagnostics["reason"] != "schema_validation":
             raise
@@ -153,11 +168,13 @@ async def initial_delegation_fallback(state):
 
 
 async def manager_decision(prompt):
-    return await asyncio.to_thread(
-        invoke_with_structured_output_fallback, selected_model("SUPERVISOR", supervisor_model),
-        ManagerDecision, prompt, strategy="json_object",
-        _budget=_DecisionBudget(RESEARCH_READ_ATTEMPTS),
-    )
+    from deep_research.usage_accounting import operation_scope
+    with operation_scope("supervisor_decision", "manager:" + hashlib.sha256(prompt.encode()).hexdigest(), phase="supervisor"):
+        return await asyncio.to_thread(
+            invoke_with_structured_output_fallback, selected_model("SUPERVISOR", supervisor_model),
+            ManagerDecision, prompt, strategy="json_object",
+            _budget=_DecisionBudget(RESEARCH_READ_ATTEMPTS),
+        )
 
 # ===== 监督者节点 (SUPERVISOR NODES) =====
 
@@ -176,6 +193,7 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
         携带更新后状态、前往 supervisor_tools 节点的 Command
     """
     supervisor_messages = state.get("supervisor_messages", [])
+    policy = policy_for(state)
 
     # 准备包含当前日期与约束条件的系统消息
     system_message = lead_researcher_prompt.format(
@@ -185,6 +203,13 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
     )
     tasks = current_tasks()
     iteration = state.get("research_iterations", 0) + 1
+    if policy and iteration > policy["supervisor_limit"]:
+        return _finish(state, supervisor_messages, [*state.get("research_errors", []), research_error(
+            "iteration_limit", "研究达到共享主管决策上限，已保留材料和覆盖缺口。", "supervisor_subgraph")])
+    coverage_context = coverage_prompt(state)
+    if policy:
+        system_message += (f"\n本研究固定为{policy['label']}档，首轮最多 {policy['first_delegations']} 个任务，"
+                           f"最多 {policy['supervisor_limit']} 轮逻辑决策。先分配不同用户方向，证据充分可提前停止。")
     if tasks is not None:
         system_message += (
             "\n本次研究启用任务级澄清。请用 ConductResearch 委派所有独立范围。"
@@ -194,38 +219,57 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
         )
         if iteration == 1:
             system_message += "首轮只返回 ConductResearch 工具调用，所有可独立执行的范围在这一轮一并委派。"
-    messages = [SystemMessage(content=system_message)] + supervisor_messages
+    messages = [SystemMessage(content=system_message + coverage_context)] + bounded_supervisor_messages(
+        state, context_chars=len(coverage_context))
     messages[0].content += requirements_context(state)
 
     # 对下一步研究行动做出决策
     response = tasks.decision(iteration) if tasks else None
     if response is None:
+        reservation = None
+        if policy:
+            from deep_research.usage_accounting import reserve_operation, mark_dispatched, settle_operation
+            reservation = reserve_operation("supervisor_decision", f"supervisor:{iteration}", dimension="supervisor")
+            if reservation is None or not reservation.allowed:
+                return _finish(state, supervisor_messages, [*state.get("research_errors", []), research_error(
+                    "iteration_limit", "共享主管额度已用完或原决策正在对账，未重复派发。", "supervisor_subgraph")])
         try:
+            if reservation is not None:
+                mark_dispatched(reservation)
             selected = selected_model("SUPERVISOR", supervisor_model_with_tools, tools=supervisor_tool_definitions)
-            response = await ainvoke_with_stream_retry(selected, messages)
+            from deep_research.usage_accounting import operation_scope
+            with operation_scope("supervisor_decision", f"supervisor:{iteration}", phase="supervisor"):
+                response = await ainvoke_with_stream_retry(selected, messages)
             if tasks and iteration == 1:
                 plan = validated_first_delegations(response)
                 if plan is None:
                     logger.info("Supervisor first decision needs a validated JSON delegation plan")
-                    response = await initial_delegation_fallback(state)
+                    with operation_scope("supervisor_decision", f"supervisor:{iteration}", phase="supervisor"):
+                        response = await initial_delegation_fallback(state)
                 else:
                     response = response.model_copy(update={"tool_calls": [
                         {**call, "args": delegation.model_dump(exclude_none=True)}
                         for call, delegation in zip(response.tool_calls, plan.delegations)
                     ]})
         except Exception as exc:
+            if reservation is not None:
+                settle_operation(reservation, outcome="failed")
             log_node_failure(logger, "supervisor", exc)
             errors = [*state.get("research_errors", []), research_error(
                 "supervisor_failed", "研究协调器调用失败，已保留此前取得的研究结果。", "supervisor_subgraph"
             )]
             return _finish(state, supervisor_messages, errors)
+        if reservation is not None:
+            settle_operation(reservation, result=response.tool_calls)
         if tasks:
             calls = response.tool_calls
             research_calls = [
                 call for call in calls if call["name"] == "ConductResearch"
-            ] if iteration < max_researcher_iterations and all(
+            ] if (iteration <= policy["supervisor_limit"] if policy else iteration < max_researcher_iterations) and all(
                 call["name"] in {"ConductResearch", "think_tool"} for call in calls
             ) else []
+            if policy and iteration == 1:
+                research_calls = research_calls[:policy["first_delegations"]]
             tasks.save_decision(iteration, response, research_calls)
 
     return Command(
@@ -250,8 +294,13 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         ))
     completed = any(call["name"] == "ResearchComplete" for call in calls)
     iteration = state.get("research_iterations", 0)
-    exceeded = iteration >= max_researcher_iterations
+    policy = policy_for(state)
+    exceeded = iteration > policy["supervisor_limit"] if policy else iteration >= max_researcher_iterations
     if completed or not calls or exceeded:
+        if policy:
+            findings = [item for call in calls if call["name"] == "ResearchComplete"
+                        for item in call["args"].get("coverage", [])]
+            state = {**state, "research_coverage": validate_coverage(state, findings)}
         if exceeded and not completed:
             errors.append(research_error(
                 "iteration_limit", "研究达到协调轮次上限，覆盖范围可能不完整。", "supervisor_subgraph"
@@ -274,6 +323,12 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
                 ))
 
         research_calls = [call for call in calls if call["name"] == "ConductResearch"]
+        if policy and iteration == 1 and len(research_calls) > policy["first_delegations"]:
+            for postponed in research_calls[policy["first_delegations"]:]:
+                tool_messages.append(ToolMessage(
+                    content="首轮共享委派额度已满，本范围尚未调查，必须保留覆盖缺口。后续只可按真实缺口补查。",
+                    name="ConductResearch", tool_call_id=postponed["id"], status="error"))
+            research_calls = research_calls[:policy["first_delegations"]]
 
     except Exception as exc:
         log_node_failure(logger, "supervisor_tools", exc)
@@ -340,6 +395,15 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         "source_evidence": evidence,
         "research_errors": errors,
     }
+    if policy:
+        # All deliveries in this phase have now settled. Only later phases
+        # inherit unused quota; no worker can borrow it before this boundary.
+        current_stage = query_stage(state)
+        next_stage = min(current_stage + 1, iteration, 2)
+        if research_calls and not waiting and not unknown_receipt and current_stage < next_stage:
+            from deep_research.usage_accounting import advance_budget_stage
+            advance_budget_stage(next_stage)
+        update["research_coverage"] = validate_coverage({**state, **update}, [])
     if waiting:
         update["supervisor_status"] = "awaiting_input"
         update["notes"] = get_notes_from_tool_calls([*supervisor_messages, *tool_messages])
@@ -352,6 +416,7 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
 
 async def execute_research(state, call, tasks):
     if tasks:
+        from deep_research.usage_accounting import current_usage_identity
         iteration = state.get("research_iterations", 1)
         job_id = enqueue(
             tasks, tasks.task_id(iteration, call["id"]),
@@ -361,12 +426,29 @@ async def execute_research(state, call, tasks):
                 "user_requirements": state.get("user_requirements", ""),
                 "research_constraints": constraints_for(state),
                 "effective_config": tasks.worker_configuration,
+                "coverage_requirements": confirmed_directions(state),
+                "research_coverage": state.get("research_coverage"),
+                "sources": state.get("sources", []),
+                "_usage_identity": current_usage_identity(),
             }},
             worker_concurrency() if background_workers_enabled() else None,
         )
         if job_id is not None:
             return await wait_for_delivery(tasks.journal, job_id)
     return await investigate(state, call, tasks)
+
+
+def delegation_gap(state, call):
+    explicit = call["args"].get("evidence_gap")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit
+    coverage = state.get("research_coverage") or {}
+    if coverage.get("required_pages_missing"):
+        return "必读来源仍未取得：" + "、".join(coverage["required_pages_missing"])
+    selected = set(call["args"].get("direction_ids") or [])
+    gaps = [gap for row in coverage.get("directions", []) if row.get("id") in selected
+            for gap in [*row.get("gaps", []), *row.get("conflicts", [])]]
+    return "；".join(gaps) if gaps else None
 
 
 async def investigate(state, call, tasks, *, job=None):
@@ -429,14 +511,26 @@ async def investigate(state, call, tasks, *, job=None):
     if recovery:
         constraints = saved["constraints"]
         question_to_ask = None
+    evidence_gap = delegation_gap(state, call)
+    if tasks and answer and not recovery and (planned_question or saved.get("clarification_question") or continuation):
+        # Only a registered task's accepted clarification can establish this
+        # new evidence gap. Recovery commands retain the original scope/limits.
+        question = planned_question or saved.get("clarification_question") or "原任务待答范围"
+        evidence_gap = evidence_gap or ("本任务已收到澄清回答，尚需核对其限定范围：" + question)[:1000]
+    budget_context = {"source_count": len(state.get("sources", [])), "evidence_gap": evidence_gap,
+                      "coverage_complete": (state.get("research_coverage") or {}).get("complete", False)}
     progress = capture_progress(tasks, task_id, job["id"] if job else None, saved)
-    with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader), progress as latest:
+    with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader), progress as latest, research_source_inventory(tasks):
         try:
             inputs = {
                 "researcher_messages": messages, "research_topic": topic,
                 "research_brief": state.get("research_brief", ""),
                 "user_requirements": state.get("user_requirements", ""),
                 "research_constraints": constraints,
+                "budget_task_id": task_id or call["id"],
+                "effective_config": tasks.worker_configuration if tasks else state.get("effective_config", {}),
+                "coverage_requirements": confirmed_directions(state),
+                "budget_context": budget_context,
                 **({"planned_clarification_question": question_to_ask} if question_to_ask else {}),
                 **({
                     "loaded_required_skills": continuation["loaded_required_skills"],
@@ -483,6 +577,8 @@ async def investigate(state, call, tasks, *, job=None):
         output = {
             key: result[key] for key in ("raw_notes", "research_errors", "failure_reason") if key in result
         }
+        if policy_for(state):
+            output["budget_context"] = budget_context
         if saved.get("recovery_turns"):
             output["recovery_turns"] = saved["recovery_turns"]
         sources = allowed_sources(result.get("sources", saved.get("sources", [])), constraints)

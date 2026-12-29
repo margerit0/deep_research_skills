@@ -2,6 +2,13 @@ import { z } from 'zod'
 import { proposalSchema, scopeSelectionSchema, scopeActionSchema, scopeLogSchema } from './scoping'
 import { activityLogSchema } from './activityEvents'
 import {
+  budgetProfileIdSchema,
+  budgetProfileSchema,
+  effectiveBudgetSchema,
+  usageSummarySchema,
+} from './researchUsage'
+import { issueSetSchema, reportSelectionSchema, revisionProgressSchema } from './reportVersions'
+import {
   workflowBindingSchema,
   workflowNodeEventSchema,
   workflowRefSchema,
@@ -13,6 +20,7 @@ export const selectionSchema = z.object({
   models: z.record(z.string(), z.string()),
   skills: z.object({ mode: z.enum(['auto', 'manual']), allowed: z.array(z.string()) }),
   tavily_provider: z.enum(['official', 'ivanli']).optional(),
+  research_budget_profile: budgetProfileIdSchema.optional(),
 })
 export type RunSelection = z.infer<typeof selectionSchema>
 export function sameSelection(a: RunSelection, b?: RunSelection) {
@@ -21,6 +29,7 @@ export function sameSelection(a: RunSelection, b?: RunSelection) {
     a.version === b.version &&
     a.skills.mode === b.skills.mode &&
     (a.tavily_provider ?? 'official') === (b.tavily_provider ?? 'official') &&
+    a.research_budget_profile === b.research_budget_profile &&
     JSON.stringify([...a.skills.allowed].sort()) === JSON.stringify([...b.skills.allowed].sort()) &&
     Object.keys(a.models).length === Object.keys(b.models).length &&
     Object.entries(a.models).every(([role, id]) => b.models[role] === id)
@@ -54,6 +63,7 @@ export const backendConfigSchema = z.object({
   workflow_execution_version: z.literal(1).optional(),
   workflow_events_version: z.literal(1).optional(),
   selection: selectionSchema.optional(),
+  research_budget: effectiveBudgetSchema.optional().catch(undefined),
   skill_revisions: z.record(z.string(), z.string()).optional(),
   tavily_config_id: z
     .string()
@@ -65,6 +75,9 @@ export const backendConfigSchema = z.object({
       balanced: z.record(z.string(), z.record(z.string(), z.string())).optional(),
       efforts: z.record(z.string(), z.string()).optional(),
       defaults: z.record(z.string(), z.string()),
+      research_budget_policy_version: z.number().int().positive().optional().catch(undefined),
+      research_budget_profiles: z.array(budgetProfileSchema).optional().catch(undefined),
+      default_research_budget_profile: budgetProfileIdSchema.optional().catch(undefined),
       skills: z.array(
         z.object({ name: z.string(), description: z.string(), when_to_use: z.string().optional() }),
       ),
@@ -201,6 +214,8 @@ export const verificationSummarySchema = z
     }
   })
 const verificationMetadata = {
+  issue_set: issueSetSchema.optional().catch(undefined),
+  revision_progress: revisionProgressSchema.optional().catch(undefined),
   verification_summary: verificationSummarySchema.optional().catch(undefined),
   claim_parser_version: z.number().int().positive().optional().catch(undefined),
   claim_context_version: z.number().int().positive().optional().catch(undefined),
@@ -317,6 +332,7 @@ export const reportReviewResultSchema = z.union([
   }),
   z.object({
     status: z.literal('unavailable'),
+    revision_progress: revisionProgressSchema.optional().catch(undefined),
     writing_attempt_id: z.string().min(1),
     report_sha256: digestSchema,
     error_type: z
@@ -353,6 +369,27 @@ export const reportReviewResultSchema = z.union([
   }),
 ])
 export type ReportReviewResult = z.infer<typeof reportReviewResultSchema>
+export const reportVersionSchema = z.object({
+  version_id: digestSchema,
+  report_sha256: digestSchema,
+  parent_report_sha256: digestSchema.nullable(),
+  research_id: z.string().min(1),
+  run_id: z.string().min(1),
+  turn_id: z.string().min(1),
+  attempt_id: z.string().min(1),
+  writing_attempt_id: z.string().min(1),
+  complete: z.literal(true),
+  text: z.string().min(1).max(1000000),
+  review: reportReviewResultSchema.optional().catch(undefined),
+  revision_progress: revisionProgressSchema.optional().catch(undefined),
+  retention_reason: z.string().optional(),
+})
+const reportVersionsSchema = z.array(z.unknown()).transform((versions) =>
+  versions.flatMap((version) => {
+    const parsed = reportVersionSchema.safeParse(version)
+    return parsed.success ? [parsed.data] : []
+  }),
+)
 export type ResearchSource = z.infer<typeof sourceSchema>
 export const researchEventSchema = z.object({
   version: z.literal(1),
@@ -554,6 +591,9 @@ export const submissionReceiptSchema = z.object({
   version: z.literal(1),
   configuration: backendConfigSchema.optional(),
   workflow_binding: workflowBindingSchema.optional(),
+  usage_summary: usageSummarySchema.optional().catch(undefined),
+  report_versions: reportVersionsSchema.optional().catch(undefined),
+  report_selection: reportSelectionSchema.optional().catch(undefined),
   thread_id: z.string(),
   research_id: z.string(),
   turn_id: z.string(),
@@ -583,6 +623,7 @@ export const submissionReceiptSchema = z.object({
   recovery: z.object({
     allowed: z.boolean(),
     reason: z.string(),
+    report_sha256: digestSchema.optional().catch(undefined),
     checkpoint_id: z.string().optional(),
     node: z
       .enum([
@@ -618,6 +659,7 @@ export const turnSchema = z.object({
       checkpointId: z.string(),
       node: z.string(),
       reportSourceUrl: z.string().optional(),
+      reportSha256: digestSchema.optional(),
     })
     .optional(),
   transport: z.enum(['sending', 'accepted', 'uncertain', 'rejected']),
@@ -643,6 +685,10 @@ export const liveResearchSchema = z.object({
     .array(reportReviewResultSchema.nullish().transform((review) => review ?? undefined))
     .optional()
     .catch(undefined),
+  reportVersions: reportVersionsSchema.optional().catch(undefined),
+  reportSelection: reportSelectionSchema.optional().catch(undefined),
+  selectedReportSha256: digestSchema.optional().catch(undefined),
+  usageSummary: usageSummarySchema.optional().catch(undefined),
   notes: z.array(z.string()),
   sources: z.array(sourceSchema),
   errors: z.array(errorSchema),
@@ -691,6 +737,9 @@ export const graphValuesSchema = z.object({
   research_status: researchStatusSchema.optional(),
   research_phase: researchPhaseSchema.optional(),
   effective_config: backendConfigSchema.optional(),
+  report_versions: reportVersionsSchema.optional().catch(undefined),
+  report_selection: reportSelectionSchema.optional().catch(undefined),
+  usage_summary: usageSummarySchema.optional().catch(undefined),
   research_brief: z.string().nullish(),
   final_report: z.string().optional(),
   report_reviews: z

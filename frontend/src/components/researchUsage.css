@@ -1,0 +1,104 @@
+#atlas-conversation-workspace .cw-research-usage {
+  border: 1px solid var(--cw-line);
+  border-radius: 12px;
+  background: var(--cw-card);
+  margin: 12px 0;
+  padding: 0 16px 12px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  > summary {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    cursor: pointer;
+    list-style: none;
+  }
+  > summary > svg:last-child {
+    margin-left: auto;
+  }
+  &:not([open]) {
+    padding-bottom: 0;
+  }
+  p {
+    line-height: 1.6;
+    margin: 8px 0;
+  }
+  .cw-usage-budget,
+  .cw-usage-costs {
+    border-top: 1px solid var(--cw-line);
+    padding-block: 8px;
+  }
+  .cw-usage-scopes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 0;
+  }
+  button {
+    border: 1px solid var(--cw-line);
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: var(--cw-card);
+    color: var(--cw-text);
+    cursor: pointer;
+  }
+  button[aria-pressed='true'] {
+    background: var(--cw-tabs);
+    color: var(--cw-accent-text);
+  }
+  .cw-usage-totals {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(140px, 100%), 1fr));
+    gap: 10px 14px;
+  }
+  .cw-usage-totals > div {
+    min-width: 0;
+  }
+  dt {
+    color: var(--cw-muted);
+  }
+  dd {
+    margin: 4px 0 0;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .cw-usage-coverage {
+    color: var(--cw-muted);
+  }
+  .cw-usage-stages > summary {
+    cursor: pointer;
+    min-height: 32px;
+  }
+}
+#atlas-conversation-workspace .cw-report-versions {
+  margin-block: 4px 14px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  label {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  select {
+    max-width: 100%;
+    min-height: 36px;
+    padding: 4px 8px;
+    border: 1px solid var(--cw-line);
+    border-radius: 8px;
+    background: var(--cw-card);
+    color: var(--cw-text);
+  }
+  p {
+    line-height: 1.6;
+    margin: 8px 0;
+  }
+  details {
+    margin-top: 8px;
+  }
+  details > summary {
+    cursor: pointer;
+    min-height: 30px;
+  }
+}

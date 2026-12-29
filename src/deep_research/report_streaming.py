@@ -273,12 +273,17 @@ async def write_report_draft(model, messages, recorder, *, status=None):
             status.emit("running", phase=next_phase)
         phase = next_phase
 
-    async with asyncio.timeout_at(min(end, start + REPORT_FIRST_TEXT)) as timer:
-        def first_text():
-            timer.reschedule(end)
-            announce("writing")
+    from deep_research.model_transport import single_request_model
+    from deep_research.usage_accounting import request_attempt
+    model = single_request_model(model)
+    source = messages.messages if isinstance(messages, ClaimRevision) else messages
+    with request_attempt(model, source, operation="report_generation"):
+        async with asyncio.timeout_at(min(end, start + REPORT_FIRST_TEXT)) as timer:
+            def first_text():
+                timer.reschedule(end)
+                announce("writing")
 
-        return await read_report_draft(model, messages, recorder, first_text, announce)
+            return await read_report_draft(model, messages, recorder, first_text, announce)
 
 
 async def read_report_draft(model, messages, recorder, first_text, announce):
@@ -333,6 +338,8 @@ async def read_report_draft(model, messages, recorder, first_text, announce):
                         chunk = task.result()
                     except StopAsyncIteration:
                         break
+                    from deep_research.usage_accounting import observe_usage
+                    observe_usage(chunk)
                     finish_reason = getattr(chunk, "response_metadata", {}).get(finish_key) or finish_reason
                     content = getattr(chunk, "content", None)
                     if not has_text and isinstance(content, list) and any(
@@ -351,7 +358,10 @@ async def read_report_draft(model, messages, recorder, first_text, announce):
                     await iterator.aclose()
         else:
             # Compatibility for standalone non-streaming models; no fake tokens.
-            accept(public.feed(report_text(await model.ainvoke(messages))))
+            chunk = await model.ainvoke(messages)
+            from deep_research.usage_accounting import observe_usage
+            observe_usage(chunk)
+            accept(public.feed(report_text(chunk)))
         if is_grok_model(model):
             if not finish_reason:
                 raise IncompleteModelStream("Report stream ended without a finish reason")

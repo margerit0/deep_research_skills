@@ -19,6 +19,7 @@ import { Icon } from './Icon'
 import { ReportReviewNotice, hasUnpublishedReview } from './ReportReviewNotice'
 import { LiveReport } from './LiveReport'
 import { useReportDelivery } from '../state/useReportDelivery'
+import { ResearchUsage } from './ResearchUsage'
 import './researchTasks.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
@@ -90,11 +91,18 @@ function ExecutionRecoveryNote({
 }: {
   research: LiveResearch
   thread: LiveThread
-  children: (hasCompleteReport: boolean, receipt: SubmissionReceipt) => ReactNode
+  children: (
+    hasCompleteReport: boolean,
+    receipt: SubmissionReceipt,
+    canOperateReport: boolean,
+  ) => ReactNode
 }) {
   const delivery = useReportDelivery(research, thread)
   const receipt = research.execution
   if (!receipt) return null
+  const canOperateReport =
+    !receipt.report_selection ||
+    (!!delivery && delivery.report.reportSha256 === receipt.report_selection.action_report_sha256)
   const message =
     delivery && receipt.recovery.reason === 'retry_report_generation'
       ? '完整报告已保留。请回读当前核验与恢复状态，引用前核对待核实内容。'
@@ -103,7 +111,8 @@ function ExecutionRecoveryNote({
   return (
     <div className="cw-connection-alert" role="status" data-testid="execution-recovery-note">
       <p>{message}</p>
-      {children(!!delivery, receipt)}
+      {!canOperateReport && <p>当前阅读版本只读，请先切换到当前受理允许的可操作版本。</p>}
+      {children(!!delivery, receipt, canOperateReport)}
     </div>
   )
 }
@@ -355,6 +364,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
         )}
         {researches.map((run) => (
           <article className="cw-message-pair" key={run.id} data-run-id={run.id} data-source="live">
+            <ResearchUsage research={run} />
             {run.config.selection && (
               <details className="cw-config-history">
                 <summary>本轮配置</summary>
@@ -489,6 +499,13 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                 <StableReport
                   thread={thread.live!}
                   research={run}
+                  onSelectVersion={(sha256) =>
+                    controller.dispatch({
+                      type: 'report-select',
+                      researchId: run.id,
+                      reportSha256: sha256,
+                    })
+                  }
                   replayState={
                     live.reportReplayStates[thread.id]?.runId === run.turns.at(-1)?.runId
                       ? live.reportReplayStates[thread.id]?.state
@@ -508,7 +525,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                 )}
                 {run.execution && executionMessage(run.execution) && (
                   <ExecutionRecoveryNote research={run} thread={thread.live!}>
-                    {(hasCompleteReport, receipt) =>
+                    {(hasCompleteReport, receipt, canOperateReport) =>
                       run.id === researches.at(-1)?.id ? (
                         <>
                           {receipt.retry_allowed && (
@@ -522,6 +539,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                             </button>
                           )}
                           {receipt.recovery.allowed &&
+                            canOperateReport &&
                             receipt.recovery.reason === 'add_report_evidence' &&
                             !run.turns.at(-1)?.recoveryRequest && (
                               <form
@@ -556,6 +574,7 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                               </form>
                             )}
                           {receipt.recovery.allowed &&
+                            canOperateReport &&
                             !(
                               hasCompleteReport &&
                               receipt.recovery.reason === 'retry_report_generation'
