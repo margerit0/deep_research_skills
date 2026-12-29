@@ -147,6 +147,8 @@ export function getResearcherNodes(run?: LiveResearch): NodeDetail[] {
           ? `第 ${last.round} 轮实际委派的研究任务。进度与时间来自后端执行事件。`
           : '任务状态和结果来自服务端回执。',
       duration: last || work ? `${(elapsed / 1000).toFixed(1)} s` : '—',
+      elapsedMs: last || work ? elapsed : undefined,
+      previousElapsedMs: work?.previous?.elapsed_ms,
       countLabel: '检索次数',
       count: last || work ? String(searchCount) : '—',
       tool: last?.tool

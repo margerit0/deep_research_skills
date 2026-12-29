@@ -4,6 +4,7 @@ import { modelName, statusText } from '../data/mock'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { Icon } from './Icon'
 import { ExecutionHistory } from './ExecutionHistory'
+import { NodeTimingDetails } from './NodeTimingDetails'
 import type { ReportDelivery } from '../state/useReportDelivery'
 import { presentReportNode } from '../data/reportPresentation'
 
@@ -158,10 +159,18 @@ export function Inspector({
                   : modelName(run.config.model)}
             </dd>
           </div>
-          <div>
-            <dt>已用时</dt>
-            <dd>{node.duration}</dd>
-          </div>
+          <NodeTimingDetails
+            key={JSON.stringify([
+              state.activeThreadId,
+              liveRun?.id ?? run?.id,
+              liveRun?.turns.at(-1)?.id,
+              node.id,
+              state.inspectorTab,
+            ])}
+            node={node}
+            actualMode={actualMode}
+            interrupted={recordedInterruption}
+          />
           <div>
             <dt>{node.countLabel}</dt>
             <dd>{node.count}</dd>

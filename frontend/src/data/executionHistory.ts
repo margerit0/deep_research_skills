@@ -23,6 +23,15 @@ export function durationText(ms: number) {
   return `${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`
 }
 
+export function preciseDurationText(ms: number) {
+  const hours = Math.floor(ms / 3_600_000)
+  const minutes = Math.floor((ms % 3_600_000) / 60_000)
+  const seconds = Number(((ms % 60_000) / 1000).toFixed(3))
+  return [hours ? `${hours} 小时` : '', hours || minutes ? `${minutes} 分` : '', `${seconds} 秒`]
+    .filter(Boolean)
+    .join(' ')
+}
+
 const join = (...parts: (string | undefined | false)[]) => parts.filter(Boolean).join(' · ')
 const maybeDuration = (ms: number) => (ms > 0 ? ms : undefined)
 
@@ -400,6 +409,7 @@ export function executionHistory(
 ) {
   const entries = node.events.map(describe)
   const steps: HistoryStep[] = []
+  const callDetails: HistoryStep[] = []
   const notices = node.notice ? [node.notice] : []
   const byRun = new Map<string, { execution?: string; calls: Map<string, Call[]> }>()
   const scopes = new Map<string, HistoryEntry[]>()
@@ -472,6 +482,24 @@ export function executionHistory(
     })
   }
   for (const { execution, calls } of byRun.values()) {
+    for (const group of calls.values()) {
+      const unique = [...new Map(group.map((call) => [call.event.id, call])).values()].sort(
+        (a, b) => a.event.sequence - b.event.sequence,
+      )
+      const last = unique.at(-1)!.event
+      if (
+        last.operation === 'task_progress' ||
+        last.reason === 'capacity' ||
+        ['cached', 'original'].includes(last.outcome ?? '')
+      )
+        continue
+      const step = callStep(unique, running && !notices.length)
+      callDetails.push({
+        ...step,
+        duration: last.elapsed_ms,
+        summary: execution ? join(execution, step.summary) : step.summary,
+      })
+    }
     for (const step of activitySteps(calls, running)) {
       if (execution) step.summary = join(execution, step.summary)
       steps.push(step)
@@ -503,6 +531,7 @@ export function executionHistory(
     elapsed: research.at(-1)?.elapsed_ms,
     entries: entries.filter((e) => e.ctx?.source !== 'gap').sort((a, b) => a.at - b.at),
     steps: steps.sort((a, b) => a.at - b.at),
+    calls: callDetails.sort((a, b) => a.at - b.at),
     notices,
   }
 }

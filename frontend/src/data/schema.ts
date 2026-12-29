@@ -86,6 +86,8 @@ export interface NodeDetail {
   caption: string
   description: string
   duration: string
+  elapsedMs?: number
+  previousElapsedMs?: number
   countLabel: string
   count: string
   tool: string
