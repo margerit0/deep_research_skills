@@ -242,14 +242,19 @@ def scope_candidates_to_recheck(report, review):
     if not isinstance(locations, list):
         return [claim.claim_id for claim in candidates]
     changed = []
-    for claim in candidates:
+    candidate_ids = {claim.claim_id for claim in candidates}
+    for claim in parse_claims(report):
         index = claim.claim_id - 1
         old = locations[index] if index < len(locations) else None
-        if (not isinstance(old, dict) or old.get("kind") != claim.kind
+        candidate_changed = (claim.claim_id in candidate_ids and (
+                not isinstance(old, dict) or old.get("kind") != claim.kind
                 or claim.kind == "presentation_candidate" and review.get("presentation_review_version") != PRESENTATION_REVIEW_VERSION
                 or type(old.get("start")) is not int or old["start"] != claim.start
                 or type(old.get("end")) is not int or old["end"] != claim.end
-                or old.get("sha256") != hashlib.sha256(report[claim.start:claim.end].encode()).hexdigest()):
+                or old.get("sha256") != hashlib.sha256(report[claim.start:claim.end].encode()).hexdigest()))
+        semantic_changed = (isinstance(old, dict) and "semantic_sha256" in old
+                            and old["semantic_sha256"] != hashlib.sha256(claim.text.encode()).hexdigest())
+        if candidate_changed or semantic_changed:
             changed.append(claim.claim_id)
     return changed
 

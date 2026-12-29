@@ -4,6 +4,8 @@ These records prove provenance and coverage, not semantic completeness. Only
 retrieval code can populate them; model prose and Skills are never collected.
 """
 import asyncio
+from collections import defaultdict
+from copy import deepcopy
 from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
@@ -44,6 +46,9 @@ class SourceEvidence(TypedDict):
     truncated: bool
     section_id: NotRequired[str]
     task_uses: NotRequired[list[EvidenceUse]]
+    research_id: NotRequired[str]
+    text_sha256: NotRequired[str]
+    note_bindings: NotRequired[list[dict]]
 
 
 _evidence: ContextVar[list | None] = ContextVar("source_evidence", default=None)
@@ -90,6 +95,11 @@ def record_source_evidence(url: str, result: dict, *, section_id: str | None = N
         "end": min(len(body), SOURCE_LIMIT), "text": body[:SOURCE_LIMIT],
         "truncated": len(body) > SOURCE_LIMIT,
     }
+    from deep_research.usage_accounting import current_usage_identity
+    owner = current_usage_identity()
+    if research_id := (owner or {}).get("research_id") or result.get("research_id"):
+        record["research_id"] = research_id
+    record["text_sha256"] = _text_digest(record["text"])
     if section_id:
         record["section_id"] = section_id
     if uses := result.get("task_uses"):
@@ -101,23 +111,384 @@ def record_source_evidence(url: str, result: dict, *, section_id: str | None = N
     return dict(record)
 
 
+def _text_digest(text):
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonical(value):
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+
+
+def _unique_dicts(rows):
+    unique = {_canonical(row): deepcopy(row) for row in rows if isinstance(row, dict)}
+    return [unique[key] for key in sorted(unique)]
+
+
+def _evidence_geometry(record):
+    if not isinstance(record, dict):
+        return False
+    url, text, digest = record.get("url"), record.get("text"), record.get("body_sha256")
+    if (not isinstance(url, str) or not normalized_url(url) or not isinstance(text, str)
+            or not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest)
+            or record.get("body_kind") not in {"raw_content", "snippet"}
+            or type(record.get("truncated")) is not bool):
+        return False
+    start, end, characters = (record.get(key) for key in ("start", "end", "body_characters"))
+    if (any(type(value) is not int for value in (start, end, characters))
+            or not 0 <= start <= end <= characters or end - start != len(text)):
+        return False
+    if not record["truncated"] and (start != 0 or end != characters):
+        return False
+    return not record.get("text_sha256") or record["text_sha256"] == _text_digest(text)
+
+
+def validate_evidence_record(record, research_id=None, *, archive_record=None):
+    """Validate a full capture, or a verbatim view of a trusted capture.
+
+    A truncated view alone cannot establish the whole-page digest. Its caller
+    must supply the retrieval archive it came from; only the stored characters
+    and original interval are compared. A snippet can be an intact record but
+    cannot establish that a whole page was obtained.
+    """
+    if not _evidence_geometry(record):
+        return False
+    if research_id is not None and record.get("research_id") != research_id:
+        return False
+    full = record["start"] == 0 and record["end"] == record["body_characters"]
+    if full:
+        return _text_digest(record["text"]) == record["body_sha256"]
+    if not _evidence_geometry(archive_record):
+        return False
+    if research_id is not None and archive_record.get("research_id") != research_id:
+        return False
+    if any(record[key] != archive_record[key] for key in ("url", "body_sha256", "body_characters", "body_kind")):
+        return False
+    if (archive_record["start"] == 0 and archive_record["end"] == archive_record["body_characters"]
+            and _text_digest(archive_record["text"]) != archive_record["body_sha256"]):
+        return False
+    if not archive_record["start"] <= record["start"] <= record["end"] <= archive_record["end"]:
+        return False
+    start = record["start"] - archive_record["start"]
+    return archive_record["text"][start:start + len(record["text"])] == record["text"]
+
+
+def task_material_record(task):
+    """Normalize a private durable result or a flat offline task fixture."""
+    if not isinstance(task, dict):
+        return {}
+    payload = task.get("result") if isinstance(task.get("result"), dict) else task
+    note = next((payload[key] for key in ("compressed_research", "notes", "note")
+                 if isinstance(payload.get(key), (str, list))), "")
+    if isinstance(note, list):
+        note = "\n".join(value for value in note if isinstance(value, str))
+    identity = {key: task[key] for key in (
+        "task_id", "research_id", "status", "round", "turn_id", "tool_call_id", "direction_ids",
+        "object_ids", "dimensions", "research_topic") if key in task}
+    return {**identity, "notes": note, "sources": payload.get("sources", []),
+            "source_evidence": payload.get("source_evidence", payload.get("evidence", [])),
+            "references": payload.get("references", task.get("references", [])),
+            "tool_receipts": payload.get("tool_receipts", task.get("tool_receipts", []))}
+
+
+def _reference_urls(note):
+    labels = defaultdict(set)
+    for line in note.splitlines():
+        markers = list(re.finditer(r"\[(\d+)\]", line))
+        for index, marker in enumerate(markers):
+            end = markers[index + 1].start() if index + 1 < len(markers) else len(line)
+            labels[int(marker[1])].update(extract_urls(line[marker.end():end]))
+    return labels
+
+
+def bind_task_references(tasks, *, research_id=None):
+    """Bind local labels before any selection, without inferring identity by order.
+
+    The returned note digest lets unmanaged writing checkpoints recover the
+    same task identity from compact ``SourceEvidence.note_bindings``. Explicit
+    capture metadata can resolve two versions of one URL, but cannot resolve
+    a label that names two different URLs in the original task note.
+    """
+    rows = []
+    for task in _unique_dicts(task_material_record(value) for value in tasks or []):
+        task_id, note = task.get("task_id"), task.get("notes", "")
+        if not isinstance(task_id, str) or not task_id or not note:
+            continue
+        owner = task.get("research_id") or research_id
+        mappings = _reference_urls(note)
+        metadata = defaultdict(list)
+        for reference in task.get("references", []):
+            if isinstance(reference, dict) and type(reference.get("local_id")) is int:
+                metadata[reference["local_id"]].append(reference)
+        used = sorted({int(label) for label in re.findall(r"\[(\d+)\]", note) if int(label) > 0})
+        admitted = {normalized_url(row.get("url", "")) for row in task.get("sources", []) if isinstance(row, dict)}
+        records = []
+        invalid_urls = set()
+        for value in task.get("source_evidence", []):
+            if not isinstance(value, dict):
+                continue
+            record = deepcopy(value)
+            if "research_id" not in record and owner:
+                record["research_id"] = owner
+            if (admitted and normalized_url(record.get("url", "")) not in admitted
+                    or not validate_evidence_record(record, owner, archive_record=record)):
+                invalid_urls.add(record.get("url"))
+                continue
+            records.append(record)
+        for local_id in used:
+            row = {"task_id": task_id, "local_id": local_id,
+                   "research_id": owner or "", "note_sha256": _text_digest(note),
+                   "reference_id": f"{task_id}:{local_id}", "citation_token": f"[{task_id}:{local_id}]"}
+            urls = mappings.get(local_id, set())
+            references = metadata.get(local_id, [])
+            if not urls:
+                urls = {reference["url"] for reference in references if isinstance(reference.get("url"), str)}
+            if research_id is not None and owner != research_id:
+                rows.append({**row, "status": "invalid", "reason": "research_mismatch"})
+                continue
+            if len(urls) != 1:
+                rows.append({**row, "status": "ambiguous" if urls else "unbound",
+                             "reason": "ambiguous_local_label" if urls else "missing_local_mapping"})
+                continue
+            url = next(iter(urls))
+            row["url"] = url
+            if references and any(reference.get("url") != url for reference in references):
+                rows.append({**row, "status": "invalid", "reason": "mapping_mismatch"})
+                continue
+            candidates = [record for record in records if record["url"] == url]
+            declared = {reference.get("body_sha256") for reference in references if reference.get("body_sha256")}
+            if len(declared) > 1:
+                rows.append({**row, "status": "ambiguous", "reason": "ambiguous_capture"})
+                continue
+            if declared:
+                candidates = [record for record in candidates if record["body_sha256"] in declared]
+            versions = {record["body_sha256"] for record in candidates}
+            if not candidates:
+                rows.append({**row, "status": "invalid" if declared or url in invalid_urls else "unbound",
+                             "reason": "invalid_capture" if declared or url in invalid_urls else "missing_capture"})
+                continue
+            if len(versions) != 1:
+                rows.append({**row, "status": "ambiguous", "reason": "ambiguous_capture"})
+                continue
+            positions = {(reference.get("start"), reference.get("end")) for reference in references
+                         if "start" in reference and "end" in reference}
+            if len(positions) > 1:
+                rows.append({**row, "status": "ambiguous", "reason": "ambiguous_range"})
+                continue
+            candidate = max(candidates, key=lambda record: (record["end"] - record["start"], -record["start"]))
+            start, end = next(iter(positions), (candidate["start"], candidate["end"]))
+            if (type(start) is not int or type(end) is not int
+                    or not candidate["start"] <= start < end <= candidate["end"]):
+                rows.append({**row, "status": "invalid", "reason": "invalid_capture_range"})
+                continue
+            text = candidate["text"][start - candidate["start"]:end - candidate["start"]]
+            if any(reference.get("text") is not None and reference["text"] != text for reference in references):
+                rows.append({**row, "status": "invalid", "reason": "capture_text_mismatch"})
+                continue
+            rows.append({**row, "body_sha256": candidate["body_sha256"], "start": start, "end": end,
+                         "text_sha256": _text_digest(text), "body_kind": candidate["body_kind"],
+                         "title": candidate.get("title", ""),
+                         "critical": any(reference.get("critical") is True for reference in references),
+                         "status": "bound" if candidate["body_kind"] == "raw_content" else "snippet",
+                         "reason": "" if candidate["body_kind"] == "raw_content" else "snippet_only"})
+    return sorted(_unique_dicts(rows), key=lambda row: (row["task_id"], row["local_id"], row["note_sha256"]))
+
+
 def merge_source_evidence(*groups, sources: list[dict]) -> list[SourceEvidence]:
-    """Keep separate content versions of an accepted URL, with stable ordering."""
+    """Keep versions, disjoint intervals and all original task bindings."""
     allowed = {url for source in sources if (url := normalized_url(source["url"]))}
     records = {}
     for group in groups:
         for item in group or []:
-            if normalized_url(item["url"]) not in allowed:
+            if not isinstance(item, dict) or normalized_url(item.get("url", "")) not in allowed:
                 continue
-            key = item["url"], item["body_sha256"]
-            previous = records.setdefault(key, item)
-            if previous is not item:
-                uses = list(previous.get("task_uses", []))
-                uses.extend(use for use in item.get("task_uses", []) if use not in uses)
-                if item.get("section_id") and not previous.get("section_id"):
-                    previous = item
-                records[key] = {**previous, "task_uses": uses} if uses else previous
+            # Keep incomplete legacy records readable as leads. Missing
+            # geometry is not filled in and validate_evidence_record will
+            # reject them as proof.
+            key = (item.get("research_id") or "", item["url"], item.get("body_sha256", ""),
+                   item.get("start") if type(item.get("start")) is int else -1,
+                   item.get("end") if type(item.get("end")) is int else -1,
+                   _text_digest(item.get("text", "") if isinstance(item.get("text", ""), str) else ""))
+            if key not in records:
+                records[key] = deepcopy(item)
+                for field in ("task_uses", "note_bindings"):
+                    if records[key].get(field):
+                        records[key][field] = _unique_dicts(records[key][field])
+                continue
+            previous = records[key]
+            base = max((previous, item), key=lambda record: (bool(record.get("section_id")), _canonical(record)))
+            merged = deepcopy(base)
+            for field in ("task_uses", "note_bindings"):
+                values = _unique_dicts([*previous.get(field, []), *item.get(field, [])])
+                if values:
+                    merged[field] = values
+            records[key] = merged
     return [records[key] for key in sorted(records)]
+
+
+def research_evidence_inventory(state, *, writing_sources=None):
+    """Rebuild a private, order-independent inventory from accepted receipts.
+
+    Stored, admitted, task use and this writing window are separate facts. A
+    task's empty result cannot erase another task's capture, and a later body
+    at the same URL remains a separate version. No semantic judgment or network
+    operation is performed here.
+    """
+    owner = state.get("active_research_id") or state.get("research_id")
+    tasks = [task_material_record(task) for task in state.get("task_records", [])]
+    tasks = [task for task in tasks if task and (not owner or task.get("research_id", owner) == owner)]
+    sources = [source for source in state.get("sources", []) if isinstance(source, dict)]
+    records = [(record, None) for record in state.get("source_evidence", [])]
+    receipts = list(state.get("tool_receipts", []))
+    for task in tasks:
+        sources.extend(source for source in task.get("sources", []) if isinstance(source, dict))
+        records.extend((record, task.get("task_id")) for record in task.get("source_evidence", []))
+        receipts.extend(task.get("tool_receipts", []))
+    receipts = _unique_dicts(receipts)
+    receipts = [receipt for receipt in receipts if not owner or receipt.get("research_id", owner) == owner]
+    outcomes = []
+    requested = {url for url in state.get("requested_source_urls", []) if isinstance(url, str) and normalized_url(url)}
+    for receipt in receipts:
+        if isinstance(receipt.get("url"), str) and normalized_url(receipt["url"]):
+            requested.add(receipt["url"])
+            outcomes.append({key: receipt.get(key, "") for key in ("receipt_id", "task_id", "url", "status")})
+        records.extend((record, receipt.get("task_id")) for record in receipt.get("source_evidence", []))
+    accepted = {normalized_url(source.get("url", "")) for source in sources}
+    valid, invalid = [], []
+    for value, task_id in records:
+        if not isinstance(value, dict):
+            continue
+        record = deepcopy(value)
+        if "research_id" not in record and owner:
+            record["research_id"] = owner
+        if not validate_evidence_record(record, owner, archive_record=record):
+            invalid.append({"url": record.get("url", ""), "code": "invalid_capture"})
+            continue
+        if task_id:
+            uses = list(record.get("task_uses", []))
+            if not any(use.get("consumer_task_id") == task_id for use in uses):
+                uses.append({"producer_task_id": task_id, "producer_turn_id": "",
+                             "consumer_task_id": task_id, "consumer_turn_id": ""})
+            record["task_uses"] = _unique_dicts(uses)
+        valid.append(record)
+    versions = defaultdict(list)
+    for record in valid:
+        versions[record["url"], record["body_sha256"]].append(record)
+    bindings = bind_task_references(tasks, research_id=owner)
+    writing = writing_sources if writing_sources is not None else state.get("_writer_ranges", [])
+    visibility_known = writing_sources is not None or "_writer_ranges" in state
+    result = []
+    for (url, digest), captures in sorted(versions.items()):
+        visible = []
+        for value in writing or []:
+            if not isinstance(value, dict) or value.get("url") != url or value.get("body_sha256") != digest:
+                continue
+            record = deepcopy(value)
+            if "research_id" not in record and owner:
+                record["research_id"] = owner
+            for archive in captures:
+                # Saved writer ranges deliberately contain no second copy of
+                # the page text; their identity and continuous position must
+                # still be contained in the same trusted capture.
+                if "text" not in record:
+                    start, end = record.get("start"), record.get("end")
+                    if (record.get("research_id") == owner and type(start) is int and type(end) is int
+                            and archive["start"] <= start < end <= archive["end"]):
+                        visible.append({"start": start, "end": end})
+                        break
+                elif validate_evidence_record(record, owner, archive_record=archive):
+                    visible.append({"start": record["start"], "end": record["end"]})
+                    break
+        task_uses = _unique_dicts(use for record in captures for use in record.get("task_uses", []))
+        used_by = {use.get("consumer_task_id") for use in task_uses if use.get("consumer_task_id")}
+        used_by.update(row["task_id"] for row in bindings if row.get("url") == url
+                       and row.get("body_sha256") == digest and row["status"] == "bound")
+        best = max(captures, key=lambda row: (not row["truncated"], row["body_kind"] == "raw_content", len(row["text"])))
+        result.append({"url": url, "title": best.get("title", ""), "body_sha256": digest,
+                       "body_kind": best["body_kind"], "body_characters": best["body_characters"],
+                       "stored": True, "complete": best["body_kind"] == "raw_content" and not best["truncated"],
+                       "adopted": normalized_url(url) in accepted, "writer_visible": bool(visible),
+                       "writer_visibility_known": visibility_known,
+                       "writer_ranges": _unique_dicts(visible), "used_by_tasks": sorted(used_by),
+                       "task_uses": task_uses,
+                       "task_outcomes": _unique_dicts(row for row in outcomes if row["url"] == url)})
+    by_url = defaultdict(list)
+    for row in result:
+        by_url[row["url"]].append(row["body_sha256"])
+    conflicts = [{"url": url, "body_sha256s": sorted(set(digests)), "code": "multiple_captures"}
+                 for url, digests in sorted(by_url.items()) if len(set(digests)) > 1]
+    stored = set(by_url)
+    unread = [{"url": url, "status": "not_observed",
+               "task_outcomes": _unique_dicts(row for row in outcomes if row["url"] == url)}
+              for url in sorted(requested - stored)]
+    return {"version": 1, "research_id": owner or "", "sources": result,
+            "stored_source_count": len(stored), "stored_version_count": len(result),
+            "requested_urls": sorted(requested), "unread": unread,
+            "conflicts": conflicts, "task_outcomes": _unique_dicts(outcomes),
+            "bindings": bindings, "invalid_records": _unique_dicts(invalid)}
+
+
+def inventory_context(state, *, writing_sources=None, limit=1200):
+    """A bounded capture summary; omission never means external absence."""
+    inventory = research_evidence_inventory(state, writing_sources=writing_sources)
+    header = "【本研究取证状态；未展示不代表未取得】\n"
+    payload = {"stored_sources": inventory["stored_source_count"],
+               "stored_versions": inventory["stored_version_count"], "captures": [], "unobserved": []}
+    if len(header + _canonical(payload)) > limit:
+        return ""
+    # A captured page contradicted by another task's miss has first priority.
+    captures = sorted(inventory["sources"], key=lambda row: (
+        not any(result["status"] in {"not_found", "failed"} for result in row["task_outcomes"]),
+        row["url"] not in inventory["requested_urls"], row["url"], row["body_sha256"]))
+    for row in captures:
+        item = {"url": row["url"], "body_sha256": row["body_sha256"],
+                "captured": "full_text" if row["complete"] else row["body_kind"],
+                "writer_visible": row["writer_visible"] if row["writer_visibility_known"] else "not_selected",
+                "used_by": row["used_by_tasks"]}
+        candidate = {**payload, "captures": [*payload["captures"], item]}
+        if len(header + _canonical(candidate)) <= limit:
+            payload = candidate
+    for row in inventory["unread"]:
+        candidate = {**payload, "unobserved": [*payload["unobserved"], row["url"]]}
+        if len(header + _canonical(candidate)) <= limit:
+            payload = candidate
+    return header + _canonical(payload)
+
+
+def capture_claim_conflicts(state, report):
+    """Locate a report's denial of this research's own recorded capture.
+
+    External factual claims still require ordinary semantic review. Only an
+    explicit run/process denial with identifiable requested pages is handled.
+    The result neither reclassifies other pages nor requests new retrievals.
+    """
+    from deep_research.report_claims import parse_claims
+
+    inventory = research_evidence_inventory(state)
+    requested = set(inventory["requested_urls"])
+    captured = [row for row in inventory["sources"] if row["complete"] and row["adopted"]]
+    result = []
+    for claim in parse_claims(report):
+        text = claim.text
+        if (not re.search(r"(?:本次|本轮|此轮|该次).{0,16}(?:取证|研究|抓取|读取|检索)", text)
+                or not re.search(r"(?:未(?:返回|取得|命中|抓取)|没有(?:返回|取得)|未能(?:取得|读取))", text)):
+            continue
+        targets = set(extract_urls(text))
+        if not targets:
+            titles = {row["title"] for row in captured if row["title"] and row["title"] in text}
+            targets = {row["url"] for row in captured if row["title"] in titles
+                       and sum(other["title"] == row["title"] for other in captured) == 1}
+        if not targets and requested and re.search(r"(?:指定|所列|上述|全部|所有).{0,12}(?:页面|网页|页)", text) and "均" in text:
+            targets = requested
+        contradictory = [row for row in captured if row["url"] in targets]
+        if not contradictory:
+            continue
+        result.append({"claim_id": claim.claim_id, "code": "capture_status_contradiction",
+                       "report_sha256": _text_digest(report),
+                       "message": f"第 {claim.claim_id} 项将本研究已取得正文的页面记为未取得；其余页面仍须分别核对。",
+                       "source_versions": [{"url": row["url"], "body_sha256": row["body_sha256"]}
+                                           for row in contradictory],
+                       "unknown_urls": sorted(targets & {row["url"] for row in inventory["unread"]})})
+    return result
 
 
 def report_source_origins():
@@ -191,10 +562,19 @@ async def fetch_report_source(url) -> SourceEvidence | None:
     return records[0] if records else None
 
 
-def _accepted_records(records, sources):
+def _accepted_records(records, sources, *, research_id=None):
     unique = []
     seen_spans = set()
-    accepted = merge_source_evidence(records, sources=sources)
+    valid = []
+    for value in records:
+        if not isinstance(value, dict):
+            continue
+        item = deepcopy(value)
+        if "research_id" not in item and research_id:
+            item["research_id"] = research_id
+        if validate_evidence_record(item, research_id, archive_record=item):
+            valid.append(item)
+    accepted = merge_source_evidence(valid, sources=sources)
     # Explicitly extracted sections must be visible even when full pages fill the budget.
     accepted.sort(key=lambda item: not item.get("section_id"))
     for item in accepted:
@@ -212,14 +592,17 @@ def _accepted_records(records, sources):
 def _slice(item, offset, size):
     text = item["text"][offset:offset + size]
     start = item["start"] + offset
-    source_text = {key: value for key, value in item.items() if key != "task_uses"}
+    source_text = {key: value for key, value in item.items() if key not in {"task_uses", "note_bindings"}}
+    if "text_sha256" in source_text:
+        source_text["text_sha256"] = _text_digest(text)
     return {**source_text, "text": text, "start": start, "end": start + len(text),
             "truncated": item["truncated"] or len(text) < len(item["text"])}
 
 
 def writer_evidence_payload(records, sources, *, state=None, report="") -> dict:
     """Return exactly the bounded source text visible to writing and review."""
-    unique = _accepted_records(records, sources)
+    owner = (state or {}).get("active_research_id") or (state or {}).get("research_id")
+    unique = _accepted_records(records, sources, research_id=owner)
     windows = allocate_excerpts(unique, WRITER_LIMIT, state or {}, report)
     if report and state and state.get("_archive_queries"):
         windows = revisit_excerpts(windows, report, state["_archive_queries"], state.get("_protected_source"))
@@ -241,7 +624,8 @@ def _range(item):
 def review_archive(state, report):
     """Private catalog for locating evidence. Only bounded views may enter prompts."""
     sources = state.get("sources", [])
-    accepted = _accepted_records(state.get("source_evidence", []), sources)
+    owner = state.get("active_research_id") or state.get("research_id")
+    accepted = _accepted_records(state.get("source_evidence", []), sources, research_id=owner)
     # Keep existing Source numbers where possible. Catalog the remaining
     # captures too, including citations beyond the whole-document limit.
     ranked = allocate_excerpts(accepted, WRITER_LIMIT, state, report)
@@ -290,21 +674,201 @@ def batch_evidence(state, archive, claims, selected, *, queries=None):
             "omitted_writer_ranges": omitted}, visible
 
 
-def revision_evidence(state, report, targets):
-    """Use the same archive, selectors and offsets when locally repairing claims."""
+def _revision_anchor(anchor, catalog, owner, allowed, review):
+    """Rebind a location hint in one exact retrieval, never in a namesake page."""
+    if not isinstance(anchor, dict) or not isinstance(anchor.get("url"), str):
+        raise ValueError("invalid_required_span")
+    if owner and anchor.get("research_id", owner) != owner:
+        raise ValueError("required_span_research_mismatch")
+    if allowed and normalized_url(anchor["url"]) not in allowed:
+        raise ValueError("uncited_required_source")
+    candidates = [item for item in catalog if item["url"] == anchor["url"]
+                  and item["body_sha256"] == anchor.get("body_sha256")
+                  and item["body_kind"] == "raw_content"]
+    if not candidates:
+        raise ValueError("required_source_version_unavailable")
+    start, end, quote = anchor.get("start"), anchor.get("end"), anchor.get("quote")
+    if start is None and end is None and isinstance(quote, str) and quote:
+        matches = set()
+        for item in candidates:
+            position = item["text"].find(quote)
+            while position >= 0:
+                matches.add((item["start"] + position, item["start"] + position + len(quote)))
+                position = item["text"].find(quote, position + 1)
+        if len(matches) != 1:
+            raise ValueError("ambiguous_required_quote" if matches else "required_quote_unavailable")
+        start, end = next(iter(matches))
+    if type(start) is not int or type(end) is not int or not start < end:
+        raise ValueError("invalid_required_range")
+    candidate = next((item for item in candidates if item["start"] <= start < end <= item["end"]), None)
+    if candidate is None:
+        raise ValueError("required_range_unavailable")
+    text = candidate["text"][start - candidate["start"]:end - candidate["start"]]
+    if isinstance(quote, str) and quote != text:
+        raise ValueError("required_quote_mismatch")
+    digest = anchor.get("quote_sha256") or anchor.get("text_sha256")
+    if digest is None and isinstance(quote, str) and quote:
+        digest = _text_digest(quote)
+    if not isinstance(digest, str) or digest != _text_digest(text):
+        raise ValueError("required_quote_digest_mismatch")
+    if "batch_id" in anchor or "source_id" in anchor:
+        batch_id, source_id = anchor.get("batch_id"), anchor.get("source_id")
+        batches = (review or {}).get("batch_ranges", [])
+        if (type(batch_id) is not int or type(source_id) is not int
+                or not 1 <= batch_id <= len(batches) or source_id < 1):
+            raise ValueError("required_batch_mismatch")
+        ranges = list(batches[batch_id - 1])
+        for batch in (review or {}).get("archive_check", {}).get("batches", []):
+            if batch.get("batch_id") == batch_id:
+                ranges.extend(batch.get("visible", []))
+        if not any(row.get("source_id") == source_id and row.get("url") == anchor["url"]
+                   and row.get("body_sha256") == anchor["body_sha256"]
+                   and type(row.get("start")) is int and type(row.get("end")) is int
+                   and row["start"] <= start < end <= row["end"] for row in ranges):
+            raise ValueError("required_batch_mismatch")
+    return {"url": candidate["url"], "body_sha256": candidate["body_sha256"],
+            "start": start, "end": end, "quote_sha256": digest, "location_only": True}
+
+
+def revision_evidence_payload(state, report, targets, review=None):
+    """Plan a bounded, verifiable revision view for complete dependency groups.
+
+    Required excerpts are only location hints. They do not supply a passing
+    decision, citation-change permission or extra review budget. An unsafe new
+    group cannot evict an already selected group's original or required text.
+    """
+    from deep_research.evidence_selection import allocate_required_excerpts
     from deep_research.report_claims import report_claims
 
     archive = review_archive(state, report)
-    claims = [{"claim_id": row["claim_id"], "text": row.get("text") or row["original"]} for row in targets]
-    related = related_sources(report_claims(report), archive["labels"], archive["sources"])
-    selected = set().union(*(related.get(row["claim_id"], set()) for row in claims))
-    extra = [anchor for row in targets for anchor in row.get("evidence", [])]
-    if extra:
-        keys = {source_key(anchor) for anchor in extra}
-        selected.update(i for i, row in enumerate(archive["sources"], 1) if source_key(row) in keys)
-        archive["writer_ranges"].extend(_range(anchor) for anchor in extra)
-    view, visible = batch_evidence(state, archive, claims, selected)
-    return [view["sources"][i - 1] for i in sorted(visible)]
+    catalog = archive["sources"]
+    owner = state.get("active_research_id") or state.get("research_id")
+    protected = state.get("_writer_ranges", archive["writer_ranges"])
+    related = related_sources(report_claims(report), archive["labels"], catalog)
+    groups, by_id = [], {}
+    for target in targets:
+        number = target.get("claim_id")
+        if type(number) is not int or number < 1 or number in by_id:
+            raise ValueError("invalid_revision_target")
+        by_id[number] = target
+        members = target.get("group_claim_ids", [number])
+        if (not isinstance(members, list) or not members or number not in members
+                or any(type(value) is not int or value < 1 for value in members)):
+            raise ValueError("invalid_revision_group")
+        members = set(members)
+        merged = [group for group in groups if group & members]
+        for group in merged:
+            members.update(group)
+            groups.remove(group)
+        groups.append(members)
+
+    def priority(group):
+        ranks = [by_id[number].get("allocation_rank", number) for number in group if number in by_id]
+        return min((rank for rank in ranks if type(rank) is int), default=min(group)), min(group)
+
+    groups.sort(key=priority)
+    required, selected, selected_ids, deferred, windows = [], set(), set(), [], []
+    for group in groups:
+        try:
+            if not group <= by_id.keys():
+                raise ValueError("incomplete_revision_group")
+            if review and review.get("report_sha256", _text_digest(report)) != _text_digest(report):
+                raise ValueError("revision_review_report_mismatch")
+            group_required, group_keys = [], set()
+            for number in sorted(group):
+                target = by_id[number]
+                refs = target.get("references") or {}
+                if not isinstance(refs, dict) or any(not isinstance(url, str) for url in refs.values()):
+                    raise ValueError("invalid_revision_references")
+                allowed = {normalized_url(url) for url in refs.values()}
+                if not allowed:
+                    allowed = {archive["labels"][label] for label in re.findall(r"\[(\d+)\]", target.get("text", target.get("original", "")))
+                               if label in archive["labels"]}
+                anchors = target.get("evidence", [])
+                if not isinstance(anchors, list):
+                    raise ValueError("invalid_required_spans")
+                checked = [{"claim_id": number, **_revision_anchor(anchor, catalog, owner, allowed, review)} for anchor in anchors]
+                group_required.extend(checked)
+                group_keys.update(source_key(span) for span in checked)
+                if allowed:
+                    for url in allowed:
+                        matching = {source_key(item) for item in catalog if normalized_url(item["url"]) == url}
+                        original = {source_key(row) for row in protected if normalized_url(row.get("url", "")) == url}
+                        anchored = {source_key(span) for span in checked if normalized_url(span["url"]) == url}
+                        if original - matching:
+                            raise ValueError("original_writer_version_unavailable")
+                        if original and anchored - original:
+                            raise ValueError("required_writer_version_mismatch")
+                        chosen = original | anchored or matching
+                        if not chosen:
+                            raise ValueError("cited_source_unavailable")
+                        if not original and not anchored and len(chosen) > 1:
+                            raise ValueError("ambiguous_cited_source_version")
+                        group_keys.update(chosen)
+                else:
+                    group_keys.update(source_key(catalog[index - 1]) for index in related.get(number, set()))
+            trial_keys = selected | group_keys
+            trial_required = _unique_dicts([*required, *group_required])
+            trial_protected = [row for row in protected if source_key(row) in trial_keys]
+            records = [item for item in catalog if source_key(item) in trial_keys]
+            hints = {key: " ".join(by_id[number].get("text", by_id[number].get("original", ""))
+                                  for number in selected_ids | group) for key in trial_keys}
+            trial = allocate_required_excerpts(records, WRITER_LIMIT, trial_required, trial_protected, hints=hints)
+            visible = [_slice(item, offset, size) for item, offset, size in trial]
+            if not visible or trial_keys - {source_key(row) for row in visible}:
+                raise ValueError("revision_sources_unavailable")
+            if any(not any(source_key(row) == source_key(span)
+                           and row["start"] <= span["start"] < span["end"] <= row["end"]
+                           and _text_digest(row["text"][span["start"] - row["start"]:span["end"] - row["start"]]) == span["quote_sha256"]
+                           for row in visible) for span in trial_required):
+                raise ValueError("required_span_not_visible")
+            if any(not any(source_key(row) == source_key(old) and row["start"] <= old["start"] < old["end"] <= row["end"]
+                           for row in visible) for old in trial_protected):
+                raise ValueError("original_writer_range_not_visible")
+        except (KeyError, TypeError, ValueError) as exc:
+            reason = str(exc)
+            known = {"incomplete_revision_group", "revision_review_report_mismatch", "invalid_revision_references",
+                     "invalid_required_spans", "invalid_required_span", "required_span_research_mismatch",
+                     "uncited_required_source", "required_source_version_unavailable", "ambiguous_required_quote",
+                     "required_quote_unavailable", "invalid_required_range", "required_range_unavailable",
+                     "required_quote_mismatch", "required_quote_digest_mismatch", "required_batch_mismatch",
+                     "original_writer_version_unavailable", "required_writer_version_mismatch",
+                     "cited_source_unavailable", "ambiguous_cited_source_version",
+                     "required_evidence_budget", "revision_sources_unavailable", "required_span_not_visible",
+                     "original_writer_range_not_visible"}
+            deferred.append({"claim_ids": sorted(group), "code": reason if reason in known else "invalid_revision_evidence"})
+            continue
+        selected, required, windows = trial_keys, trial_required, trial
+        selected_ids.update(group)
+    sources = [_slice(item, offset, size) for item, offset, size in windows]
+    omitted = [row for row in protected if source_key(row) in selected and not any(
+        source_key(item) == source_key(row) and item["start"] <= row["start"] < row["end"] <= item["end"] for item in sources)]
+    return {"sources": sources, "required_spans": required, "deferred_groups": deferred,
+            "deferred_claim_ids": sorted({number for group in deferred for number in group["claim_ids"]}),
+            "omitted_writer_ranges": omitted, "selected_claim_ids": sorted(selected_ids)}
+
+
+def revision_evidence(state, report, targets):
+    """Keep an established batch view when it remains safe for legacy callers."""
+    payload = revision_evidence_payload(state, report, targets)
+    if payload["deferred_groups"]:
+        raise ValueError(payload["deferred_groups"][0]["code"])
+    if not payload["required_spans"]:
+        from deep_research.report_claims import report_claims
+
+        archive = review_archive(state, report)
+        claims = [{"claim_id": row["claim_id"], "text": row.get("text") or row["original"]} for row in targets]
+        related = related_sources(report_claims(report), archive["labels"], archive["sources"])
+        selected = set().union(*(related.get(row["claim_id"], set()) for row in claims))
+        view, visible = batch_evidence(state, archive, claims, selected)
+        rows = [view["sources"][index - 1] for index in sorted(visible)]
+        required_keys = {source_key(row) for row in payload["sources"]}
+        visible_keys = {source_key(row) for row in rows}
+        original = state.get("_writer_ranges", archive["writer_ranges"])
+        allowed_keys = required_keys | {source_key(row) for row in original}
+        if not view["omitted_writer_ranges"] and required_keys <= visible_keys <= allowed_keys:
+            return rows
+    return payload["sources"]
 
 
 def has_compression_fallback(state: dict) -> bool:

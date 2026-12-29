@@ -185,9 +185,27 @@
     width: 14px;
     height: 14px;
   }
+  .cw-version-advice,
   .cw-version-progress {
     padding: 14px 16px 0;
     border-top: 1px solid var(--cw-line);
+  }
+  .cw-version-advice {
+    padding-bottom: 14px;
+  }
+  .cw-version-advice h5 {
+    margin-bottom: 6px;
+  }
+  .cw-version-advice ul {
+    margin: 8px 0;
+    padding-left: 18px;
+    color: var(--cw-muted);
+    line-height: 1.7;
+  }
+  .cw-version-advice-note {
+    margin-top: 8px;
+    color: var(--cw-muted);
+    font-size: 11px;
   }
   .cw-version-progress-title {
     flex-wrap: wrap;

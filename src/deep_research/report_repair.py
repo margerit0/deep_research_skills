@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from copy import copy, deepcopy
 from dataclasses import dataclass, replace
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -13,13 +14,16 @@ from deep_research.report_claims import (
     report_claims, scope_candidates_to_recheck,
 )
 from deep_research.report_review import MAX_CLAIMS, MAX_DRAFTS, REPORT_SOURCE_ISSUE, _numbered_sources, source_excerpt
-from deep_research.report_issues import compatible_positions, full_blocking_count, issue_groups, safe_issue_reason
+from deep_research.report_issues import (
+    compatible_positions, full_blocking_count, issue_groups, safe_issue_reason,
+    compare_issue_sets, usable_issue_diagnostics, usable_issue_set, valid_issue_projection,
+)
 from deep_research.review_batches import BATCH_SIZE
 from deep_research.report_scope import missing_ids, narrow_comparison, scope_edit_id
 from deep_research.research_requirements import (
-    extract_urls, normalized_url, report_citations_within_sources, report_requirements_context,
+    approximate_report_length, extract_urls, normalized_url, report_citations_within_sources, report_requirements_context,
 )
-from deep_research.source_evidence import revision_evidence
+from deep_research.source_evidence import revision_evidence_payload
 
 _LABEL = re.compile(r"\[(\d{1,3})\]")
 _LEGACY = re.compile(r"^\s*(?:claim\s*#?|断言\s*#?)\s*(\d{1,3})(?!\d|\.\d)", re.I)
@@ -140,32 +144,17 @@ def _potential_targets(issue, limit=MAX_CLAIMS):
 
 def _revision_targets(decision, claims):
     """Keep unresolved opinions while rejecting corrupt positional ownership."""
-    if target := _condition_target(decision, claims):
-        return [(target, decision["issues"][0], 0)]
-    issue_set = decision.get("issue_set")
-    if isinstance(issue_set, dict):
-        if issue_set.get("version") != 1 or not issue_set.get("complete"):
+    if "issue_set" in decision:
+        issue_set = usable_issue_set(decision)
+        if (issue_set is None or not valid_issue_projection(decision, issue_set, len(claims))
+                or usable_issue_diagnostics(decision, issue_set) is None):
             return None
-        displayed, positions = decision.get("issues", []), decision.get("issue_claim_ids", [])
-        if positions:
-            if not isinstance(positions, list) or len(positions) != len(displayed):
-                return None
-            allowed_reasons, allowed_positions = compatible_positions(issue_set.get("issues", []), decision, claims)
-            allowed_pairs = set(zip(allowed_positions, allowed_reasons))
-            for number, reason in zip(positions, displayed):
-                if (type(number) is not int or not 0 <= number <= len(claims)
-                        or (number, safe_issue_reason(reason)) not in allowed_pairs):
-                    return None
         pairs = []
         for index, row in enumerate(issue_set.get("issues", [])):
-            if not isinstance(row, dict) or row.get("severity") != "blocking":
-                continue
             targets = row.get("target_ids", [])
             if (not isinstance(targets, list) or any(type(number) is not int or not 1 <= number <= len(claims)
                                                    for number in targets)):
                 return None
-            if row.get("reason") == "该处尚缺充分核验依据。":
-                continue
             pairs.extend((number, row["reason"], index) for number in targets)
         return pairs
     issues = decision.get("issues", [])
@@ -261,6 +250,7 @@ class ClaimRevision:
     deferred_claim_ids: tuple[int, ...] = ()
     deferred_issue_indexes: tuple[int, ...] = ()
     blocked_claim_ids: tuple[int, ...] = ()
+    deferred_reasons: tuple[tuple[int, str], ...] = ()
 
     @property
     def strategy(self):
@@ -367,6 +357,17 @@ class CitationRevision(ClaimRevision):
 
 def plan_citation_revision(state, candidate, review):
     """Use a proven adopted alternative, never normalize away URL parameters."""
+    if "issue_set" in review:
+        findings = usable_issue_set(review, candidate)
+        diagnostics = usable_issue_diagnostics(review, findings) if findings is not None else None
+        if (findings is None or not valid_issue_projection(review, findings, len(report_claims(candidate)))
+                or diagnostics is None
+                or "issue_diagnostics" in review and any(
+                    "repair_citation" not in diagnostics.get(row["issue_id"], {}).get("allowed_actions", [])
+                    for row in findings["issues"] if row["type"] == "citation")
+                or any(row["strategy"] == "supplement" for row in findings["issues"]
+                       if row["type"] == "citation")):
+            return None
     if (review.get("status") != "completed" or review.get("passed") is not False
             or review.get("report_sha256") != _sha(candidate)
             or not (REPORT_SOURCE_ISSUE in review.get("issues", []) or any(
@@ -440,9 +441,9 @@ def _review_claim_limit(review):
 def _review_blocked_ids(review, limit=MAX_CLAIMS):
     """An independently supported excerpt cannot override a complete refusal."""
     blocked = set()
-    issue_set = review.get("issue_set")
-    if isinstance(issue_set, dict):
-        if issue_set.get("version") != 1 or not issue_set.get("complete"):
+    issue_set = usable_issue_set(review) if "issue_set" in review else None
+    if "issue_set" in review:
+        if issue_set is None:
             return set(range(1, limit + 1))
         for row in issue_set.get("issues", []):
             blocked.update(row.get("target_ids", []))
@@ -489,17 +490,27 @@ def _review_blocked_ids(review, limit=MAX_CLAIMS):
     return {number for number in blocked if 1 <= number <= limit}
 
 
-def plan_claim_revision(state, candidate, review, *, allowed_claim_ids=None):
+def plan_claim_revision(state, candidate, review, *, allowed_claim_ids=None, _deferred_reasons=None):
     """Plan independent safe edits without removing the unresolved review findings."""
     if review.get("report_sha256") != _sha(candidate) or review.get("status") != "completed":
         return None
-    if isinstance(review.get("issue_set"), dict) and review["issue_set"].get("report_sha256") != _sha(candidate):
-        return None
     claims = report_claims(candidate)
+    findings = usable_issue_set(review, candidate) if "issue_set" in review else None
+    if "issue_set" in review and (findings is None or not valid_issue_projection(review, findings, len(claims))):
+        return None
+    constraints = usable_issue_diagnostics(review, findings) if findings is not None else {}
+    if constraints is None or "issue_diagnostics" in review and findings is None:
+        return None
     if (review.get("claim_parser_version") != CLAIM_PARSER_VERSION
             and legacy_report_claims(candidate) != claims):
         return None
-    scope_id = scope_edit_id(review, claims)
+    # The old exact program correction remains available only for its whole
+    # single finding. A clipped display cannot make a mixed review look single.
+    scope_review = review
+    if findings is not None:
+        texts, numbers = compatible_positions(findings["issues"], review, claims)
+        scope_review = {**review, "issues": texts, "issue_claim_ids": numbers}
+    scope_id = scope_edit_id(scope_review, claims)
     pairs = ([(scope_id, review["issues"][0], 0)] if scope_id else _revision_targets(review, claims))
     if pairs is None:
         return None
@@ -532,9 +543,11 @@ def plan_claim_revision(state, candidate, review, *, allowed_claim_ids=None):
     selected = []
     cited = set()
     contexts = claim_context(candidate, [number for number, _, _ in pairs if number])
-    missing_targets = {number for issue in review["issues"]
-                       for number in missing_ids({"passed": False, "issues": [issue]})}
-    groups = (issue_groups(review["issue_set"]) if isinstance(review.get("issue_set"), dict)
+    missing_targets = ({number for row in findings["issues"] if row["strategy"] == "supplement"
+                        for number in row["target_ids"]} if findings is not None else
+                       {number for issue in review["issues"]
+                        for number in missing_ids({"passed": False, "issues": [issue]})})
+    groups = (issue_groups(findings) if findings is not None
               else _revision_groups(candidate, pairs))
     def group_priority(entry):
         group, _ = entry
@@ -545,12 +558,30 @@ def plan_claim_revision(state, candidate, review, *, allowed_claim_ids=None):
         return (not impact, min(group), min((row.get("issue_id", "") for row in related), default=""))
     groups.sort(key=group_priority)
     explicit_ids = {number for number, _, _ in pairs}
-    for group, blocked in groups:
+    deferred_reasons = _deferred_reasons if _deferred_reasons is not None else {}
+    for rank, (group, blocked) in enumerate(groups):
+        related = [row for row in (findings or {}).get("issues", []) if set(group) & set(row["target_ids"])]
+        unavailable = (set(group) & missing_targets if findings is not None else set())
+        if findings is not None and "issue_diagnostics" in review:
+            unavailable.update(number for row in related if row["issue_id"] not in constraints
+                               or "revise_report" not in constraints[row["issue_id"]]["allowed_actions"]
+                               for number in set(row["target_ids"]) & set(group))
+        if unavailable:
+            only_review = any(constraints.get(row["issue_id"], {}).get("allowed_actions") == ["review_report"]
+                              for row in related)
+            deferred_reasons.update((number, "needs_evidence" if set(group) & missing_targets else
+                                    "needs_review" if only_review else "no_safe_edit")
+                                    for number in group)
+            continue
         if (not set(group) <= explicit_ids or len(spans) + len(group) > 12
                 or allowed_claim_ids is not None and not set(group) <= set(allowed_claim_ids)):
+            deferred_reasons.update((number, "claim_limit" if len(spans) + len(group) > 12 else "no_safe_edit")
+                                    for number in group)
             continue
         group_spans = _spans(candidate, group)
         if blocked or not group_spans:
+            deferred_reasons.update((number, "unsafe_dependency_group" if blocked else "unlocatable_claim")
+                                    for number in group)
             continue
         group_targets, group_cited = [], set()
         for number, (start, end) in group_spans.items():
@@ -560,6 +591,8 @@ def plan_claim_revision(state, candidate, review, *, allowed_claim_ids=None):
             if (not refs and not extract_urls(text) and number in missing_targets
                     or any(label not in labels for label in [*refs, *issue_refs])):
                 # A citation-changing fact stays untouched with its whole dependency group.
+                deferred_reasons.update((member, "needs_evidence" if number in missing_targets else "unverified_reference")
+                                        for member in group)
                 break
             group_cited.update(labels[label] for label in refs)
             # An opinion may identify a quote's citation in the untouched next
@@ -569,22 +602,39 @@ def plan_claim_revision(state, candidate, review, *, allowed_claim_ids=None):
             conditions = [c for c in review.get("source_conditions", [])
                           if normalized_url(c["source"]["url"]) in {labels[label] for label in refs}]
             context = contexts.get(number) or (claims[max(0, number - 3):number - 1] if not refs else [])
+            required = [c["source"] for c in conditions] + [
+                a for p in review.get("rejected_source_support", [])
+                if p["claim_id"] == number and p.get("claim_sha256") == _sha(claims[number - 1]["text"])
+                for a in p["evidence"]]
+            for row in related:
+                diagnostic = constraints.get(row["issue_id"], {})
+                required.extend(a for a in diagnostic.get("required_evidence", [])
+                                if a.get("claim_id", number if len(row["target_ids"]) == 1 else None) == number)
+            required = [anchor for index, anchor in enumerate(required) if anchor not in required[:index]]
             group_targets.append({"claim_id": number, "original": text, "text": claims[number - 1]["text"],
+                                  "group_claim_ids": list(group), "allocation_rank": rank,
                                   **({"context": context} if context else {}),
                                   "conditions": [c["condition"] for c in conditions],
-                                  "evidence": [c["source"] for c in conditions] + [
-                                      a for p in review.get("rejected_source_support", [])
-                                      if p["claim_id"] == number for a in p["evidence"]],
+                                  "evidence": required,
                                   "issues": [issue for n, issue, _ in pairs if n == number],
                                   "references": {key: labels[key] for key in refs}})
         else:
             # Each added group must fit alongside every already selected citation.
             trial = sorted([*targets, *group_targets], key=lambda row: row["claim_id"])
             try:
-                visible = revision_evidence(state, candidate, trial)
+                allocation = revision_evidence_payload(state, candidate, trial, review)
+                visible = allocation["sources"]
             except (KeyError, TypeError, ValueError):
+                deferred_reasons.update((number, "invalid_revision_evidence") for number in group)
+                continue
+            failed = set(allocation["deferred_claim_ids"])
+            if failed:
+                reason = next((entry["code"] for entry in allocation["deferred_groups"]
+                               if set(entry["claim_ids"]) & set(group)), "required_evidence_budget")
+                deferred_reasons.update((number, reason) for number in group)
                 continue
             if not visible or not (cited | group_cited).issubset({normalized_url(row["url"]) for row in visible}):
+                deferred_reasons.update((number, "cited_source_unavailable") for number in group)
                 continue
             targets, selected, cited = trial, visible, cited | group_cited
             spans.update(group_spans)
@@ -615,7 +665,8 @@ def plan_claim_revision(state, candidate, review, *, allowed_claim_ids=None):
     return ClaimRevision(candidate, spans, messages, verified, ranges,
                          deferred_claim_ids=tuple(sorted({number for number, _, _ in pairs if number and number not in spans})),
                          deferred_issue_indexes=tuple(index for number, _, index in pairs if number not in spans),
-                         blocked_claim_ids=tuple(sorted(blocked_ids)))
+                         blocked_claim_ids=tuple(sorted(blocked_ids)),
+                         deferred_reasons=tuple(sorted(deferred_reasons.items())))
 
 
 def can_allocate_revision_budget(state, candidate, review, repair=None):
@@ -624,9 +675,18 @@ def can_allocate_revision_budget(state, candidate, review, repair=None):
                       candidate, state.get("sources", []), source_evidence=state.get("source_evidence", []))
                   and set(_LABEL.findall(report_body(candidate))) <= _numbered_sources(candidate).keys())
     return bool(review.get("status") == "completed" and review.get("passed") is False
-                and review.get("issues") and review.get("report_sha256") == _sha(candidate)
+                and _has_open_findings(review, candidate) and review.get("report_sha256") == _sha(candidate)
                 and (repair is not None or full_input)
                 and state["_report_review_context"].can_open_revision_budget(review["report_sha256"]))
+
+
+def _has_open_findings(review, candidate):
+    if "issue_set" not in review:
+        return bool(review.get("issues"))
+    findings = usable_issue_set(review, candidate)
+    return bool(findings and findings["issues"]
+                and valid_issue_projection(review, findings, len(report_claims(candidate)))
+                and usable_issue_diagnostics(review, findings) is not None)
 
 
 def can_verify_revision(state, candidate, review, repair=None, *, prospective=False):
@@ -671,7 +731,7 @@ def can_verify_revision(state, candidate, review, repair=None, *, prospective=Fa
     estimate = context.estimate_review_seconds(pending_batches, source_conditions=source_conditions,
                                               batched=bool(batches))
     if prospective and (review.get("status") != "completed" or review.get("passed") is not False
-                        or not review.get("issues") or review.get("report_sha256") != _sha(candidate)):
+                        or not _has_open_findings(review, candidate) or review.get("report_sha256") != _sha(candidate)):
         return False
     resources = context.drafts < MAX_DRAFTS and context.can_review(required)
     # A full rewrite keeps every claim pending above; it cannot borrow the
@@ -752,9 +812,47 @@ def has_revision_progress(review, previous):
             and after < before)
 
 
-def plan_remaining_revision(state, candidate, review, previous, repair):
+def _safe_remaining_progress(candidate, review, previous, repair):
+    """Unreviewed global defects cannot masquerade as local verification gains."""
+    if not has_revision_progress(review, previous):
+        return False
+    matched, mapping = compare_issue_sets(previous, review, repair.candidate, candidate, edited_ids=repair.spans)
+    older = usable_issue_set(previous, repair.candidate)
+    old_unlocated = {row["issue_id"] for row in (older or {}).get("issues", [])
+                     if not row.get("target_ids") and not row.get("potential_ids")}
+    unconfirmed = old_unlocated & set(mapping["unmatched_ids"])
+    new_unlocated = sum(not row.get("target_ids") and not row.get("potential_ids")
+                        and row.get("issue_id") not in old_unlocated for row in (matched or {}).get("issues", []))
+    before, after = full_blocking_count(previous), full_blocking_count(review)
+    if (unconfirmed and before is not None and after is not None
+            and after + max(0, len(unconfirmed) - new_unlocated) >= before):
+        return False
+    if older is None and "issue_set" not in previous:
+        raw_issues, raw_positions = previous.get("issues", []), previous.get("issue_claim_ids")
+        count = len(report_claims(repair.candidate))
+        if not raw_positions and isinstance(raw_issues, list) and all(type(row) is str for row in raw_issues):
+            raw_positions = [int(match[1]) if (match := _LEGACY.match(row)) else 0 for row in raw_issues]
+        paired = (isinstance(raw_issues, list) and all(type(row) is str for row in raw_issues)
+                  and isinstance(raw_positions, list) and len(raw_positions) == len(raw_issues)
+                  and all(type(number) is int and 0 <= number <= count for number in raw_positions))
+        unknown = {safe_issue_reason(row) for row, number in zip(raw_issues, raw_positions) if number == 0} if paired else set()
+        old_summary, new_summary = previous.get("verification_summary"), review.get("verification_summary")
+        if isinstance(old_summary, dict) and isinstance(old_summary.get("findings", []), list):
+            unknown.update(safe_issue_reason(row["message"]) for row in old_summary.get("findings", [])
+                           if isinstance(row, dict) and row.get("claim_id") == 0 and isinstance(row.get("message"), str))
+        old_pending = old_summary.get("pending_ids") if isinstance(old_summary, dict) else None
+        new_pending = new_summary.get("pending_ids") if isinstance(new_summary, dict) else None
+        known_pending = (isinstance(old_pending, list) and isinstance(new_pending, list)
+                         and all(type(number) is int and 1 <= number <= count for number in [*old_pending, *new_pending]))
+        if unknown and (not known_pending or len(set(new_pending)) >= len(set(old_pending))):
+            return False
+    return True
+
+
+def plan_remaining_revision(state, candidate, review, previous, repair, *, check_budget=True):
     """Check full progress, then authorize each independent remaining group."""
-    if getattr(repair, "strategy", "local_revision") != "local_revision" or not has_revision_progress(review, previous):
+    if (getattr(repair, "strategy", "local_revision") != "local_revision"
+            or not _safe_remaining_progress(candidate, review, previous, repair)):
         return None
     claims = report_claims(candidate)
     current_pairs = _revision_targets(review, claims)
@@ -802,6 +900,131 @@ def plan_remaining_revision(state, candidate, review, previous, repair):
             eligible.add(number)
         eligible.update(review.get("reused_claim_ids", []))
     remaining = plan_claim_revision(state, candidate, review, allowed_claim_ids=eligible)
-    if not remaining or not can_verify_revision(state, candidate, review, remaining, prospective=True):
+    if not remaining or check_budget and not can_verify_revision(state, candidate, review, remaining, prospective=True):
         return None
     return remaining
+
+
+@dataclass(frozen=True)
+class RevisionPlan:
+    """One pure calculation supplies a private edit plan and a safe public view."""
+
+    repair: ClaimRevision | None
+    advice: dict
+
+
+def programmatic_length_revision(state, candidate):
+    """Reproduce the existing independently measured full-length correction."""
+    target = approximate_report_length(state)
+    if target is None:
+        return None
+    lower, upper = round(target * 0.8), round(target * 1.3)
+    count = len(re.findall(r"[\u4e00-\u9fff]", report_body(candidate)))
+    if lower <= count <= upper:
+        return None
+    return {"passed": False, "issues": [f"正文 {count} 个汉字，未在用户指定的 {lower}–{upper} 字范围内。"],
+            "issue_claim_ids": [0], "body_han_count": count, "body_han_bounds": [lower, upper]}
+
+
+def necessary_full_revision(state, candidate, review):
+    """A deferred local group never supplies the old full-revision permission."""
+    if (review.get("status") != "completed" or review.get("passed") is not False
+            or review.get("report_sha256") != _sha(candidate)):
+        return False
+    if programmatic_length_revision(state, candidate) is not None:
+        return True
+    if "issue_set" in review:
+        findings = usable_issue_set(review, candidate)
+        diagnostics = usable_issue_diagnostics(review, findings) if findings is not None else None
+        if (findings is None or not valid_issue_projection(review, findings, len(report_claims(candidate)))
+                or diagnostics is None
+                or "issue_diagnostics" in review and set(diagnostics) != {row["issue_id"] for row in findings["issues"]}):
+            return False
+        return any(row["location"] == "global" and row["type"] == "global"
+                   and re.search(r"全文|整稿|结构|篇幅|汉字", row["reason"]) for row in findings["issues"])
+    ids, issues = review.get("issue_claim_ids"), review.get("issues", [])
+    return bool(isinstance(ids, list) and isinstance(issues, list) and len(ids) == len(issues)
+                and ids and all(type(number) is int and number == 0 for number in ids)
+                and all(type(message) is str for message in issues)
+                and any(re.search(r"全文|整稿|结构|篇幅|汉字", message) for message in issues))
+
+
+def _advice_budget_available(state, candidate, review, repair):
+    context = state.get("_report_review_context")
+    if context is None:
+        return True
+    # can_verify_revision has a legacy mutable reservation interface. Use a
+    # private snapshot, leaving the live plan, elapsed time and allowance alone.
+    private_state = {**state, "_report_review_context": copy(context)}
+    return can_verify_revision(private_state, candidate, deepcopy(review), repair, prospective=True)
+
+
+def plan_report_revision(state, report, review, *, check_budget=True, previous=None):
+    """Compute local feasibility once; advice never grants execution permission."""
+    advice = {"version": 1, "report_sha256": _sha(report), "action": "none",
+              "selected_claim_ids": [], "deferred_claim_ids": [], "deferred_reasons": []}
+    findings = usable_issue_set(review, report) if "issue_set" in review else None
+    if "issue_set" in review and (findings is None
+            or not valid_issue_projection(review, findings, len(report_claims(report)))):
+        advice["deferred_reasons"] = [{"claim_id": 0, "code": "untrusted_issue_set"}]
+        return RevisionPlan(None, advice)
+    constraints = usable_issue_diagnostics(review, findings) if findings is not None else {}
+    if constraints is None or "issue_diagnostics" in review and findings is None:
+        advice["deferred_reasons"] = [{"claim_id": 0, "code": "untrusted_issue_set"}]
+        return RevisionPlan(None, advice)
+    if review.get("status") != "completed" or review.get("report_sha256") != _sha(report):
+        advice["action"] = "review_report" if review.get("status") == "unavailable" else "none"
+        return RevisionPlan(None, advice)
+    if review.get("passed") is not False:
+        return RevisionPlan(None, advice)
+    earlier = state.get("_claim_repair")
+    decision_reasons = {}
+    if earlier is not None and earlier.candidate != report:
+        prior = previous or state.get("_previous_report_review")
+        repair = (plan_remaining_revision({**state, "_report_review_context": copy(state["_report_review_context"])},
+                  report, deepcopy(review), prior, earlier, check_budget=False)
+                  if isinstance(prior, dict) and "_report_review_context" in state else None)
+    else:
+        repair = plan_citation_revision(state, report, review) or plan_claim_revision(
+            state, report, review, _deferred_reasons=decision_reasons)
+    targets = {number for row in (findings or {}).get("issues", [])
+               for number in [*row["target_ids"], *row.get("potential_ids", [])]}
+    if findings is None:
+        targets = {number for number, _, _ in (_revision_targets(review, report_claims(report)) or []) if number}
+    selected = set(repair.spans) if repair is not None else set()
+    full_revision = repair is None and earlier is None and necessary_full_revision(state, report, review)
+    deferred = targets - selected
+    reasons = {**decision_reasons, **dict(getattr(repair, "deferred_reasons", ()))}
+    supplemental = {number for row in (findings or {}).get("issues", []) if row["strategy"] == "supplement"
+                    for number in row["target_ids"]}
+    rechecking = {number for row in (findings or {}).get("issues", [])
+                  if constraints.get(row["issue_id"], {}).get("allowed_actions") == ["review_report"]
+                  for number in row["target_ids"]}
+    for number in deferred:
+        reasons.setdefault(number, "needs_evidence" if number in supplemental else
+                           "needs_review" if number in rechecking else "no_safe_edit")
+    if repair is not None and check_budget and not _advice_budget_available(state, report, review, repair):
+        for number in selected:
+            reasons[number] = "review_budget"
+        deferred.update(selected)
+        selected.clear()
+    if full_revision:
+        if not check_budget or _advice_budget_available(state, report, review, None):
+            advice["action"] = "revise_report"
+        else:
+            advice["deferred_reasons"].append({"claim_id": 0, "code": "review_budget"})
+    if selected:
+        advice["action"] = "revise_report"
+    elif not full_revision and deferred and deferred <= supplemental:
+        advice["action"] = "supplement"
+    elif not full_revision and deferred and all(reasons[number] == "needs_review" for number in deferred):
+        advice["action"] = "review_report"
+    advice["selected_claim_ids"] = sorted(selected)
+    advice["deferred_claim_ids"] = sorted(deferred)
+    advice["deferred_reasons"].extend({"claim_id": number, "code": reasons[number]} for number in sorted(deferred))
+    return RevisionPlan(repair, advice)
+
+
+def revision_advice(state, report, review, *, check_budget=True, previous=None):
+    """Expose only controlled operations and positions, never private evidence."""
+    return plan_report_revision(state, report, review, check_budget=check_budget, previous=previous).advice

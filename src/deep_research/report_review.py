@@ -21,7 +21,9 @@ from deep_research.review_diagnostics import safe_provider_error, safe_validatio
 from deep_research.prompts import evidence_fidelity_instructions
 from deep_research.report_coverage import TaskCoverage, coverage_candidates, verified_coverage
 from deep_research.report_claims import CLAIM_PARSER_VERSION, claim_context, parse_claims, report_body, report_claims
-from deep_research.report_issues import build_issue_set, compatible_positions, decision_issue_records, usable_issue_set
+from deep_research.report_issues import (
+    build_issue_diagnostics, build_issue_set, compatible_positions, decision_issue_records, usable_issue_set,
+)
 from deep_research.report_scope import (
     SCOPE_REVIEW_VERSION, author_scope_candidate, inline_labels, is_scope_note, missing_ids,
 )
@@ -66,6 +68,7 @@ MAX_REVIEW_FORMAT_CORRECTIONS = 2
 MAX_REVIEW_REQUESTS = 12
 LONG_REVIEW_FACTOR = 1.5
 MAX_LONG_REVIEW_SECONDS = 1800.0
+CAPTURE_REVIEW_VERSION = 1
 REPORT_SOURCE_ISSUE = "报告包含未采用的网址。请改用实际取得且支持相应断言的来源，或删除无据内容。"
 
 ReviewNote = Annotated[str, Field(min_length=1, max_length=1000)]
@@ -155,7 +158,7 @@ class ClaimSupport(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim_id: int = Field(ge=1)
     # Validate unsolicited types locally without advertising them to ordinary batches.
-    support_kind: SkipJsonSchema[Literal["grounded", "report_scope", "report_presentation"]] = "grounded"
+    support_kind: SkipJsonSchema[Literal["grounded", "report_scope", "report_presentation", "research_capture"]] = "grounded"
     evidence: list[ClaimPassage] = Field(max_length=8)
     task_reply_ids: list[int] = Field(default_factory=list, max_length=4)
 
@@ -166,6 +169,14 @@ class ScopeClaimSupport(ClaimSupport):
 
 class AuthorClaimSupport(ClaimSupport):
     support_kind: Literal["grounded", "report_scope", "report_presentation"] = "grounded"
+
+
+class CaptureClaimSupport(ClaimSupport):
+    support_kind: Literal["grounded", "research_capture"] = "grounded"
+
+
+class AuthorCaptureClaimSupport(ClaimSupport):
+    support_kind: Literal["grounded", "report_scope", "report_presentation", "research_capture"] = "grounded"
 
 
 class SourceCondition(BaseModel):
@@ -287,10 +298,42 @@ class AuthorSupplementBatchDecision(SupplementBatchDecision):
     support: list[AuthorClaimSupport] = Field(default_factory=list, max_length=BATCH_SIZE)
 
 
+class CaptureGroundedReviewDecision(GroundedReviewDecision):
+    support: list[CaptureClaimSupport] = Field(default_factory=list, max_length=MAX_CLAIMS)
+
+
+class CaptureBatchDecision(BatchDecision):
+    support: list[CaptureClaimSupport] = Field(default_factory=list, max_length=BATCH_SIZE)
+
+
+class CaptureSupplementReviewDecision(SupplementReviewDecision):
+    support: list[CaptureClaimSupport] = Field(default_factory=list, max_length=MAX_CLAIMS)
+
+
+class CaptureSupplementBatchDecision(SupplementBatchDecision):
+    support: list[CaptureClaimSupport] = Field(default_factory=list, max_length=BATCH_SIZE)
+
+
+class AuthorCaptureGroundedReviewDecision(GroundedReviewDecision):
+    support: list[AuthorCaptureClaimSupport] = Field(default_factory=list, max_length=MAX_CLAIMS)
+
+
+class AuthorCaptureBatchDecision(BatchDecision):
+    support: list[AuthorCaptureClaimSupport] = Field(default_factory=list, max_length=BATCH_SIZE)
+
+
+class AuthorCaptureSupplementReviewDecision(SupplementReviewDecision):
+    support: list[AuthorCaptureClaimSupport] = Field(default_factory=list, max_length=MAX_CLAIMS)
+
+
+class AuthorCaptureSupplementBatchDecision(SupplementBatchDecision):
+    support: list[AuthorCaptureClaimSupport] = Field(default_factory=list, max_length=BATCH_SIZE)
+
+
 class ExcerptCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     claim_id: int = Field(ge=1)
-    support_kind: SkipJsonSchema[Literal["grounded", "report_scope", "report_presentation"]] = "grounded"
+    support_kind: SkipJsonSchema[Literal["grounded", "report_scope", "report_presentation", "research_capture"]] = "grounded"
     issue: str = Field(max_length=500, description="摘录无法支持的具体含义。完整支持时填空字符串。")
     warning: ReviewNote | None = None
     suggestion: ReviewNote | None = None
@@ -315,6 +358,22 @@ class AuthorExcerptCheck(ExcerptCheck):
 
 class AuthorExcerptReview(ExcerptReview):
     checks: list[AuthorExcerptCheck] = Field(max_length=MAX_CLAIMS)
+
+
+class CaptureExcerptCheck(ExcerptCheck):
+    support_kind: Literal["grounded", "research_capture"] = "grounded"
+
+
+class CaptureExcerptReview(ExcerptReview):
+    checks: list[CaptureExcerptCheck] = Field(max_length=MAX_CLAIMS)
+
+
+class AuthorCaptureExcerptCheck(ExcerptCheck):
+    support_kind: Literal["grounded", "report_scope", "report_presentation", "research_capture"] = "grounded"
+
+
+class AuthorCaptureExcerptReview(ExcerptReview):
+    checks: list[AuthorCaptureExcerptCheck] = Field(max_length=MAX_CLAIMS)
 
 
 class ReportReviewBudgetError(ValueError):
@@ -539,6 +598,14 @@ def _append_located_issues(result, findings, count):
     result["issue_claim_ids"] = [*positions, *(cid for cid, _ in pairs)]
 
 
+def _program_issue_record(number, reason, kind, code, *, step=None, batch_id=None):
+    """Attach a trusted category at the point where the program creates it."""
+    return {"reason": reason, "type": kind, "location": "single", "target_ids": [number],
+            "context_ids": [], "potential_ids": [number], "ambiguous": False,
+            "diagnostic_source": "program", "diagnostic_code": code,
+            "review_step_sha256": getattr(step, "cache_key", None), "review_batch": batch_id}
+
+
 def _verification_summary(report, result, claims, *, excluded_ids=(), findings=()):
     """Describe validated support for this partition without making a release decision."""
     if (type(result.get("passed")) is not bool or not claims or len(claims) > MAX_CLAIMS
@@ -562,7 +629,8 @@ def _verification_summary(report, result, claims, *, excluded_ids=(), findings=(
             continue
         if _author_note(item) or item.get("heading_for"):
             excluded.add(cid)
-        elif not item.get("scope_candidate") and (item.get("evidence") or item.get("task_replies")):
+        elif (not item.get("scope_candidate")
+              and (item.get("evidence") or item.get("task_replies") or _capture_verified(item, report))):
             # These anchors/replies were already checked by the current audit.
             verified.add(cid)
     pairs = [*findings, *zip(_issue_positions(result, len(claims)), result.get("issues", []))]
@@ -627,8 +695,9 @@ def indexed_evidence_context(evidence, selected=None):
         if selected is not None and index not in selected:
             continue
         lines = item["text"].splitlines()
-        metadata = {key: value for key, value in item.items()
-                    if key not in {"text", "start", "end", "body_characters", "task_uses"}}
+        metadata = {key: item[key] for key in (
+            "url", "title", "retrieval", "body_kind", "body_sha256", "text_sha256", "truncated", "section_id",
+        ) if key in item}
         metadata["visible_line_count"] = len(lines)
         blocks.append(f"Source {index}: " + json.dumps(metadata, ensure_ascii=False) + "\n"
                       + "\n".join(f"{number}: {line}" for number, line in enumerate(lines, 1)))
@@ -667,7 +736,48 @@ def source_anchor(passage, evidence, raw, finish_reason):
             "start_line": passage.start_line, "end_line": passage.end_line,
             "visible_line_count": len(lines),
         })
+    requested = getattr(passage, "quote", "")
+    if requested:
+        matches = [match.start() for match in re.finditer(re.escape(requested), quote)]
+        if requested.strip() and len(matches) == 1:
+            return source_span(source, start + matches[0], requested)
+        matches = [match.start() for match in re.finditer(re.escape(requested), source["text"])]
+        if requested.strip() and len(matches) == 1:
+            return source_span(source, matches[0], requested)
+        # The established quote-revision path reports an unlocatable quote as
+        # a substantive refusal, while retaining independently checked siblings.
+        # Its later literal check must not be replaced by a new format request.
     return source_span(source, start, quote)
+
+
+def _rejected_locations(decision, claims, evidence, raw, finish, blocked, *, batch_id=None, step=None):
+    """A rejecting reader's literal passage is a location hint, never a pass."""
+    texts = {row["claim_id"]: row["text"] for row in claims}
+    output = []
+    for item in getattr(decision, "support", []):
+        if item.claim_id not in blocked or item.claim_id not in texts:
+            continue
+        anchors = []
+        for passage in item.evidence:
+            try:
+                anchor = source_anchor(passage, evidence, raw, finish)
+            except (KeyError, TypeError, ValueError):
+                continue
+            anchor["location_only"] = True
+            if passage.quote and source_excerpt(anchor, evidence) != passage.quote:
+                anchor = {"url": anchor["url"], "body_sha256": anchor["body_sha256"],
+                          "quote": passage.quote, "quote_sha256": hashlib.sha256(passage.quote.encode()).hexdigest(),
+                          "location_only": True}
+            if batch_id is not None:
+                anchor.update(batch_id=batch_id, source_id=passage.source_id)
+            if step is not None:
+                anchor["review_step_sha256"] = step.cache_key
+            if anchor not in anchors:
+                anchors.append(anchor)
+        if anchors:
+            output.append({"claim_id": item.claim_id, "claim_sha256": hashlib.sha256(
+                texts[item.claim_id].encode()).hexdigest(), "evidence": anchors, "location_only": True})
+    return output
 
 
 def source_excerpt(anchor, evidence):
@@ -837,7 +947,107 @@ def _author_note(item):
     return bool(item.get("scope_note") or item.get("presentation_note"))
 
 
-def _author_schema(candidates, *, batched=False, supplemental=False):
+_CAPTURE_WORDS = re.compile(
+    r"(?:本次|本轮|此轮|该次|本研究|研究|取证|抓取|读取|检索|中|的|任务|"
+    r"指定|所列|上述|前述|其余|其他|页面|网页|网址|链接|正文|原文|全文|完整|片段|"
+    r"已有|已经|已|有|尚未|尚|仍|待|分别|逐项|核对|记录|返回|取得|获取|命中|"
+    r"成功|失败|未能|不能|没有|未|无|均|全部|所有|与|及|和|或|但|而|仅|只|"
+    r"[一二三四五六七八九十百零〇\d]+|个|页|项|条|份)+"
+)
+
+
+def _capture_only(text):
+    """A run receipt may prove only a bounded statement of this run's actions."""
+    text = re.sub(r"https?://[^\s，,；;。！？]+", "页面", text)
+    text = re.sub(r"[\s，,；;。.!！？:：（）()]", "", text)
+    return bool(_CAPTURE_WORDS.fullmatch(text))
+
+
+def _capture_candidates(state, report, claims=None):
+    """Locate internal capture statements and supply only real receipt metadata."""
+    from deep_research.source_evidence import research_evidence_inventory
+    rows = parse_claims(report)
+    candidates = [row for row in rows if re.search(
+        r"(?:本次|本轮|此轮|该次).{0,16}(?:取证|研究|抓取|读取|检索)", row.text)
+        and re.search(r"取得|返回|命中|抓取|读取", row.text)]
+    if not candidates:
+        return {}
+    inventory = research_evidence_inventory(state)
+    allowed = {row["claim_id"] for row in claims} if claims is not None else {row.claim_id for row in rows}
+    output = {}
+    for claim in candidates:
+        if claim.claim_id not in allowed:
+            continue
+        urls = set(extract_urls(claim.text))
+        if not urls:
+            matches = [row for row in inventory["sources"] if row["title"] and row["title"] in claim.text]
+            urls = {row["url"] for row in matches}
+        if not urls and re.search(r"指定|所列|上述|全部|所有", claim.text):
+            urls = set(inventory["requested_urls"])
+        if not urls:
+            continue
+        captures = [{key: row[key] for key in (
+            "url", "body_sha256", "stored", "complete", "adopted", "writer_visible",
+            "writer_visibility_known", "used_by_tasks", "task_outcomes",
+        )} for row in inventory["sources"] if row["url"] in urls]
+        unobserved = [row for row in inventory["unread"] if row["url"] in urls]
+        metadata = {"version": CAPTURE_REVIEW_VERSION, "research_id": inventory["research_id"],
+                    "requested_urls": sorted(urls), "captures": captures, "unobserved": unobserved,
+                    "capture_only": _capture_only(claim.text)}
+        output[claim.claim_id] = {"text": claim.text, **metadata,
+            "inventory_sha256": hashlib.sha256(json.dumps(metadata, ensure_ascii=False, sort_keys=True).encode()).hexdigest()}
+    if any(row["capture_only"] for row in output.values()) and len(report) > MAX_PRESENTATION_REPORT_CHARS:
+        raise ReportReviewBudgetError("capture_characters", limit=MAX_PRESENTATION_REPORT_CHARS,
+                                      used=len(report), review_step="claim_review", requests=0)
+    return output
+
+
+def _capture_content(candidates):
+    if not candidates:
+        return ""
+    return "\n<Research capture candidates>\n" + json.dumps(candidates, ensure_ascii=False) + "\n</Research capture candidates>"
+
+
+_CAPTURE_PROMPT = (
+    "\nResearch capture candidates 是本研究真实任务和工具回执形成的待核对记录，不是网页事实或通过证明。"
+    "分别核对整篇报告所指页面、研究归属、已存正文版本、任务未命中与本次写作是否可见；"
+    "一个任务未命中不能抹去另一个任务已存的同页正文，未观察页面仍是未知。"
+    "仅所列编号可显式使用 research_capture，且该句全部只描述本研究自己的取证行为；"
+    "evidence 与 task_reply_ids 均为空，不要求网页证明应用自己的动作。混入外部事实仍使用真实网页依据。"
+    "记录与原句相矛盾时保留严重问题和原编号；没有充分记录时保持拒绝。"
+    "该类型还须在原独立摘录步骤读取相同全文与同一回执再核对，类型和候选本身不表示通过。"
+)
+
+
+def _capture_verified(item, report=None):
+    receipt, metadata = item.get("capture_verification"), item.get("research_capture")
+    if (item.get("capture_candidate") or not isinstance(receipt, dict) or not isinstance(metadata, dict)
+            or metadata.get("version") != CAPTURE_REVIEW_VERSION or metadata.get("capture_only") is not True
+            or not isinstance(metadata.get("text"), str) or not _capture_only(metadata["text"])
+            or not isinstance(metadata.get("inventory_sha256"), str)
+            or re.fullmatch(r"[0-9a-f]{64}", metadata["inventory_sha256"]) is None
+            or receipt.get("version") != CAPTURE_REVIEW_VERSION or receipt.get("complete") is not True
+            or receipt.get("kind") != "research_capture"
+            or receipt.get("inventory_sha256") != metadata.get("inventory_sha256")
+            or report is not None and receipt.get("report_sha256") != hashlib.sha256(report.encode()).hexdigest()):
+        return False
+    for label in ("claim", "excerpt"):
+        step = receipt.get(label + "_step_sha256")
+        decision = receipt.get(label + "_decision_sha256")
+        if (not isinstance(step, str) or not re.fullmatch(r"[0-9a-f]{64}", step)
+                or not isinstance(decision, str) or not re.fullmatch(r"[0-9a-f]{64}", decision)
+                or receipt.get(label + "_receipt_key") not in (step, "validated_review_v1:" + step)):
+            return False
+    return receipt["claim_receipt_key"] != receipt["excerpt_receipt_key"]
+
+
+def _author_schema(candidates, *, batched=False, supplemental=False, captured=False):
+    if captured:
+        if batched:
+            return ((AuthorCaptureSupplementBatchDecision if supplemental else AuthorCaptureBatchDecision)
+                    if candidates else (CaptureSupplementBatchDecision if supplemental else CaptureBatchDecision))
+        return ((AuthorCaptureSupplementReviewDecision if supplemental else AuthorCaptureGroundedReviewDecision)
+                if candidates else (CaptureSupplementReviewDecision if supplemental else CaptureGroundedReviewDecision))
     presentation = any(_author_kind(text) == "report_presentation" for text in candidates.values())
     if batched:
         return ((AuthorSupplementBatchDecision if supplemental else AuthorBatchDecision) if presentation else
@@ -869,7 +1079,7 @@ def _author_candidate_content(candidates):
 
 def _validate_scope_support(decision, candidates, raw, finish_reason):
     for item in getattr(decision, "support", []):
-        if item.support_kind == "grounded":
+        if item.support_kind in {"grounded", "research_capture"}:
             continue
         if finish_reason != "stop":
             raise ReportReviewFormatError(raw, finish_reason, ["incomplete_report_scope_review"])
@@ -881,12 +1091,23 @@ def _validate_scope_support(decision, candidates, raw, finish_reason):
             raise ReportReviewFormatError(raw, finish_reason, [error])
 
 
+def _validate_capture_support(decision, candidates, raw, finish):
+    for item in getattr(decision, "support", []):
+        if item.support_kind != "research_capture":
+            continue
+        if (finish != "stop" or item.claim_id not in candidates
+                or candidates[item.claim_id].get("capture_only") is not True or item.evidence or item.task_reply_ids):
+            raise ReportReviewFormatError(raw, finish, ["invalid_research_capture_support"])
+
+
 def _scope_receipt(decision, step, report):
     receipt = {"version": SCOPE_REVIEW_VERSION, "report_sha256": hashlib.sha256(report.encode()).hexdigest(),
             "claim_step_sha256": step.cache_key, "claim_receipt_key": step.receipt_key,
             "claim_decision_sha256": _decision_sha256(decision)}
     if any(item.support_kind == "report_presentation" for item in getattr(decision, "support", [])):
         receipt["presentation_report_characters"] = len(report)
+    if any(item.support_kind == "research_capture" for item in getattr(decision, "support", [])):
+        receipt["capture_report_characters"] = len(report)
     return receipt
 
 
@@ -970,12 +1191,13 @@ _PRESENTATION_REVIEW = (
 
 
 def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_replies=(), scope_candidates=None,
-                     scope_receipt=None):
+                     scope_receipt=None, capture_candidates=None):
     """Validate coverage and literal provenance, not semantic entailment."""
     expected = {item["claim_id"]: item["text"] for item in claims}
     if not expected or sorted(item.claim_id for item in decision.support) != sorted(expected):
         raise ReportReviewFormatError(raw, finish_reason, ["incomplete_claim_support"])
     _validate_scope_support(decision, scope_candidates or {}, raw, finish_reason)
+    _validate_capture_support(decision, capture_candidates or {}, raw, finish_reason)
     records = []
     for item in sorted(decision.support, key=lambda item: item.claim_id):
         anchors = [source_anchor(passage, evidence, raw, finish_reason) for passage in item.evidence]
@@ -995,7 +1217,13 @@ def anchored_support(decision, claims, evidence, raw, finish_reason, *, task_rep
                         **({"scope_candidate": True,
                             **({"presentation_candidate": True} if item.support_kind == "report_presentation" else {}),
                             **({"scope_verification": dict(scope_receipt)} if scope_receipt else {})}
-                           if item.support_kind != "grounded" else {})})
+                           if item.support_kind in {"report_scope", "report_presentation"} else {}),
+                        **({"capture_candidate": True, "research_capture": dict(capture_candidates[item.claim_id]),
+                            "capture_verification": {**(scope_receipt or {}), "version": CAPTURE_REVIEW_VERSION,
+                                "inventory_sha256": capture_candidates[item.claim_id]["inventory_sha256"]}}
+                           if item.support_kind == "research_capture" else {}),
+                        **({"capture_unverified": True} if item.claim_id in (capture_candidates or {})
+                           and item.support_kind == "grounded" else {})})
     return records
 
 
@@ -1056,7 +1284,7 @@ def out_of_bounds_review(diagnostics):
 
 async def read_review_json(model, schema, prompt, content, context, *, repair_missing_correction=False, call=None,
                            evidence_identity=None, claim_evidence=None, batch_ids=None, validate_decision=None,
-                           scope_candidates=None):
+                           scope_candidates=None, capture_candidates=None):
     if claim_evidence is not None:
         # Offsets belong to the receipt but must not be mistaken for line numbers.
         evidence_identity = _ranges(claim_evidence, {n for n, s in enumerate(claim_evidence["sources"], 1)
@@ -1080,6 +1308,7 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
         if isinstance(decision, ReviewDecision) and decision.passed != (not decision.issues):
             raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
         _validate_scope_support(decision, scope_candidates or {}, raw, finish_reason)
+        _validate_capture_support(decision, capture_candidates or {}, raw, finish_reason)
         if batch_ids is not None:
             if any(decision.passed or gap.claim_id not in batch_ids
                    or gap.source_id > len(claim_evidence["sources"])
@@ -1118,6 +1347,7 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
         except ReportReviewFormatError as exc:
             if exc.diagnostics["validation_error_types"] in (
                     ["invalid_report_scope_support"], ["invalid_report_presentation_support"],
+                    ["invalid_research_capture_support"],
                     ["invalid_excerpt_support_kind"]):
                 protected_findings.append(decision.model_copy(deep=True))
             raise
@@ -1233,6 +1463,12 @@ async def read_review_json(model, schema, prompt, content, context, *, repair_mi
                     "无法兑现时保留具体严重问题和原编号，类型纠正不得撤销任何已有严重意见。"
                     "其他编号保持原 grounded 或明确 report_scope 类型，只返回完整 schema JSON。"
                 )
+            elif exc.diagnostics["validation_error_types"] == ["invalid_research_capture_support"]:
+                instruction = (
+                    f"仅编号 {sorted(capture_candidates or {})} 可核对 research_capture。重新核对相同全文和真实回执，"
+                    "只有全句描述本研究自己的取证动作且与记录一致才可使用此类型，evidence 和 task_reply_ids 均为空。"
+                    "未命中不表示全研究未取得；外部事实仍须真实网页依据。保留已有严重问题和原编号，不编造记录。"
+                )
             elif exc.diagnostics["validation_error_types"] == ["invalid_excerpt_support_kind"]:
                 instruction = (
                     f"仅编号 {sorted(scope_candidates or {})} 的所审类型为 report_scope；其他编号使用 grounded。"
@@ -1342,6 +1578,21 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
     if expansions:
         result.setdefault("excerpt_repairs", []).extend(expansions)
     for claim, item in zip(claims, support):
+        if item.get("capture_candidate"):
+            receipt = item.get("capture_verification", {})
+            metadata = item.get("research_capture", {})
+            if (report is None or receipt.get("version") != CAPTURE_REVIEW_VERSION
+                    or metadata.get("capture_only") is not True or not _capture_only(claim["text"])
+                    or receipt.get("report_sha256") != hashlib.sha256(report.encode()).hexdigest()
+                    or receipt.get("capture_report_characters") != len(report)
+                    or item.get("claim_sha256") != hashlib.sha256(claim["text"].encode()).hexdigest()
+                    or receipt.get("inventory_sha256") != metadata.get("inventory_sha256")
+                    or item["evidence"] or item.get("task_replies")
+                    or any(not isinstance(receipt.get(key), str) or not re.fullmatch(r"[0-9a-f]{64}", receipt[key])
+                           for key in ("claim_step_sha256", "claim_decision_sha256"))
+                    or receipt.get("claim_receipt_key") not in (receipt.get("claim_step_sha256"),
+                        "validated_review_v1:" + receipt.get("claim_step_sha256", ""))):
+                raise ReportReviewFormatError("", "stop", ["invalid_research_capture_receipt"])
         if not item.get("scope_candidate"):
             continue
         receipt = item.get("scope_verification", {})
@@ -1370,9 +1621,11 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
             **({"support_kind": "report_presentation" if item.get("presentation_candidate") else "report_scope",
                 "scope_verification": item["scope_verification"]}
                if item.get("scope_candidate") else {}),
+            **({"support_kind": "research_capture", "capture_records": item["research_capture"],
+                "capture_verification": item["capture_verification"]} if item.get("capture_candidate") else {}),
         }
         for claim, item in zip(claims, support)
-        if item.get("scope_candidate") or item["evidence"] and not item.get("task_replies")
+        if item.get("scope_candidate") or item.get("capture_candidate") or item["evidence"] and not item.get("task_replies")
     ]
     if not public:
         return {}
@@ -1382,6 +1635,8 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
                         if claim.get("support_kind") == "report_scope"}
     presentation_candidates = {claim["claim_id"]: claim["text"] for claim in public
                                if claim.get("support_kind") == "report_presentation"}
+    capture_candidates = {claim["claim_id"]: claim["capture_records"] for claim in public
+                          if claim.get("support_kind") == "research_capture"}
     neighbors = claim_context(report, expected) if report is not None else {}
     private = set(private_claim_ids) | {item["claim_id"] for item in support if item.get("task_replies")}
     understanding = {number: [row for row in rows if row["claim_id"] not in private]
@@ -1441,12 +1696,20 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
         )
         if scope_candidates:
             prompt += "范围编号仅用 report_scope，展示编号仅用 report_presentation；其他普通编号用 grounded，以每项原类型为准。"
-    schema = AuthorExcerptReview if presentation_candidates else ScopeExcerptReview if scope_candidates else ExcerptReview
+    if capture_candidates:
+        prompt += _CAPTURE_PROMPT + (
+            "\n所列 research_capture 的 excerpts 为空，须独立比对 capture_records 与当前完整报告，"
+            "两个原步骤的明确类型必须一致。元数据不表示该句已通过；原句与真实回执不一致须写具体 issue。"
+        )
+    schema = ((AuthorCaptureExcerptReview if scope_candidates or presentation_candidates else CaptureExcerptReview)
+              if capture_candidates else AuthorExcerptReview if presentation_candidates else
+              ScopeExcerptReview if scope_candidates else ExcerptReview)
     decision, raw, finish = await read_review_json(model, schema, prompt,
         "<Claim source excerpts>\n" + json.dumps(public, ensure_ascii=False) + "\n</Claim source excerpts>"
        + ("\n<Read-only paragraph context>\n" + json.dumps(understanding, ensure_ascii=False)
           + "\n</Read-only paragraph context>" if understanding else "")
-       + ("\n<Candidate report>\n" + report + "\n</Candidate report>" if presentation_candidates else ""),
+       + ("\n<Candidate report>\n" + report + "\n</Candidate report>"
+          if presentation_candidates or capture_candidates else ""),
         context, call=call, evidence_identity=support, validate_decision=validate_excerpt,
         scope_candidates={**scope_candidates, **presentation_candidates})
     excerpt_step = call or context.pending_step
@@ -1460,11 +1723,19 @@ async def review_source_excerpts(model, claims, support, evidence, context, resu
     for check in sorted(decision.checks, key=lambda check: check.claim_id):
         issue = check.issue.strip()
         if issue:
-            label = ("作者展示核验未通过" if check.support_kind == "report_presentation" else
+            label = ("研究取证核验未通过" if check.support_kind == "research_capture" else
+                     "作者展示核验未通过" if check.support_kind == "report_presentation" else
                      "作者范围核验未通过" if check.support_kind == "report_scope" else "原文摘录不足")
             rejected[check.claim_id] = f"断言 {check.claim_id} 的{label}。{issue}"
             continue
-        if check.support_kind != "grounded":
+        if check.support_kind == "research_capture":
+            item = by_id[check.claim_id]
+            item.pop("capture_candidate")
+            item["capture_verification"].update(
+                complete=True, kind="research_capture", excerpt_step_sha256=excerpt_step.cache_key,
+                excerpt_receipt_key=excerpt_step.receipt_key,
+                excerpt_decision_sha256=_decision_sha256(decision))
+        elif check.support_kind != "grounded":
             item = by_id[check.claim_id]
             item.pop("scope_candidate")
             presentation = check.support_kind == "report_presentation"
@@ -1736,7 +2007,8 @@ async def review_report(model, state, report, *, supplement=None):
                 result["review_budget"]["revision_allocation"] = dict(context.revision_allocation)
             result["claim_locations"] = [
                 {"start": claim.start, "end": claim.end, "kind": claim.kind,
-                 "sha256": hashlib.sha256(report[claim.start:claim.end].encode()).hexdigest()}
+                 "sha256": hashlib.sha256(report[claim.start:claim.end].encode()).hexdigest(),
+                 "semantic_sha256": hashlib.sha256(claim.text.encode()).hexdigest(), "claim_key": claim.key}
                 for claim in parsed
             ]
     except TimeoutError:
@@ -1755,6 +2027,11 @@ async def review_report(model, state, report, *, supplement=None):
         context.progress.close("validation")
         context.pending_step = None
     context.completed_report_sha256 = hashlib.sha256(report.encode()).hexdigest()
+    from deep_research.report_repair import revision_advice
+    result["revision_advice"] = revision_advice(
+        {**state, "_report_review_context": context}, report,
+        {"status": "completed", "report_sha256": context.completed_report_sha256, **result},
+    )
     return result
 
 
@@ -1981,6 +2258,7 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
     count = len(groups)
     schema = SupplementBatchDecision if supplemental_ids else BatchDecision
     scope_candidates = _scope_candidates(report, substantive)
+    capture_candidates = _capture_candidates(state, report, substantive)
     candidate = "\n<Candidate report>\n" + report + "\n</Candidate report>"
     labels = _numbered_sources(report)
     archive_ids = {(s["url"], s["body_sha256"]): i for i, s in enumerate(evidence["sources"], 1)}
@@ -1996,6 +2274,7 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
     )
     views, ranges = {}, {}
     archive_checks = {}
+    rejected_locations = {}
     private_ids = {row["claim_id"] for row in substantive if any(
         reply["text"] and reply["text"] in row["text"] for reply in task_replies
     )}
@@ -2006,19 +2285,24 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         content = (indexed_evidence_context(view, selected) + candidate + "\n<Claims to check>\n"
                    + json.dumps(claims, ensure_ascii=False) + "\n</Claims to check>" + feedback)
         candidates = {cid: text for cid, text in scope_candidates.items() if cid in ids}
+        captures = {cid: row for cid, row in capture_candidates.items() if cid in ids}
+        if captures:
+            content += _capture_content(captures)
         if candidates:
             content += _author_candidate_content(candidates)
         if view.get("omitted_writer_ranges"):
             content += "\n未完整覆盖的写作窗口（非原文）：" + json.dumps(view["omitted_writer_ranges"], ensure_ascii=False)
         step_schema = schema
         step_prompt = prompt
-        if candidates:
-            step_schema = _author_schema(candidates, batched=True, supplemental=bool(supplemental_ids))
+        if candidates or captures:
+            step_schema = _author_schema(candidates, batched=True, supplemental=bool(supplemental_ids), captured=bool(captures))
             step_prompt += _author_review_prompt(candidates)
+            if captures:
+                step_prompt += _CAPTURE_PROMPT
         decision, raw, finish = await read_review_json(
             model, step_schema, step_prompt, content, context, repair_missing_correction=bool(supplemental_ids),
             call=call, claim_evidence=view, batch_ids=ids,
-            scope_candidates=candidates,
+            scope_candidates=candidates, capture_candidates=captures,
         )
         claim_receipt = _scope_receipt(decision, call, report)
         if decision.passed != (not decision.issues):
@@ -2041,6 +2325,10 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
             row["review_batch"] = index
         blocked = (set(decision.issue_claim_ids) | {g.claim_id for g in decision.evidence_gaps}
                    | {number for row in decision._issue_records for number in row["potential_ids"]})
+        located = _rejected_locations(decision, claims, view, raw, finish, blocked,
+                                      batch_id=index, step=call)
+        prior = rejected_locations.get(index, [])
+        rejected_locations[index] = prior + [row for row in located if row not in prior]
         if not decision.passed and correction:
             context.save_step(call)
             return decision, [], {}
@@ -2060,19 +2348,28 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         if any(p.source_id not in selected for item in eligible.support for p in item.evidence):
             raise ReportReviewFormatError(raw, finish, ["invalid_source_range"])
         proof = anchored_support(eligible, checked, view, raw, finish, task_replies=task_replies,
-                                 scope_candidates=candidates, scope_receipt=claim_receipt)
+                                 scope_candidates=candidates, scope_receipt=claim_receipt, capture_candidates=captures)
         valid_claims, valid_proof = [], []
         rejected = {}
+        program_rejected = {}
         for claim, item in zip(checked, proof):
             cid = item["claim_id"]
-            if not item["evidence"] and not item.get("task_replies") and not item.get("scope_candidate"):
+            if item.get("capture_unverified"):
+                rejected[cid] = f"断言 {cid} 的本研究取证动作尚未由相同全文和真实回执的两步核验确认。"
+                program_rejected[cid] = ("excerpt", "capture_review_required")
+            elif (not item["evidence"] and not item.get("task_replies")
+                    and not item.get("scope_candidate") and not item.get("capture_candidate")):
                 rejected[cid] = f"断言 {cid} 缺少网页原文或已受理的用户补答支持。"
+                program_rejected[cid] = ("evidence_missing", "needs_evidence")
             elif item.get("task_replies") and (
                     item["evidence"] or re.search(r"\[\d{1,3}\]", claim["text"]) or extract_urls(claim["text"])):
                 rejected[cid] = f"断言 {cid} 同时关联用户补答和网页，请分开表述。"
             else:
                 valid_claims.append(claim)
                 valid_proof.append(item)
+        decision._issue_records.extend(_program_issue_record(
+            cid, rejected[cid], kind, code, step=call, batch_id=index)
+            for cid, (kind, code) in program_rejected.items())
         if rejected and decision.passed:
             call.emit("failed", reason="validation")
             # This first decision is not saved. Do not leave a scope proof
@@ -2137,7 +2434,7 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
         # rejected excerpt may have missed a different passage on that page.
         missed = any(a["end"] - a["start"] < len(evidence["sources"][archive_ids[a["url"], a["body_sha256"]] - 1]["text"])
                      for p in proof if p["claim_id"] in rejected for a in p["evidence"])
-        archive_checks[index] = {"status": "no_additional_context", "ranges": new}
+        archive_checks[index] = {"batch_id": index, "status": "no_additional_context", "ranges": new}
         if new or missed:
             # A rejecting reader may omit support for unaffected siblings.
             # Include those still unverified in the same bounded second pass.
@@ -2193,6 +2490,9 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
     decisions = [d for d, _, _ in results]
     proof = sorted((item for _, rows, _ in results for item in rows), key=lambda r: r["claim_id"])
     rejected = {cid for _, _, errors in results for cid in errors}
+    blocked = {cid for decision in decisions for cid in decision.issue_claim_ids}
+    located = [row for index in sorted(rejected_locations) for row in rejected_locations[index]
+               if row["claim_id"] in blocked | rejected]
     if any(not d.passed for d in decisions):
         issues = [issue for d in decisions for issue in d.issues]
         positions = [cid for d in decisions for cid in d.issue_claim_ids]
@@ -2252,11 +2552,13 @@ async def _audit_groups(model, context, groups, report, evidence, task_replies, 
                       requirement_coverage=_merge_requirement_coverage(decisions))
         decision = (SupplementReviewDecision(**fields, supplemental_correction=correction) if correction
                     else GroundedReviewDecision(**fields))
-        if rejected:
-            extra["rejected_source_support"] = [item for item in proof if item["claim_id"] in rejected]
+        if rejected or located:
+            extra["rejected_source_support"] = [
+                *located, *(item for item in proof if item["claim_id"] in rejected)]
         if proof:
             extra["verified_claim_support"] = [item for item in proof if item["claim_id"] not in rejected
-                                               and (item["evidence"] or item.get("task_replies") or _author_note(item))]
+                                               and (item["evidence"] or item.get("task_replies") or _author_note(item)
+                                                    or _capture_verified(item, report))]
         return decision, "", "stop", [], extra
 
     # The final reader receives the actual claim -> source bindings. It must not
@@ -2329,7 +2631,8 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
     independent = report_evidence(state)
     task_replies = state.get("_report_task_replies", [])
     public_grounded = bool(state.get("source_evidence"))
-    grounded = public_grounded or bool(task_replies)
+    capture_candidates = _capture_candidates(state, report)
+    grounded = public_grounded or bool(task_replies) or bool(capture_candidates)
     original = report_claims(report) if grounded else []
     links = inline_labels(report, original)
     claims = [dict(row) for row in original]
@@ -2358,6 +2661,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
     pending = [claim for claim in substantive if claim["claim_id"] not in reused]
     pending_ids = {claim["claim_id"] for claim in pending}
     scope_candidates = {cid: text for cid, text in scope_candidates.items() if cid in pending_ids}
+    capture_candidates = {cid: row for cid, row in capture_candidates.items() if cid in pending_ids}
     context.progress = ReviewProgress(len(substantive), started=context.started)
     context.progress.checked.update(reused)
     schema = GroundedReviewDecision if grounded else ReviewDecision
@@ -2557,8 +2861,10 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         )
         prompt += supplement_prompt
         claim_prompt += supplement_prompt
-    if scope_candidates and not groups:
-        schema = _author_schema(scope_candidates, supplemental=bool(supplemental_ids))
+    if (scope_candidates or capture_candidates) and not groups:
+        schema = _author_schema(scope_candidates, supplemental=bool(supplemental_ids), captured=bool(capture_candidates))
+        if capture_candidates:
+            prompt += _CAPTURE_PROMPT
     # Reuse the shared JSON instructions without adding fallback model calls or
     # forced tools, which conflict with some providers' thinking modes.
     extra = {}
@@ -2570,10 +2876,12 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             row for row in decision.support if row.claim_id not in notes
         ]})
         fresh = (anchored_support(eligible, pending, evidence, raw, finish, task_replies=task_replies,
-                                  scope_candidates=scope_candidates)
+                                  scope_candidates=scope_candidates, capture_candidates=capture_candidates)
                  if pending or eligible.support else [])
         by_id = {row["claim_id"]: row["text"] for row in claims}
-        if any(not item["evidence"] and not item.get("task_replies") and not item.get("scope_candidate")
+        if any(item.get("capture_unverified")
+               or not item["evidence"] and not item.get("task_replies") and not item.get("scope_candidate")
+               and not item.get("capture_candidate")
                or item.get("task_replies") and (
                 item["evidence"] or re.search(r"\[\d{1,3}\]", by_id[item["claim_id"]])
                 or extract_urls(by_id[item["claim_id"]])) for item in fresh):
@@ -2603,13 +2911,14 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                + json.dumps(condition_locations, ensure_ascii=False)
                + "\n</Source decision conditions>" if grounded else "")
             + _author_candidate_content(scope_candidates)
+            + _capture_content(capture_candidates)
             + _global_review_context(state, context)
         )
         decision, raw, finish_reason = await read_review_json(
             model, schema, prompt, review_input, context, repair_missing_correction=bool(supplemental_ids),
             claim_evidence=evidence if grounded else None,
             validate_decision=validate_candidate if grounded else None,
-            scope_candidates=scope_candidates,
+            scope_candidates=scope_candidates, capture_candidates=capture_candidates,
         )
     excerpt_read = int(public_grounded and not context.excerpts_reviewed)
     if (not groups and pending and decision.passed and not decision.issues and not decision.support
@@ -2621,7 +2930,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             "通过时逐个填齐 claim_id 的依据和适用条件的覆盖。"
             "存在无依据的断言时，返回 passed=false 并在 issues 中指出。\n\n"
             + prompt, review_input, context, claim_evidence=evidence, validate_decision=validate_candidate,
-            scope_candidates=scope_candidates,
+            scope_candidates=scope_candidates, capture_candidates=capture_candidates,
         )
     if decision.passed != (not decision.issues):
         raise ReportReviewFormatError(raw, finish_reason, ["inconsistent_decision"])
@@ -2633,6 +2942,13 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         for row in decision._issue_records:
             row["review_step_sha256"] = getattr(context.pending_step, "cache_key", None)
         extra["_issue_records"] = decision._issue_records
+        if not decision.passed:
+            blocked = set(decision.issue_claim_ids) | {
+                number for row in decision._issue_records for number in row["potential_ids"]}
+            located = _rejected_locations(decision, claims, evidence, raw, finish_reason, blocked,
+                                          step=context.pending_step)
+            if located:
+                extra["rejected_source_support"] = located
     claim_receipt = _scope_receipt(decision, context.pending_step, report) if not groups else None
     for gap in getattr(decision, "evidence_gaps", []):
         if decision.passed or gap.source_id > len(evidence["sources"]) or gap.claim_id > len(claims):
@@ -2652,7 +2968,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             # unaffected claims, including those verified on an earlier draft.
             verified = [*reused.values(), *result.get("verified_claim_support", []),
                         *(item for item in batch_proof if item["evidence"] or item.get("task_replies")
-                          or _author_note(item))]
+                          or _author_note(item) or _capture_verified(item, report))]
             if verified:
                 result["verified_claim_support"] = sorted(verified, key=lambda item: item["claim_id"])
     if repair:
@@ -2696,13 +3012,16 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             fresh = batch_proof
         elif pending or decision.support:
             fresh = anchored_support(decision, pending, evidence, raw, finish_reason, task_replies=task_replies,
-                                     scope_candidates=scope_candidates, scope_receipt=claim_receipt)
+                                     scope_candidates=scope_candidates, scope_receipt=claim_receipt,
+                                     capture_candidates=capture_candidates)
         else:
             fresh = []
         support = sorted([*fresh, *reused.values(), *notes.values()], key=lambda item: item["claim_id"])
         unsupported = [
-            str(item["claim_id"]) for item in fresh if not item["evidence"] and not item.get("task_replies")
-            and not item.get("scope_candidate") and not _author_note(item)
+            str(item["claim_id"]) for item in fresh if item.get("capture_unverified") or
+            not item["evidence"] and not item.get("task_replies")
+            and not item.get("scope_candidate") and not item.get("capture_candidate")
+            and not _author_note(item) and not _capture_verified(item, report)
         ]
         if unsupported:
             context.discard_step()
@@ -2713,6 +3032,14 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
             )
             _append_located_issues(result, [(int(unsupported[0]) if len(unsupported) == 1 else 0, issue)], len(claims))
             complete_findings.extend((int(cid), issue) for cid in unsupported)
+            from deep_research.report_scope import narrow_comparison
+            for text in unsupported:
+                cid = int(text)
+                item = next(row for row in fresh if row["claim_id"] == cid)
+                scope = len(unsupported) == 1 and len(result["issues"]) == 1 and narrow_comparison(claims[cid - 1]["text"])
+                kind, code = (("excerpt", "capture_review_required") if item.get("capture_unverified") else
+                              ("scope", "scope_boundary") if scope else ("evidence_missing", "needs_evidence"))
+                complete_issue_records.append(_program_issue_record(cid, issue, kind, code))
     if grounded and result["passed"]:
         mixed = [
             str(item["claim_id"])
@@ -2741,7 +3068,8 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                 # Both the resolved passages and the independent excerpt review
                 # were checked by each batch before the consistency decision.
                 context.save_step()
-            elif context.excerpts_reviewed and not any(item.get("scope_candidate") for item in fresh):
+            elif context.excerpts_reviewed and not any(
+                    item.get("scope_candidate") or item.get("capture_candidate") for item in fresh):
                 excerpt_findings = []
                 bind_revised_excerpts(
                     decision, fresh, evidence, context.rejected_excerpts,
@@ -2754,7 +3082,8 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                     rejected_ids = {cid for cid, _ in excerpt_findings}
                     result["verified_claim_support"] = [
                         item for item in support if item["claim_id"] not in rejected_ids
-                        and (item["evidence"] or item.get("task_replies") or _author_note(item))
+                        and (item["evidence"] or item.get("task_replies") or _author_note(item)
+                             or _capture_verified(item, report))
                     ]
             else:
                 release_issues = release_decision_excerpt_issues(pending, fresh, evidence, complete=True)
@@ -2771,14 +3100,15 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
                     if not mixed:
                         result["verified_claim_support"] = [
                             item for item in support if item["claim_id"] not in rejected
-                            and (item["evidence"] or item.get("task_replies") or _author_note(item))
+                            and (item["evidence"] or item.get("task_replies") or _author_note(item)
+                                 or _capture_verified(item, report))
                         ]
                     result["rejected_source_support"] = [item for item in support if item["claim_id"] in rejected]
                     context.rejected_excerpts = {
                         item["claim_sha256"]: item["evidence"] for item in result["rejected_source_support"]
                     }
             if not result["issues"]:
-                if any(item.get("scope_candidate") for item in support):
+                if any(item.get("scope_candidate") or item.get("capture_candidate") for item in support):
                     raise ReportReviewFormatError("", "stop", ["incomplete_report_scope_review"])
                 for target in links.values():
                     record = support[target - 1]
@@ -2803,6 +3133,27 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
     if grounded and not report_citations_within_sources(
             report, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
         _prepend_programmatic_issue(result, REPORT_SOURCE_ISSUE, len(claims))
+    from deep_research.source_evidence import capture_claim_conflicts
+    capture_conflicts = capture_claim_conflicts(state, report)
+    if capture_conflicts:
+        pairs = [(row["claim_id"], row["message"]) for row in capture_conflicts]
+        _append_located_issues(result, pairs, len(claims))
+        complete_findings.extend(pairs)
+        result["passed"] = False
+        complete_issue_records.extend({"reason": row["message"], "type": "contradiction",
+            "location": "single", "target_ids": [row["claim_id"]], "context_ids": [],
+            "potential_ids": [row["claim_id"]], "ambiguous": False,
+            "issue_index": len(complete_issue_records) + index,
+            "diagnostic_code": row["code"], "diagnostic_source": "program"}
+            for index, row in enumerate(capture_conflicts))
+        result["capture_status_diagnostics"] = [{"claim_id": row["claim_id"], "code": row["code"]}
+                                                for row in capture_conflicts]
+        contradicted = {row["claim_id"] for row in capture_conflicts}
+        for key in ("source_support", "verified_claim_support"):
+            if key in result:
+                result[key] = [row for row in result[key] if row["claim_id"] not in contradicted]
+    if result["passed"] and result.get("source_support"):
+        result["verified_claim_support"] = list(result["source_support"])
     if grounded:
         complete_findings.extend((number, row["reason"]) for row in complete_issue_records
                                  for number in set(row["target_ids"]) | set(row["potential_ids"]))
@@ -2821,6 +3172,7 @@ async def _audit_candidate(model, state, report, evidence, context, supplement, 
         report, result, records=complete_issue_records, findings=complete_findings,
         research_id=state.get("active_research_id", ""),
     )
+    result["issue_diagnostics"] = build_issue_diagnostics(report, result["issue_set"])
     if not result["passed"]:
         positions = _issue_positions(result, len(claims))
         findings = list(zip(result["issues"], positions))[:12]

@@ -112,7 +112,7 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
         data-flow-node={node.id}
         data-status={node.status}
         data-report-state={presentation ? 'generated' : undefined}
-        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}` : ''}，查看节点详情`}
+        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}${presentation.researchRestricted ? '，研究范围受限' : ''}` : ''}，查看节点详情`}
         aria-pressed={node.id === selected.id}
         aria-expanded={node.id === selected.id && state.inspectorOpen}
         aria-controls="cw-inspector"
@@ -144,6 +144,11 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
             data-verification-state={presentation.verificationState}
           >
             {presentation.verificationLabel}
+          </span>
+        )}
+        {presentation?.researchRestricted && (
+          <span className="cw-node-verification" data-research-restricted="true">
+            研究范围受限
           </span>
         )}
       </button>
@@ -192,7 +197,9 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
             ? recordedInterruption
               ? '报告写作时中断 · 终态未确认'
               : liveRun
-                ? (delivery?.presentation.verificationLabel ?? livePhaseText[liveRun.phase])
+                ? delivery
+                  ? `${delivery.presentation.verificationLabel}${delivery.presentation.researchRestricted ? ' · 研究范围受限' : ''}`
+                  : livePhaseText[liveRun.phase]
                 : '等待提交研究问题'
             : demo.active && run?.stage === 'research'
               ? '协作研究 · 并行演示'

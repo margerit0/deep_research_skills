@@ -86,6 +86,23 @@ def test_lookup_revision_failure_and_no_formal_sources(monkeypatch):
     assert done.status == "ready" and done.draft.custom_directions == ["工具调度"]
 
 
+def test_confirmed_scope_rebuilds_conflicting_brief_and_distinguishes_pages():
+    """L1/L2: the final executable brief cannot retain excluded instructions."""
+    from tests.evidence_control_fixtures import baseline, confirmed_state
+    state = confirmed_state()
+    fixture = baseline()
+    state["messages"] = [HumanMessage(content=state["user_requirements"])]
+    effective, fixed, constraints = service.confirmed_requirements(state)
+    brief = service.fixed_brief(fixture["model_brief"], fixed, constraints["accepted_scope"])
+    assert "独立深入研究 Beta Terminal" not in brief["research_brief"]
+    assert "Beta Desktop" in brief["research_brief"]
+    assert "核对受支持代理的聊天界面限制" in effective
+    assert constraints["accepted_scope"]["required_pages"] == [fixture["pages"][1]["url"]]
+    assert fixture["pages"][0]["url"] in constraints["accepted_scope"]["locator_pages"]
+    assert fixture["pages"][0]["url"] not in constraints["accepted_scope"]["required_pages"]
+    assert brief["supervisor_messages"][0].content == brief["research_brief"]
+
+
 def test_no_lookup_and_no_candidates(monkeypatch):
     ready = {**READY, "objects": []}
     result, search = simulate(

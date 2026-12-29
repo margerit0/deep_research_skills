@@ -62,7 +62,7 @@ function ResearchStatus({ research: run, thread }: { research: LiveResearch; thr
           >
             {delivery.presentation.verificationLabel}
           </span>
-          {delivery.presentation.scopeIssues.length > 0 && (
+          {delivery.presentation.researchRestricted && (
             <span className="cw-verification-state">研究范围受限</span>
           )}
         </>

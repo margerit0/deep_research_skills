@@ -1,6 +1,6 @@
 import type { LiveResearch } from '../data/liveSchema'
 import type { ConfirmedReport } from '../data/reportDelivery'
-import { revisionReason, type RevisionProgress } from '../data/reportVersions'
+import { revisionReason, type RevisionAdvice, type RevisionProgress } from '../data/reportVersions'
 import { Icon } from './Icon'
 import './reportVersions.css'
 
@@ -9,6 +9,7 @@ export function ReportVersions({
   reportSha256,
   selection,
   progress,
+  advice,
   pendingIds,
   onSelectVersion,
 }: {
@@ -16,10 +17,11 @@ export function ReportVersions({
   reportSha256: string
   selection?: NonNullable<LiveResearch['reportSelection']>
   progress?: RevisionProgress
+  advice?: RevisionAdvice
   pendingIds?: number[]
   onSelectVersion?: (sha256: string) => void
 }) {
-  if (reports.length <= 1 && !selection && !progress) return null
+  if (reports.length <= 1 && !selection && !progress && !advice) return null
   const selectedIndex = reports.findIndex((report) => report.reportSha256 === reportSha256)
   const preferred = reportSha256 === selection?.preferred_report_sha256
   const latest = reportSha256 === selection?.latest_report_sha256
@@ -112,6 +114,49 @@ export function ReportVersions({
             </aside>
           )}
         </div>
+      )}
+      {advice && (
+        <section
+          className="cw-version-advice"
+          data-testid="revision-advice"
+          data-action={advice.action}
+          data-report-sha256={advice.report_sha256}
+          aria-label="本稿处理建议"
+        >
+          <h5>本稿处理建议</h5>
+          <p>
+            {advice.action === 'revise_report'
+              ? advice.selected_claim_ids.length
+                ? '可按已有依据修订并重新核验。'
+                : '建议按当前完整问题核对整稿修订。'
+              : advice.action === 'supplement'
+                ? '需要先补充证据再核验。'
+                : advice.action === 'review_report'
+                  ? '需要核验当前稿件。'
+                  : advice.deferred_claim_ids.length || advice.deferred_reasons.length
+                    ? '暂未确认可继续处理的范围。'
+                    : '当前没有需要继续处理的建议。'}
+          </p>
+          {advice.selected_claim_ids.length > 0 && (
+            <p>可处理位置：{advice.selected_claim_ids.join('、')}</p>
+          )}
+          {advice.deferred_claim_ids.length > 0 && (
+            <p>暂缓位置：{advice.deferred_claim_ids.join('、')}</p>
+          )}
+          {advice.deferred_reasons.length > 0 && (
+            <ul>
+              {advice.deferred_reasons.map((reason, index) => (
+                <li key={`${reason.claim_id}-${index}`}>
+                  {reason.claim_id ? `第 ${reason.claim_id} 项` : '整稿'}：
+                  {revisionReason(reason.code)}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="cw-version-advice-note">
+            这是本稿处理建议。后续操作以当前可用入口及其费用提示为准，实际修改另记于修订进展。
+          </p>
+        </section>
       )}
       {progress && (
         <div className="cw-version-progress">

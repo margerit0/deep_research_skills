@@ -100,6 +100,49 @@ def test_progress_rejects_expired_worker_and_keeps_confirmed_sources(tmp_path):
     assert claim_next(journal) is None
 
 
+@pytest.mark.parametrize("kind", ["accepted", "mixed", "excluded"])
+def test_worker_rechecks_frozen_scope_after_queue_and_restart(tmp_path, monkeypatch, kind):
+    """L1/L2: independent execution uses the same scope as ordinary delegation."""
+    import asyncio
+    from unittest.mock import AsyncMock
+    from types import SimpleNamespace
+    from langchain_core.messages import HumanMessage
+    from tests.test_full_workflow import supervisor
+    from tests.evidence_control_fixtures import confirmed_state, baseline
+    from deep_research.scoping_service import confirmed_requirements
+    from deep_research.research_worker import run_one
+    state = confirmed_state()
+    state["messages"] = [HumanMessage(content=state["user_requirements"])]
+    effective, fixed, constraints = confirmed_requirements(state)
+    state.update(user_requirements=effective, research_brief=fixed, research_constraints=constraints,
+                 research_iterations=1)
+    fixture = baseline()
+    topic = {"accepted": "核对 Beta Desktop 的版本变化与运行形态",
+             "mixed": "核对 Beta Desktop 的版本变化与运行形态；独立调查 Beta Terminal 的安装与命令",
+             "excluded": "独立调查 Beta Terminal 的安装与命令"}[kind]
+    call = {"id": "scope-worker", "name": "ConductResearch", "args": {
+        "research_topic": topic, "direction_ids": [fixture["tasks"][0]["direction_ids"][0]]}}
+    journal = SubmissionJournal(tmp_path / "scope.sqlite3")
+    record = journal.reserve("thread", "turn", {"research_id": fixture["research_id"], "text": fixed})
+    tasks = ResearchTasks(journal, "thread", record, state)
+    tasks.save_decision(1, AIMessage(content="", tool_calls=[call]), [call])
+    task_id = tasks.task_id(1, call["id"])
+    queued_state = {key: value for key, value in state.items() if key != "messages"}
+    job_id = enqueue(tasks, task_id, {"state": queued_state, "call": call}, 1)
+    worker = AsyncMock(return_value={"compressed_research": "可靠材料", "sources": []})
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=worker))
+    assert asyncio.run(run_one(journal, supervisor.investigate))
+    status, _ = delivery(journal, job_id)
+    assert status == ("failed" if kind == "excluded" else "completed")
+    if kind == "excluded":
+        worker.assert_not_awaited()
+    else:
+        inputs = worker.await_args.args[0]
+        assert "Beta Terminal" not in inputs["research_topic"]
+        assert "版本变化" in inputs["research_topic"]
+        assert inputs["research_constraints"]["accepted_scope"] == constraints["accepted_scope"]
+
+
 def test_processes_compete_under_one_quota_and_preserve_receipts(tmp_path):
     journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
     state = {"research_brief": "Get evidence", "research_iterations": 1}

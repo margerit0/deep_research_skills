@@ -8,6 +8,7 @@ import { Icon } from './Icon'
 import { RetrievedSources } from './RetrievedSources'
 import { useReportDelivery } from '../state/useReportDelivery'
 import { ReportVersions } from './ReportVersions'
+import { reportRevisionAdvice } from '../data/reportVersions'
 import './researchMaterials.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
@@ -46,6 +47,9 @@ export function LiveReport({
     (report) => report.reportSha256 === delivery?.report.reportSha256,
   )
   const progress = delivery?.report.revisionProgress ?? delivery?.report.review?.revision_progress
+  const advice = delivery
+    ? reportRevisionAdvice(delivery.report, delivery.verification.positionIds)
+    : undefined
   // Keep the manuscript already being read stable when a later review changes
   // the server's preferred version. This stores a reading choice only.
   useEffect(() => {
@@ -133,6 +137,7 @@ export function LiveReport({
             reportSha256={delivery.report.reportSha256}
             selection={selection}
             progress={progress}
+            advice={advice}
             pendingIds={delivery.verification.pendingIds}
             onSelectVersion={onSelectVersion}
           />

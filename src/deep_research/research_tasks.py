@@ -228,6 +228,23 @@ def report_task_replies(state):
         ]
 
 
+def report_task_records(state):
+    """Private receipts for the current accepted research; never a public projection."""
+    try:
+        config = get_config()
+    except RuntimeError:
+        return list(state.get("task_records", []))
+    if config.get("metadata", {}).get("atlas_submission_version") != 1:
+        return list(state.get("task_records", []))
+    journal = get_submission_journal()
+    if journal is None:
+        return []
+    record = journal.get(str(config["configurable"]["thread_id"]), state["active_turn_id"])
+    if not record or record["research_id"] != state["active_research_id"]:
+        return []
+    return ResearchTasks(journal, record["thread_id"], record, state).records()
+
+
 def _public_tasks(db, scope):
     tasks = []
     now = time.time()
@@ -326,6 +343,39 @@ class ResearchTasks:
         self.answer = record["payload"]["text"] if self.answer_id else None
         self._source_locks = {}
         self._source_locks_guard = Lock()
+
+    def records(self):
+        """Rebuild task membership from durable decisions and actual receipts."""
+        with self.journal.connection() as db:
+            membership = {}
+            for row in db.execute("SELECT iteration,decision FROM research_rounds WHERE thread_id=? AND research_id=? ORDER BY iteration", self.scope):
+                decision = AIMessage.model_validate_json(row["decision"])
+                for call in decision.tool_calls:
+                    if call["name"] == "ConductResearch":
+                        membership[self.task_id(row["iteration"], call["id"])] = {
+                            "tool_call_id": call["id"], "round": row["iteration"],
+                            "direction_ids": call["args"].get("direction_ids", []),
+                            "object_ids": call["args"].get("object_ids", []),
+                            "dimensions": call["args"].get("dimensions", []),
+                        }
+            return [{"task_id": row["id"], "research_id": self.scope[1],
+                     "status": row["status"], "research_topic": row["topic"],
+                     **membership[row["id"]], "result": json.loads(row["result"] or "{}")}
+                    for row in db.execute("SELECT id,status,topic,result FROM research_tasks WHERE thread_id=? AND research_id=? ORDER BY id", self.scope)
+                    if row["id"] in membership]
+
+    def has_worker_job(self, task_id):
+        with self.journal.connection() as db:
+            return db.execute("SELECT 1 FROM research_worker_jobs WHERE task_id=? AND status IN ('queued','running')",
+                              (task_id,)).fetchone() is not None
+
+    def reject_pending(self, task_id, result):
+        """Save a refusal without taking over a queued or dispatched job."""
+        with self.journal.connection() as db:
+            db.execute("""UPDATE research_tasks SET status='failed',result=? WHERE id=? AND thread_id=? AND research_id=?
+                AND status='pending' AND NOT EXISTS(SELECT 1 FROM research_worker_jobs
+                    WHERE task_id=research_tasks.id AND status IN ('queued','running'))""",
+                (json.dumps(result, ensure_ascii=False), task_id, *self.scope))
 
     def evidence_use(self, consumer, producer=None):
         return {

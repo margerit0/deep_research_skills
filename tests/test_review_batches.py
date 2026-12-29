@@ -147,6 +147,7 @@ def test_batch_blank_source_passage_allows_two_corrections_before_saving(correct
         row["end"] = row["body_characters"] = len(row["text"])
         import hashlib
         row["body_sha256"] = hashlib.sha256(row["text"].encode()).hexdigest()
+        row["text_sha256"] = row["body_sha256"]
     calls, saved = [], {}
     context = ReportReviewContext()
     context.saved_step = lambda key, *value: saved.update({key: value[0]}) if value else saved.get(key)
@@ -416,7 +417,6 @@ def test_rejected_draft_plans_condition_edits_without_overriding_rejection(eligi
 @pytest.mark.parametrize("case", ["error", "correct_neighbor", "wrong_quote", "different_paragraph", "unknown_target"])
 def test_rejected_draft_closes_only_semantically_identified_same_block_premises(case):
     import hashlib
-    from deep_research.report_claims import parse_claims
     from deep_research.report_review import source_excerpt
 
     state, report = material()
@@ -753,3 +753,43 @@ def test_whole_report_refusal_does_not_become_pass_when_all_individual_claims_ar
     assert not result["passed"] and result["rejection_step"] == "consistency_review"
     assert summary["verified_ids"] == list(range(1, 18)) and summary["pending_ids"] == []
     assert summary["findings"] == [{"claim_id": 0, "message": "Contradictory conclusions"}]
+
+
+def test_r5_rejected_batch_retains_its_located_quote_without_promoting_a_pass():
+    from copy import deepcopy
+    from hashlib import sha256
+    from deep_research.report_review import review_record, source_excerpt
+
+    class LocatedRejectedReader(Reviewer):
+        async def ainvoke(self, messages):
+            response = await super().ainvoke(messages)
+            content = messages[-1].content
+            if "<Indexed source evidence>" in content and "<Claims to check>" in content:
+                data = json.loads(response.content)
+                if any(row["claim_id"] == 2 for row in data["support"]):
+                    support = next(row for row in data["support"] if row["claim_id"] == 2)
+                    support["evidence"][0]["quote"] = "Only saline water."
+                    data.update(passed=False, issues=["断言 2 漏掉原文中的必要限定。"], issue_claim_ids=[2])
+                    response.content = json.dumps(data)
+            return response
+
+    state, report = material()
+    original = deepcopy(state)
+    model = LocatedRejectedReader()
+    result = asyncio.run(review_report(model, state, report))
+    assert not result["passed"] and model.calls["whole"] == 0
+    assert 2 not in {row["claim_id"] for row in result["verified_claim_support"]}
+    rejected = next(row for row in result["rejected_source_support"] if row["claim_id"] == 2)
+    assert rejected["location_only"] is True
+    anchor = next(anchor for anchor in rejected["evidence"]
+                  if anchor["quote_sha256"] == sha256(b"Only saline water.").hexdigest())
+    assert anchor["location_only"] is True
+    assert any(row["source_id"] == anchor["source_id"] and row["url"] == anchor["url"]
+               and row["body_sha256"] == anchor["body_sha256"]
+               and row["start"] <= anchor["start"] < anchor["end"] <= row["end"]
+               for row in result["batch_ranges"][anchor["batch_id"] - 1])
+    assert source_excerpt(anchor, {"sources": state["source_evidence"]}) == "Only saline water."
+    saved = review_record(report, "synthetic-rejected-quote", {"status": "completed", **result})
+    restored = json.loads(json.dumps(saved))
+    assert next(row for row in restored["rejected_source_support"] if row["claim_id"] == 2)["evidence"] == rejected["evidence"]
+    assert state == original

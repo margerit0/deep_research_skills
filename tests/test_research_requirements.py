@@ -378,3 +378,75 @@ def test_url_constraints_and_citations_preserve_real_path_and_query_syntax(url):
     text = f"Use only [this page]({url})."
     assert requirements.resolve_constraints([text])["allowed_source_urls"] == [url]
     assert requirements.report_citations_within_sources(f"[1] [Source]({url})", [{"url": url}])
+
+
+def test_accepted_scope_keeps_required_locator_and_allowed_sources_separate():
+    """L2: source restrictions and object links do not invent must-read pages."""
+    from tests.evidence_control_fixtures import confirmed_state, baseline
+    from deep_research.scoping_service import confirmed_requirements
+    from deep_research.research_budget import explicit_required_pages, confirmed_directions
+    from langchain_core.messages import HumanMessage
+    state = confirmed_state()
+    state["messages"] = [HumanMessage(content=state["user_requirements"])]
+    _, _, constraints = confirmed_requirements(state)
+    state["research_constraints"] = constraints
+    expected = baseline()["pages"][1]["url"]
+    assert explicit_required_pages(state) == [expected]
+    assert set(explicit_required_pages(state)).isdisjoint(constraints["accepted_scope"]["locator_pages"])
+    assert constraints["allowed_source_urls"] == [expected, "https://docs.example.org/"]
+    assert len(confirmed_directions(state)) == 2
+    assert all(row["object_ids"] == ["alpha", "beta-desktop"] for row in confirmed_directions(state))
+
+
+@pytest.mark.parametrize("query", ["Beta Terminal installation commands", "Beta Terminal安装命令",
+                                    "独立调查Beta Terminal的安装与命令"])
+def test_search_cannot_reintroduce_excluded_object_after_valid_delegation(monkeypatch, query):
+    """L1: the final search boundary rejects an excluded object without a send."""
+    from tests.evidence_control_fixtures import confirmed_state
+    from deep_research.scoping_service import confirmed_requirements
+    from langchain_core.messages import HumanMessage, AIMessage
+    state = confirmed_state()
+    state["messages"] = [HumanMessage(content=state["user_requirements"])]
+    _, _, constraints = confirmed_requirements(state)
+    state.update(research_constraints=constraints, researcher_messages=[AIMessage(content="", tool_calls=[{
+        "name": "tavily_search", "id": "outside", "args": {"query": query}}])])
+    search = Mock(side_effect=AssertionError("An excluded search must never leave the process"))
+    monkeypatch.setattr(worker, "_invoke_tool", search)
+    output = worker.tool_node(state)
+    assert output["researcher_messages"][0].status == "error"
+    search.assert_not_called()
+
+
+@pytest.mark.parametrize("damage", ["unknown", "boolean", "foreign", "missing_objects", "duplicate_objects",
+                                    "foreign_object", "invalid_exclusions"])
+def test_malformed_accepted_scope_cannot_authorize_the_final_search(monkeypatch, damage):
+    """A recognized version alone cannot validate a damaged accepted snapshot."""
+    from tests.evidence_control_fixtures import confirmed_state, baseline
+    from deep_research.scoping_service import confirmed_requirements
+    from langchain_core.messages import HumanMessage, AIMessage
+    state = confirmed_state()
+    state["messages"] = [HumanMessage(content=state["user_requirements"])]
+    _, _, constraints = confirmed_requirements(state)
+    scope = constraints["accepted_scope"]
+    if damage == "unknown":
+        scope["version"] = 2
+    elif damage == "boolean":
+        scope["version"] = True
+    elif damage == "foreign":
+        scope["research_id"] = "another-research"
+    elif damage == "missing_objects":
+        scope.pop("objects")
+    elif damage == "duplicate_objects":
+        scope["objects"].append(dict(scope["objects"][0]))
+    elif damage == "foreign_object":
+        scope["directions"][0]["object_ids"] = ["another-object"]
+    else:
+        scope["excluded_objects"] = "Beta Terminal"
+    state.update(research_id=baseline()["research_id"], research_constraints=constraints,
+                 researcher_messages=[AIMessage(content="", tool_calls=[{
+                     "name": "tavily_search", "id": "damaged-scope", "args": {"query": "Alpha supported version"}}])])
+    search = Mock(side_effect=AssertionError("A damaged snapshot cannot authorize an external request"))
+    monkeypatch.setattr(worker, "_invoke_tool", search)
+    output = worker.tool_node(state)
+    assert output["researcher_messages"][0].status == "error"
+    search.assert_not_called()

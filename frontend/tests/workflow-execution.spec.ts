@@ -180,6 +180,7 @@ async function backend(page: Page) {
     wrongEvents: false,
     completed: true,
     partialReport: false,
+    limitedCoverage: false,
     researcherCount: 0,
   }
   const creations: string[] = []
@@ -305,6 +306,30 @@ async function backend(page: Page) {
         ],
         sources: [],
         research_errors: [],
+        ...(control.limitedCoverage
+          ? {
+              research_coverage: {
+                version: 1 as const,
+                details_version: 1 as const,
+                complete: false,
+                source_count: 67,
+                directions: [
+                  {
+                    id: 'boundary',
+                    text: '适用边界',
+                    status: 'pending' as const,
+                    confirmed: false,
+                    object_ids: ['a', 'b'],
+                    dimensions: ['边界'],
+                    source_urls: ['https://example.org/source?edition=3'],
+                    gaps: [],
+                    conflicts: [],
+                  },
+                ],
+                required_pages_missing: [],
+              },
+            }
+          : {}),
       }
       return reply({ values, next: [] })
     }
@@ -567,6 +592,38 @@ test('published report delivery preserves a partial node and exposes the complet
   await expect(reportNode.locator('.cw-node-state')).toHaveText('报告已生成')
   await expect(reportNode).toHaveAttribute('data-status', 'partial')
   expect(f.submissions).toHaveLength(1)
+  expect(f.reads.filter((path) => /^POST .*\/runs/.test(path))).toEqual([])
+})
+
+test('published report delivery keeps scope restrictions separate from the bound node result and readback creates no new execution', async ({
+  page,
+}) => {
+  const f = await backend(page)
+  f.control.partialReport = true
+  f.control.limitedCoverage = true
+  await f.open()
+  await f.send()
+  const reportNode = page.locator('[data-flow-node="final_report_generation"]')
+  await expect(reportNode).toHaveAttribute('data-status', 'partial')
+  await expect(reportNode).toContainText('报告已生成')
+  await expect(reportNode).toContainText('暂无核验记录')
+  await expect(reportNode).toContainText('研究范围受限')
+  await expect(reportNode).toHaveAccessibleName(
+    '最终报告，报告已生成，暂无核验记录，研究范围受限，查看节点详情',
+  )
+  await expect(page.getByTestId('live-report').getByTestId('research-coverage')).toContainText('67')
+  await reportNode.click()
+  await expect(page.locator('#cw-inspector').getByTestId('research-coverage')).toContainText(
+    '待判断',
+  )
+  await page.getByRole('button', { name: '刷新状态', exact: true }).click()
+  await page.reload()
+  await expect(reportNode).toContainText('研究范围受限')
+  expect(f.submissions).toHaveLength(1)
+  expect(f.submissions[0].body.workflow_ref).toEqual({
+    workflow_id: f.revision.workflow_id,
+    revision_id: f.revision.revision_id,
+  })
   expect(f.reads.filter((path) => /^POST .*\/runs/.test(path))).toEqual([])
 })
 

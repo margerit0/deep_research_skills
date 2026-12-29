@@ -139,6 +139,7 @@ export type VerificationFinding = {
   text?: string
 }
 export type ReportVerification = {
+  positionIds?: number[]
   eligibleIds?: number[]
   verifiedIds?: number[]
   pendingIds?: number[]
@@ -445,6 +446,7 @@ async function verify(
     previous = location.end
   }
   if (!reliable) positions.clear()
+  else value.positionIds = [...positions.keys()]
   const unique = (ids: number[]) => [...new Set(ids)].sort((a, b) => a - b)
   const summary = review.verification_summary
   const issues = 'issues' in review ? review.issues : []

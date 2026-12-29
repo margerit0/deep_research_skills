@@ -117,8 +117,17 @@ def run_offline_comparison(root):
                 all_evidence = [item for state in states for item in state.get("source_evidence", [])]
                 combined = {**base, "sources": all_sources, "source_evidence": all_evidence}
                 directions = confirmed_directions(combined)
-                findings = [{"direction_id": direction["id"], "source_urls": [url], "gaps": [], "conflicts": []}
-                            for direction, url in zip(directions, fixed["required"])]
+                findings = []
+                for direction, url in zip(directions, fixed["required"]):
+                    capture = next(item for item in all_evidence if item["url"] == url and item["body_kind"] == "raw_content")
+                    findings.append({"direction_id": direction["id"], "decision_id": f"phase-{phase}:{direction['id']}",
+                        "judgment": "已核对该对象的版本条件与明确反例", "source_urls": [url],
+                        "support": [{"object_id": None, "dimension": direction["text"],
+                            "judgment": "本页的完整同版正文支持所指条件与限定",
+                            "evidence": [{"url": url, "body_sha256": capture["body_sha256"],
+                                          "start": capture["start"], "end": capture["end"],
+                                          "text_sha256": sha256(capture["text"].encode()).hexdigest()}]}],
+                        "gaps": [], "conflicts": []})
                 coverage = validate_coverage(combined, findings)
                 if strategy == "standard" and coverage["complete"]:
                     break

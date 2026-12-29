@@ -243,6 +243,44 @@ def batch_windows(records, limit, claims, labels, writer_ranges, queries):
             for key, item in records.items()}
 
 
+def allocate_required_excerpts(records, limit, required_spans, protected_ranges=(), *, hints=None):
+    """Reserve complete necessary ranges before allocating any background.
+
+    Callers validate provenance and dependency groups. This allocator never
+    cuts a pinned range to fit a fair share, and it never joins distant text as
+    a single passage. Offsets returned here are relative to each stored record.
+    """
+    records = sorted(records, key=lambda item: (
+        item["url"], item["body_sha256"], item["start"], item["end"]))
+    pins = defaultdict(list)
+    for span in [*protected_ranges, *required_spans]:
+        start, end = span.get("start"), span.get("end")
+        candidates = [index for index, item in enumerate(records)
+                      if source_key(item) == source_key(span) and type(start) is int and type(end) is int
+                      and item["start"] <= start < end <= item["end"]]
+        if not candidates:
+            raise ValueError("required_range_unavailable")
+        # Prefer an existing larger capture; overlapping archive copies do not
+        # manufacture a new continuous capture or consume a second pin budget.
+        index = max(candidates, key=lambda value: (len(records[value]["text"]), -records[value]["start"]))
+        item = records[index]
+        pins[index].append((start - item["start"], end - item["start"]))
+    for index in range(len(records)):
+        pins[index] = _merge_ranges(pins[index])
+    floors = {index: _range_size(pins[index]) for index in range(len(records))}
+    if sum(floors.values()) > limit:
+        raise ValueError("required_evidence_budget")
+    capacities = {index: len(item["text"]) - floors[index] for index, item in enumerate(records)}
+    extras = _shares(capacities, max(0, limit - sum(floors.values())))
+    windows = []
+    for index, item in enumerate(records):
+        size = floors[index] + extras[index]
+        terms = _terms((hints or {}).get(source_key(item), ""))
+        for start, end in _page_windows(item["text"], size, terms, pins[index], [], None):
+            windows.append((item, start, end - start))
+    return windows
+
+
 def _archive_context(text, start, end, terms, available):
     """Search the entire stored page, including hits far outside the visible range."""
     if len(text) - end + start <= available:

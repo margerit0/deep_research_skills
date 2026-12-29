@@ -258,7 +258,8 @@ class UsageLedger:
                 self._bump(db, scope)
                 return Reservation(True, None, "reserved", identifier, token, self)
             if row and row["status"] != "released":
-                return Reservation(False, "operation_" + row["status"], row["status"], identifier, None, self)
+                return Reservation(False, "operation_" + row["status"], row["status"], identifier, None, self,
+                                   json.loads(row["result"]) if row["result"] else None)
             reason = self._available(db, scope, dimension, stage)
             if reason:
                 return Reservation(False, reason)
@@ -695,6 +696,20 @@ def reserve_operation(operation, step_key, dimension=None, stage=None, maximum=N
         return scope.ledger.reserve(scope, operation, step_key, dimension, stage)
     except (OSError, sqlite3.Error):
         return Reservation(False, "budget_journal_unavailable")
+
+
+def saved_operation(operation, step_key):
+    """Read an existing receipt without reserving any new operation."""
+    scope = _scope.get()
+    if scope is None or scope.ledger is None:
+        return None
+    identifier = _hash([scope.thread_id, scope.research_id, operation, _hash(step_key)])
+    with scope.ledger.connection() as db:
+        row = db.execute("SELECT status,result FROM research_usage_operations WHERE id=?", (identifier,)).fetchone()
+    if row is None or row["status"] in {"released", "reserved"}:
+        return None
+    return Reservation(False, "operation_" + row["status"], row["status"], identifier, None, scope.ledger,
+                       json.loads(row["result"]) if row["result"] else None)
 
 
 def mark_dispatched(reservation):

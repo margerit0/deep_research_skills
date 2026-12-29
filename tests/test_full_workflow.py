@@ -162,6 +162,41 @@ def test_scoping_proposal_waits_until_explicit_confirmation(harness, monkeypatch
     assert fresh["scoping"] is None
 
 
+def test_confirmed_scope_rejects_excluded_tasks_before_actual_worker(harness, monkeypatch):
+    """L1: borrowing a selected direction does not authorize another object."""
+    from tests.evidence_control_fixtures import baseline, confirmed_state
+    from deep_research.scoping_service import confirmed_requirements
+    fixture = baseline()
+    state = confirmed_state()
+    state["messages"] = [HumanMessage(content=state["user_requirements"])]
+    effective, fixed, constraints = confirmed_requirements(state)
+    state.update(user_requirements=effective, research_brief=fixed, research_constraints=constraints)
+    for index, args in enumerate(fixture["unsafe_delegations"]):
+        call = {"id": f"excluded-{index}", "name": "ConductResearch",
+                "args": {key: value for key, value in args.items() if key != "task_id"}}
+        status, result = invoke(supervisor.execute_research(state, call, None))
+        assert status == "failed" and result["failure_reason"] == "scope_not_authorized"
+    harness.researcher.assert_not_awaited()
+    call = {"id": "accepted", "name": "ConductResearch", "args": {
+        "research_topic": "核对 Beta Desktop 的版本变化与运行形态；独立调查 Beta Terminal 的安装与命令",
+        "direction_ids": [fixture["tasks"][0]["direction_ids"][0]]}}
+    status, _ = invoke(supervisor.execute_research(state, call, None))
+    assert status == "completed"
+    actual = harness.researcher.await_args.args[0]
+    assert "Beta Desktop 的版本变化与运行形态" in actual["research_topic"]
+    assert "独立调查 Beta Terminal" not in actual["research_topic"]
+    assert actual["research_constraints"]["accepted_scope"] == constraints["accepted_scope"]
+
+
+def test_report_approval_does_not_clear_independent_research_limits(harness):
+    """L4: report proof and direction coverage retain independent meaning."""
+    state = {"active_research_id": "limited", "supervisor_status": "completed",
+             "research_coverage": {"version": 1, "complete": False, "directions": []}}
+    result = full.complete_report(state, "已核验的正文", {}, [{"passed": True}], [])
+    assert result["final_report"] == "已核验的正文" and result["research_status"] == "partial"
+    assert result["supervisor_status"] == "partial"
+
+
 def test_clarification_continues_same_thread_and_duplicate_input_is_a_noop(harness):
     h = harness
     original = h.scoping.side_effect

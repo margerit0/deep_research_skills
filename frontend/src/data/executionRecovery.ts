@@ -51,6 +51,16 @@ export function applyReceipt(
     )
   if (receipt.research_id === research.id && receipt.report_selection !== undefined)
     next.reportSelection = receipt.report_selection
+  if (
+    receipt.research_id === research.id &&
+    receipt.turn_id === research.turns.at(-1)?.id &&
+    'research_coverage' in receipt
+  )
+    next.researchCoverage =
+      receipt.research_coverage?.research_id === undefined ||
+      receipt.research_coverage.research_id === research.id
+        ? receipt.research_coverage
+        : undefined
   next.usageSummary = mergeUsageSummary(
     next.usageSummary,
     receipt.usage_summary,

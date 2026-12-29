@@ -10,7 +10,7 @@ from functools import partial
 from html.parser import HTMLParser
 import json
 import re
-from typing import TypedDict
+from typing import NotRequired, TypedDict
 from urllib.parse import urljoin, urlsplit, urlunsplit
 import os
 
@@ -22,6 +22,7 @@ from deep_research.call_retries import retry_read
 class ResearchConstraints(TypedDict):
     required_skills: list[str]
     allowed_source_urls: list[str] | None
+    accepted_scope: NotRequired[dict]
 
 
 URL_PATTERN = re.compile(r"https?://[^\s<>\"'`，。；、（）\[\]]+", re.I)
@@ -114,8 +115,11 @@ def requirements_context(state) -> str:
     """Global context is shared; other workers' conversations remain private."""
     brief = state.get("research_brief", "")
     original = state.get("user_requirements", "")
+    from deep_research.accepted_research_scope import scope_for, scope_context
+    accepted = scope_context(scope_for(state))
     return (
-        "\n<Global requirements>\n用户原始要求优先于简报转述、子任务和 Skill 默认方法。"
+        "\n<Global requirements>\n" + (accepted + "\n" if accepted else "")
+        + "用户原始要求优先于简报转述、子任务和 Skill 默认方法。"
         "只完成分配给你的子任务；全局上下文用于遵守流程、来源和输出限制，"
         "不要求重复研究其他子任务。\n"
         f"<Original user requirements>\n{original}\n</Original user requirements>\n"

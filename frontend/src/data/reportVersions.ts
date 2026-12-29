@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import type { GraphValues, LiveResearch, ReportReviewResult, SubmissionReceipt } from './liveSchema'
+import type { ConfirmedReport } from './reportDelivery'
 
 const reportActions = new Set([
   'retry_report_review',
@@ -185,6 +186,11 @@ export function mergeReportVersions(
       ...version,
       text,
       review: reportReviewMatchesVersion(version.review, version) ? version.review : undefined,
+      revision_progress:
+        version.revision_progress ??
+        (saved?.writing_attempt_id === version.writing_attempt_id
+          ? saved.revision_progress
+          : undefined),
     })
   }
   return [...versions.values()]
@@ -216,7 +222,11 @@ export function overlayReportReviews(
           ...identity,
           writing_attempt_id: review.writing_attempt_id,
           review,
-          revision_progress: review.revision_progress,
+          revision_progress:
+            review.revision_progress ??
+            (version.writing_attempt_id === review.writing_attempt_id
+              ? version.revision_progress
+              : undefined),
           retention_reason: 'latest_same_report_review',
         }
         continue
@@ -283,6 +293,51 @@ export function overlayReportReviews(
 
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
 const ids = z.array(z.number().int().min(1).max(160)).max(160)
+export const revisionAdviceSchema = z
+  .object({
+    version: z.literal(1),
+    report_sha256: digest,
+    action: z.enum(['revise_report', 'supplement', 'review_report', 'none']),
+    selected_claim_ids: ids,
+    deferred_claim_ids: ids,
+    deferred_reasons: z
+      .array(
+        z.object({
+          claim_id: z.number().int().min(0).max(160),
+          code: z.string().regex(/^[a-z][a-z0-9_]{0,79}$/),
+        }),
+      )
+      .max(320),
+  })
+  .superRefine((advice, ctx) => {
+    const selected = new Set(advice.selected_claim_ids)
+    const deferred = new Set(advice.deferred_claim_ids)
+    if (
+      selected.size !== advice.selected_claim_ids.length ||
+      deferred.size !== advice.deferred_claim_ids.length ||
+      [...selected].some((id) => deferred.has(id)) ||
+      (advice.action !== 'revise_report' && selected.size > 0) ||
+      advice.deferred_reasons.some(
+        (reason) => reason.claim_id > 0 && !deferred.has(reason.claim_id),
+      )
+    )
+      ctx.addIssue({ code: 'custom', message: '建议位置不一致' })
+  })
+export type RevisionAdvice = z.infer<typeof revisionAdviceSchema>
+
+/** Preview targets must belong to this manuscript's independently checked partition. */
+export function reportRevisionAdvice(
+  report: Pick<ConfirmedReport, 'reportSha256' | 'review'>,
+  positionIds?: readonly number[],
+) {
+  const parsed = revisionAdviceSchema.safeParse(report.review?.revision_advice)
+  if (!parsed.success || parsed.data.report_sha256 !== report.reportSha256) return undefined
+  const advice = parsed.data
+  const targets = [...advice.selected_claim_ids, ...advice.deferred_claim_ids]
+  if (targets.length && (!positionIds || targets.some((id) => !positionIds.includes(id))))
+    return undefined
+  return advice
+}
 export const revisionProgressSchema = z.object({
   version: z.literal(1),
   comparable: z.boolean(),
@@ -339,6 +394,16 @@ export const revisionReasons: Record<string, string> = {
   ambiguous_location: '问题位置尚不能确认',
   needs_citation_change: '需要先修正引用关系',
   needs_evidence: '仍缺少实际证据',
+  needs_review: '需要先核验当前稿件',
+  no_safe_edit: '尚无可安全处理的修改',
+  claim_limit: '本次可处理位置已达上限',
+  unsafe_dependency_group: '关联问题尚不能同时安全修正',
+  unlocatable_claim: '问题位置尚不能可靠定位',
+  unverified_reference: '引用关系尚未确认',
+  invalid_revision_evidence: '所需同版证据尚不能确认',
+  cited_source_unavailable: '所引来源的必要原文尚不可用',
+  required_excerpt_unavailable: '必要原文区间尚不可用',
+  untrusted_issue_set: '完整问题记录尚不能可靠确认',
   no_progress: '完整核验未确认进一步改善',
   write_limit: '已达到两次写作请求上限',
   review_budget: '完整核验额度不足',

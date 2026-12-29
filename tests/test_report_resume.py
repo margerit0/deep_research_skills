@@ -259,9 +259,16 @@ def test_failed_full_revision_preserves_owned_draft_and_review_recovery(journal,
     assert len(result["report_reviews"]) == 1 and result["report_reviews"][0]["issues"] == rejected["issues"]
     record, snapshot = snapshot_fixture(journal, **material())
     snapshot.next = ()
+    # This exercises a genuine legacy record, before review ownership fields
+    # existed. Explicit identities from the unrelated graph above must not be
+    # transplanted into this acceptance; those now correctly fail closed.
+    legacy_reviews = deepcopy(result["report_reviews"])
+    for review in legacy_reviews:
+        for key in ("research_id", "run_id", "turn_id", "attempt_id"):
+            review.pop(key, None)
     # Older checkpoints used this code even though an earlier draft finished.
     snapshot.values.update(research_status="partial", supervisor_status="completed",
-                           report_reviews=result["report_reviews"],
+                           report_reviews=legacy_reviews,
                            research_errors=[{"code": "report_generation_failed", "node": "final_report_generation"}])
     args = record, record["attempts"][0], snapshot, [{"status": "completed"}]
     monkeypatch.setattr(submission_api, "load_report_candidate", lambda *_: DRAFT)

@@ -16,6 +16,10 @@
 
 ## 完整报告版本与当前操作
 
+检查点与受理回执可附只读 `research_coverage: {version:1,details_version:1,complete,source_count,directions,required_pages_missing}`，可选 `research_id` 必须属于当前研究。每个方向含 `id`、`text`、`status: pending | limited | confirmed`、`confirmed`、`object_ids`、`dimensions`、`source_urls`、`gaps` 与 `conflicts`。`pending` 表示必要判断尚未完成，已取得来源不归零；`limited` 表示已知缺口或冲突，`confirmed` 表示该方向经后端确认。来源数量、方向覆盖、执行错误和当前稿核验相互独立，单稿核验通过不能消除研究限制。
+
+上述字段只提供公开投影。浏览器保存方向身份、必要维度、合法来源链接与安全缺口说明，丢弃 `observations`、`judgments`、原始 `reason`、原文支持、模型提示和用户补答等未声明字段。未知版本、状态矛盾、重复方向或非法链接不用于确认覆盖；可验证正文与原有恢复边界继续保留。真正缺省新增字段的旧回执沿用原读取方式，不强制重新核验或修改历史数据。
+
 检查点及回执可附 `report_versions` 和 `report_selection`。托管检查点保存正文事件的身份引用；回执只读校验已有完整正文后展开 `text`，避免每次检查点重复嵌入各版报告。公开版本含 `report_sha256/version_id`、父稿摘要、研究/运行/提交/受理/写作身份、`complete:true`、该稿最新 `review` 和可选 `revision_progress`。工作台逐份核对归属、完整正文及 SHA-256；错误或残稿不开放报告阅读与导出。存档暂不可读或回执版本列表为空时，保留同研究已有的可验证本地完整稿；同稿新审核覆盖旧结果，保留正文不增加操作许可。运行中可回看已确认版本，操作许可仍以当前终态回执为准；版本读回不产生新执行。
 
 `report_selection: {version:1,preferred_report_sha256,latest_report_sha256,action_report_sha256,reason,stop_reason}` 分别指定默认保留、最新尝试和当前受理允许操作的稿件。后台默认选择变化不覆盖用户已选择的阅读版本。每稿正文、断言位置、核验意见、风险导出与发布资格只取该稿，不能借用另一稿的通过结果；同稿重审取最新可信决定。
@@ -24,11 +28,19 @@
 
 `review.issue_set` 在兼容意见裁剪之前保留完整问题，含 `complete`、稿件摘要及 `issues`。每个问题记录稳定 `issue_id`、类型、严重度、`single/joint/global/uncertain` 定位、明确 `target_ids`、只读 `context_ids`、潜在关联、策略和状态。兼容 `issues/issue_claim_ids` 仍最多十二条，不能据此推算完整问题数。`revision_progress` 分开展示实际修改、复用证明、未解决与暂缓位置、确认解决/新增/未匹配的问题身份、可比性和完整阻断前后数；修改位置数量不等于解决数量。
 
+新审核在服务端另存 `issue_diagnostics.version:1`，按稿件摘要和 `issue_id` 保存原因代码、目标、只读语境、处理约束及所需原文。公开版本只投影校验通过的原因和操作类别，剔除原文要求、观察正文及嵌套提示/补答；损坏的新记录保留正文并显示核验不可用。公开类别与 `revision_advice` 均不用于恢复授权，服务端显式操作读取内部完整记录重新核对。
+
+审核记录可附 `revision_advice: {version:1,report_sha256,action,selected_claim_ids,deferred_claim_ids,deferred_reasons}`。`action` 仅为 `revise_report | supplement | review_report | none`；位置按当前稿的可靠分区校验，选中与暂缓集合不得重复或交叉。每项暂缓原因含 `claim_id` 与受控 `code`；`claim_id:0` 表示整稿原因，正整数须属于暂缓集合。合法必要整稿修订可使用 `revise_report` 与空的选中集合。建议不表示已经修改，也不授予执行权；单份完整稿也可显示其建议。
+
+工作台只显示与当前阅读稿摘要及可靠位置相符的建议，不从裁剪意见或停止提示自行补算目标。未知或损坏版本、错稿、非法位置与矛盾动作不提供建议目标，保留该稿的核验结果与正文；最新损坏审核仍显示核验不可用，不借较早稿的通过或建议。未知原因代码只显示安全通用说明，私有提示、证据正文、用户补答与额外字段不进入本地建议记录。
+
 现有完整小稿审核或长稿最后一致性步骤可附 `review.whole_report_review`，绑定当前与前稿摘要、实际送审的旧整稿问题、步骤、决定及回执身份。仅对应的新整稿核验可支持确认旧整稿问题已解决；局部批次拒绝、意见改措辞和遗漏旧问题都不构成解决依据。缺少该字段的历史稿仍可只读回看，不补造跨稿进展。
 
 `report_selection.stop_reason` 区分 `no_safe_targets`、`ambiguous_location`、`needs_citation_change`、`needs_evidence`、`no_progress`、`write_limit`、`review_budget`、`review_unavailable`；实际写作失败另记 `writing_failed`。缺失、未知版本或不完整问题记录不猜测具体定位；条目字段、位置、身份唯一性、未解决阻断状态及策略均须有效才能提供写作或比较依据。独立程序检查的用户篇幅要求仍按真实正文复测，不使用未知意见。默认稿保留的 `reason` 可进一步区分退化、核心覆盖变化和不可比，与计划停止原因独立。工作台兼容旧停止码并给出受控中文说明。
 
 新发起报告重审、修订、补证或重试生成时，当前阅读稿须等于回执允许的 `action_report_sha256`。继续已受理且中断的命令按原运行和检查点边界恢复，动作摘要为 `null` 不阻断原命令，也不授权对历史阅读稿另开操作。发起前重新 GET 回执，复核受理、检查点、原因、父稿摘要和用户选择；发生另一页面推进时只对账。回执 `recovery.report_sha256` 为当前父稿，新的恢复 POST 附 `report_sha256`；旧客户端省略时继续沿用既有服务端边界校验。切换、展开、定位、复制和下载不调用执行接口，较早稿不会因可阅读而获得修订权。
+
+按钮仅取当前 `recovery.allowed/reason` 与操作稿摘要，`revision_advice`、阅读选择和停止原因均不扩大权限。刷新、导出与版本切换只读；建议出现后父稿或权限变化时只对账，不提交过时操作。已保存同稿的真实修订进展在随后审核缺省该字段时仍保留，不把首次审核或建议数量计作修改。
 
 服务端原生 run metadata 以 `atlas_report_action` 固定已受理的报告动作，`resume` 沿原报告命令继承。`retry_report_review` 不因后来发现问题而获得 `revise_report` 的语义写作许可。历史动作字段缺失时保守保持同稿核验或初稿生成边界，不回写旧审核。
 

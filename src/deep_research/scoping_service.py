@@ -375,10 +375,12 @@ async def _generate(state, op, emit):
         )
 
 
-def fixed_brief(text, fixed):
+def fixed_brief(text, fixed, scope=None):
     if not text.strip():
         raise ValueError("Empty brief")
-    brief = text.strip() + "\n\n" + fixed
+    from deep_research.accepted_research_scope import safe_scope_text
+    organization = safe_scope_text(text, scope).strip()
+    brief = fixed + ("\n\n范围内的组织说明：\n" + organization if organization else "")
     return {"research_brief": brief, "supervisor_messages": [HumanMessage(content=brief)]}
 
 
@@ -388,6 +390,8 @@ def confirmed_requirements(state):
     if not scope:
         raise ValueError("Confirmation required")
     texts = [*originals(state), *scope.custom_directions]
+    from deep_research.accepted_research_scope import scope_snapshot, safe_scope_text
+    snapshot = scope_snapshot(proposal, texts)
     fixed = (
         "最终确认范围（优先于历史意见，定位链接仅标识对象，不限制或替代正式取证）\n"
         + "\n".join(f"- {o.name} {' '.join(o.urls)}" for o in scope.objects)
@@ -396,8 +400,8 @@ def confirmed_requirements(state):
         + "\n明确排除："
         + ("、".join(scope.excluded) or "无")
     )
-    original = "\n\n".join(texts)
+    original = "\n\n".join(safe_scope_text(text, snapshot) for text in texts)
     effective = (
         f"{fixed}\n历史请求（仅保留不冲突的语言、字数、时间、来源和方法等约束，修订优先）\n{original}"
     )
-    return effective, fixed, resolve_constraints(texts)
+    return effective, fixed, {**resolve_constraints(texts), "accepted_scope": snapshot}

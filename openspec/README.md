@@ -24,6 +24,8 @@
 
 三档共享研究预算、真实请求与费用计量、完整问题关联修订和防退化版本保留见 [研究成本与修订验收](../docs/research-cost-and-revision-acceptance.md)。原始审核到规划的两套策略对照见 [test_report_revision_architecture.py](../tests/test_report_revision_architecture.py)，封存正文引用与只读版本回读见 [test_report_version_storage.py](../tests/test_report_version_storage.py)；同输入搜索和网页处理对照由 [offline_cost_acceptance.py](../scripts/offline_cost_acceptance.py) 执行。真实完整首轮 Token 和费用仍未实测。
 
+受理范围、任务内证据归属、覆盖冲突及重放、完整问题修订与工作台建议的 35 个新增场景见 [保留证据与控制修订验收](../docs/evidence-control-acceptance.md)。公共基线由 [test_evidence_control_fixtures.py](../tests/test_evidence_control_fixtures.py) 固定，覆盖与首次观察恢复见 [test_research_coverage.py](../tests/test_research_coverage.py)，实际审核/写作见 [test_report_evidence_control.py](../tests/test_report_evidence_control.py)，确认至手动修订和重启串联见 [test_evidence_control_integration.py](../tests/test_evidence_control_integration.py)。公开回执的隐私与归属见 [test_evidence_control_public.py](../tests/test_evidence_control_public.py)，工作台交付与协议见 [evidence-control-delivery.spec.ts](../frontend/tests/evidence-control-delivery.spec.ts) 和 [evidence-control-protocol.spec.ts](../frontend/tests/evidence-control-protocol.spec.ts)。
+
 节点「已用时」悬停详情、独立调用耗时与恢复统计见 [node-timing.spec.ts](../frontend/tests/node-timing.spec.ts)，对应实时进度与事件回放规范；使用方法见 [节点用时详情](../frontend/docs/node-timing.md)。
 
 ## 如何使用原有文档

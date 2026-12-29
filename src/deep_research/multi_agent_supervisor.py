@@ -48,6 +48,8 @@ from deep_research.research_budget import (
 )
 from deep_research.research_tasks import current_tasks, capture_progress, PausedRead, USE_MATERIAL
 from deep_research.activity_events import task_progress, safe_reason
+from deep_research.accepted_research_scope import validate_scope_call, safe_scope_text, scope_for
+from deep_research.research_admission import admitted_gap, observe_research, search_allowed
 from deep_research.submission_journal import SubmissionConflict
 from deep_research.research_worker_queue import background_workers_enabled, enqueue, wait_for_delivery
 from deep_research.research_agent_skills import researcher_agent_skills as researcher_agent
@@ -82,7 +84,7 @@ def get_notes_from_tool_calls(messages: list[BaseMessage]) -> list[str]:
         从 ToolMessage 对象中提取出的研究笔记字符串列表
     """
     return [
-        message_text(m.content)
+        m.content if isinstance(m.content, str) else message_text(m.content)
         for m in filter_messages(messages, include_types="tool")
         if m.name == "ConductResearch" and m.status != "error" and is_research_note(m.content)
     ]
@@ -92,7 +94,7 @@ def _finish(state, messages, errors):
     """Keep successful work, but never turn an empty/failed investigation into success."""
     coverage = state.get("research_coverage")
     if policy_for(state):
-        coverage = coverage or validate_coverage(state, [])
+        coverage = validate_coverage(state, [])
         if not coverage["complete"] and not any(error["code"] == "coverage_gap" for error in errors):
             errors = [*errors, research_error(
                 "coverage_gap", "部分用户方向、必读来源或限定尚无完整证据，已保留实际缺口。", "supervisor_subgraph"
@@ -196,11 +198,20 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
     policy = policy_for(state)
 
     # 准备包含当前日期与约束条件的系统消息
+    if policy:
+        state = {**state, "research_coverage": validate_coverage(state, [])}
+        if state["research_coverage"]["complete"]:
+            return _finish(state, supervisor_messages, list(state.get("research_errors", [])))
     system_message = lead_researcher_prompt.format(
         date=get_today_str(), 
         max_concurrent_research_units=MAX_CONCURRENT_RESEARCHERS,
-        max_researcher_iterations=max_researcher_iterations
+        max_researcher_iterations=policy["supervisor_limit"] if policy else max_researcher_iterations
     )
+    if policy:
+        old_limit = f"- **限制工具调用次数** - 如果你始终找不到合适的来源，在调用 think_tool 和 ConductResearch 总计达到 {policy['supervisor_limit']} 次后，必须停止。"
+        system_message = system_message.replace(old_limit,
+            f"- 本档最多 {policy['supervisor_limit']} 轮逻辑决策。一次并行委派仍是一轮，纯思考也是一轮；"
+            "最后一轮仍可在余额内补查，收齐合法在途结果后本地收尾。")
     tasks = current_tasks()
     iteration = state.get("research_iterations", 0) + 1
     if policy and iteration > policy["supervisor_limit"]:
@@ -209,7 +220,9 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
     coverage_context = coverage_prompt(state)
     if policy:
         system_message += (f"\n本研究固定为{policy['label']}档，首轮最多 {policy['first_delegations']} 个任务，"
-                           f"最多 {policy['supervisor_limit']} 轮逻辑决策。先分配不同用户方向，证据充分可提前停止。")
+                           f"最多 {policy['supervisor_limit']} 轮逻辑决策，当前第 {iteration} 轮，"
+                           f"本次之后剩余 {max(0, policy['supervisor_limit'] - iteration)} 轮。"
+                           "先分配不同用户方向，证据充分可提前停止。")
     if tasks is not None:
         system_message += (
             "\n本次研究启用任务级澄清。请用 ConductResearch 委派所有独立范围。"
@@ -225,6 +238,7 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
 
     # 对下一步研究行动做出决策
     response = tasks.decision(iteration) if tasks else None
+    replayed = response is not None
     if response is None:
         reservation = None
         if policy:
@@ -266,11 +280,23 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
             research_calls = [
                 call for call in calls if call["name"] == "ConductResearch"
             ] if (iteration <= policy["supervisor_limit"] if policy else iteration < max_researcher_iterations) and all(
-                call["name"] in {"ConductResearch", "think_tool"} for call in calls
+                call["name"] in {"ConductResearch", "think_tool", "ResearchComplete"} for call in calls
             ) else []
             if policy and iteration == 1:
                 research_calls = research_calls[:policy["first_delegations"]]
+            if policy:
+                findings = [item for call in calls if call["name"] in {"ResearchComplete", "ConductResearch"}
+                            for item in call["args"].get("coverage", [])]
+                response = response.model_copy(update={"response_metadata": {
+                    **response.response_metadata,
+                    "atlas_coverage_snapshot": validate_coverage(state, findings),
+                }})
             tasks.save_decision(iteration, response, research_calls)
+
+    if replayed and policy:
+        response = response.model_copy(update={"response_metadata": {
+            **response.response_metadata, "atlas_decision_replayed": True,
+        }})
 
     return Command(
         goto="supervisor_tools",
@@ -295,12 +321,29 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
     completed = any(call["name"] == "ResearchComplete" for call in calls)
     iteration = state.get("research_iterations", 0)
     policy = policy_for(state)
+    if policy:
+        findings = [item for call in calls if call["name"] in {"ResearchComplete", "ConductResearch"}
+                    for item in call["args"].get("coverage", [])]
+        before = validate_coverage(state, [])
+        snapshot = most_recent_message.response_metadata.get("atlas_coverage_snapshot") if current_tasks() else None
+        owner = state.get("research_id") or state.get("active_research_id") or ""
+        if (isinstance(snapshot, dict) and type(snapshot.get("version")) is int and snapshot["version"] == 1
+                and type(snapshot.get("details_version")) is int and snapshot["details_version"] == 1
+                and snapshot.get("research_id") == owner and isinstance(snapshot.get("observations"), list)):
+            before = validate_coverage({**state, "research_coverage": {
+                **before, "observations": [*before["observations"], *snapshot["observations"]],
+            }}, [])
+        coverage = validate_coverage({**state, "research_coverage": before}, findings)
+        if most_recent_message.response_metadata.get("atlas_decision_replayed") is True:
+            original_ids = {row["observation_id"] for row in before["observations"]}
+            for observation in coverage["observations"]:
+                if observation["observation_id"] not in original_ids:
+                    observation["evidence_observed"] = False
+            coverage = validate_coverage({**state, "research_coverage": coverage}, [])
+        state = {**state, "research_coverage": coverage}
     exceeded = iteration > policy["supervisor_limit"] if policy else iteration >= max_researcher_iterations
-    if completed or not calls or exceeded:
-        if policy:
-            findings = [item for call in calls if call["name"] == "ResearchComplete"
-                        for item in call["args"].get("coverage", [])]
-            state = {**state, "research_coverage": validate_coverage(state, findings)}
+    has_research = any(call["name"] == "ConductResearch" for call in calls)
+    if (completed and (not policy or state["research_coverage"]["complete"] or not has_research)) or not calls or exceeded:
         if exceeded and not completed:
             errors.append(research_error(
                 "iteration_limit", "研究达到协调轮次上限，覆盖范围可能不完整。", "supervisor_subgraph"
@@ -311,8 +354,9 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
     all_raw_notes = []
     sources = state.get("sources", [])
     evidence = state.get("source_evidence", [])
+    task_records = list(state.get("task_records", []))
     try:
-        unknown = [call for call in calls if call["name"] not in {"think_tool", "ConductResearch"}]
+        unknown = [call for call in calls if call["name"] not in {"think_tool", "ConductResearch", "ResearchComplete"}]
         if unknown:
             raise ValueError("Unsupported supervisor tool")
         for call in calls:
@@ -353,6 +397,23 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         status, result = delivery
         if status == "receipt_unknown":
             result = {}
+        task_id = tasks.task_id(iteration, call["id"]) if tasks else f"round-{iteration}:{call['id']}"
+        task_record = {"task_id": task_id, "research_id": state.get("research_id"),
+                       "round": iteration, "tool_call_id": call["id"], "status": status,
+                       "direction_ids": call["args"].get("direction_ids", []),
+                       "object_ids": call["args"].get("object_ids", []),
+                       "dimensions": call["args"].get("dimensions", []),
+                       "research_topic": call["args"]["research_topic"], "result": result}
+        task_records = [row for row in task_records if row["task_id"] != task_id] + [task_record]
+        from deep_research.source_evidence import bind_task_references
+        bindings = bind_task_references([task_record], research_id=state.get("research_id"))
+        bound_by_version = {}
+        for binding in bindings:
+            if binding.get("url") and binding.get("body_sha256"):
+                bound_by_version.setdefault((binding["url"], binding["body_sha256"]), []).append(binding)
+        result = {**result, "source_evidence": [{**item, **({"note_bindings": bound_by_version[item["url"], item["body_sha256"]]}
+            if (item.get("url"), item.get("body_sha256")) in bound_by_version else {})}
+            for item in result.get("source_evidence", [])]}
         sources = merge_sources(sources, allowed_sources(result.get("sources", []), constraints_for(state)))
         evidence = merge_source_evidence(evidence, result.get("source_evidence", []), sources=sources)
         if status == "awaiting_input":
@@ -394,6 +455,7 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         "sources": sources,
         "source_evidence": evidence,
         "research_errors": errors,
+        "task_records": tasks.records() if tasks else task_records,
     }
     if policy:
         # All deliveries in this phase have now settled. Only later phases
@@ -411,10 +473,41 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         result = _finish({**state, **update}, [*supervisor_messages, *tool_messages], errors)
         result.update.update(update)
         return result
+    elif policy and iteration >= policy["supervisor_limit"]:
+        final_state = {**state, **update}
+        if not update["research_coverage"]["complete"] and not any(error["code"] == "iteration_limit" for error in errors):
+            errors.append(research_error("iteration_limit", "主管额度已用完，已收齐本轮结果并保留尚待判断的范围。", "supervisor_subgraph"))
+        result = _finish(final_state, [*supervisor_messages, *tool_messages], errors)
+        result.update.update({**update, **result.update})
+        return result
     return Command(goto=END if waiting else "supervisor", update=update)
 
 
 async def execute_research(state, call, tasks):
+    executable = validate_scope_call(state, call)
+    if executable is None:
+        output = {"failure_reason": "scope_not_authorized", "research_errors": [research_error(
+            "scope_not_authorized", "委派超出已确认对象或方向，未派发检索。", "supervisor_subgraph")]}
+        if tasks:
+            tasks.reject_pending(tasks.task_id(state.get("research_iterations", 1), call["id"]), output)
+        return "failed", output
+    call = executable
+    if policy_for(state):
+        task_id = tasks.task_id(state.get("research_iterations", 1), call["id"]) if tasks else None
+        saved = next((row for row in tasks.records() if row["task_id"] == task_id), None) if tasks else None
+        has_receipt = saved is not None and (saved["status"] in {"completed", "failed", "awaiting_input", "receipt_unknown", "running"}
+                                             or tasks.has_worker_job(task_id))
+        with observe_research(tasks, state, task_id):
+            permission = admitted_gap(state, call)
+            permitted = search_allowed({**state, "budget_context": {
+                "gap_permission": permission, "evidence_gap": permission.get("reason") if permission else None,
+                "direction_ids": call["args"].get("direction_ids", [])}})
+        if not has_receipt and not permitted and not call["args"].get("clarification_question"):
+            output = {"failure_reason": "follow_up_not_authorized", "research_errors": [research_error(
+                "follow_up_not_authorized", "新增委派没有当前有效的具体缺口，未派发取证。", "supervisor_subgraph")]}
+            if tasks:
+                tasks.reject_pending(task_id, output)
+            return "failed", output
     if tasks:
         from deep_research.usage_accounting import current_usage_identity
         iteration = state.get("research_iterations", 1)
@@ -429,6 +522,9 @@ async def execute_research(state, call, tasks):
                 "coverage_requirements": confirmed_directions(state),
                 "research_coverage": state.get("research_coverage"),
                 "sources": state.get("sources", []),
+                "source_evidence": state.get("source_evidence", []),
+                "research_id": state.get("research_id") or tasks.scope[1],
+                "turn_id": state.get("turn_id") or tasks.turn_id,
                 "_usage_identity": current_usage_identity(),
             }},
             worker_concurrency() if background_workers_enabled() else None,
@@ -439,19 +535,19 @@ async def execute_research(state, call, tasks):
 
 
 def delegation_gap(state, call):
-    explicit = call["args"].get("evidence_gap")
-    if isinstance(explicit, str) and explicit.strip():
-        return explicit
-    coverage = state.get("research_coverage") or {}
-    if coverage.get("required_pages_missing"):
-        return "必读来源仍未取得：" + "、".join(coverage["required_pages_missing"])
-    selected = set(call["args"].get("direction_ids") or [])
-    gaps = [gap for row in coverage.get("directions", []) if row.get("id") in selected
-            for gap in [*row.get("gaps", []), *row.get("conflicts", [])]]
-    return "；".join(gaps) if gaps else None
+    permission = admitted_gap(state, call)
+    return permission.get("reason") if permission else None
 
 
 async def investigate(state, call, tasks, *, job=None):
+    executable = validate_scope_call(state, call)
+    if executable is None:
+        output = {"failure_reason": "scope_not_authorized", "research_errors": [research_error(
+            "scope_not_authorized", "任务超出原受理范围，未执行新增取证。", "supervisor_subgraph")]}
+        if job is not None:
+            tasks.finish(job["task_id"], "failed", output, job_id=job["id"])
+        return "failed", output
+    call = executable
     topic = call["args"]["research_topic"]
     iteration = state.get("research_iterations", 1)
     task_id = tasks.task_id(iteration, call["id"]) if tasks else None
@@ -472,6 +568,10 @@ async def investigate(state, call, tasks, *, job=None):
         except ValidationError:
             # A malformed delegation cannot authorize asking the user.
             pass
+    from deep_research.accepted_research_scope import scope_context
+    accepted_context = scope_context(scope_for(state))
+    if accepted_context:
+        messages.insert(0, SystemMessage(content=accepted_context))
     question_to_ask = planned_question if not answer else None
     continuation = saved.get("continuation", {})
     if saved.get("recovery"):
@@ -491,7 +591,9 @@ async def investigate(state, call, tasks, *, job=None):
             messages.append(AIMessage(content=planned_question))
         messages.append(HumanMessage(content=answer))
     if tasks and not saved.get("recovery") and (approach := tasks.reassigned_approach(task_id)):
-        messages.append(HumanMessage(content="保持原任务及来源约束，采用以下补充取证办法。\n" + approach))
+        approach = safe_scope_text(approach, scope_for(state))
+        if approach:
+            messages.append(HumanMessage(content="保持原任务及来源约束，采用以下补充取证办法。\n" + approach))
     constraints = constraints_for(state)
     if tasks:
         global_urls = constraints["allowed_source_urls"]
@@ -511,16 +613,20 @@ async def investigate(state, call, tasks, *, job=None):
     if recovery:
         constraints = saved["constraints"]
         question_to_ask = None
-    evidence_gap = delegation_gap(state, call)
+    with observe_research(tasks, state, task_id):
+        gap_permission = admitted_gap(state, call)
+    evidence_gap = gap_permission.get("reason") if gap_permission else None
     if tasks and answer and not recovery and (planned_question or saved.get("clarification_question") or continuation):
         # Only a registered task's accepted clarification can establish this
         # new evidence gap. Recovery commands retain the original scope/limits.
         question = planned_question or saved.get("clarification_question") or "原任务待答范围"
         evidence_gap = evidence_gap or ("本任务已收到澄清回答，尚需核对其限定范围：" + question)[:1000]
     budget_context = {"source_count": len(state.get("sources", [])), "evidence_gap": evidence_gap,
+                      "gap_permission": gap_permission, "direction_ids": call["args"].get("direction_ids", []),
+                      "research_coverage": state.get("research_coverage") or {},
                       "coverage_complete": (state.get("research_coverage") or {}).get("complete", False)}
     progress = capture_progress(tasks, task_id, job["id"] if job else None, saved)
-    with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader), progress as latest, research_source_inventory(tasks):
+    with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader), progress as latest, research_source_inventory(tasks), observe_research(tasks, state, task_id):
         try:
             inputs = {
                 "researcher_messages": messages, "research_topic": topic,
@@ -573,7 +679,8 @@ async def investigate(state, call, tasks, *, job=None):
             result = {key: latest.get(key, []) for key in ("sources", "source_evidence")}
             result["failure_reason"] = safe_reason(exc)
 
-        content = message_text(result.get("compressed_research"))
+        raw_content = result.get("compressed_research")
+        content = raw_content if isinstance(raw_content, str) and raw_content.strip() else message_text(raw_content)
         output = {
             key: result[key] for key in ("raw_notes", "research_errors", "failure_reason") if key in result
         }

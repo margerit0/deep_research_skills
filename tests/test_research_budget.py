@@ -5,7 +5,7 @@ import os
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from langchain_core.messages import AIMessage, ToolMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 for role in ("SCOPING", "SUPERVISOR", "RESEARCHER", "COMPRESSION", "SUMMARIZATION", "FINAL_REPORT"):
     os.environ.setdefault(f"{role}_MODEL", "dummy/model")
@@ -194,6 +194,330 @@ def budgeted_state(profile="standard", **extra):
             "effective_config": {"research_budget": profile_snapshot(profile)}, **extra}
 
 
+def accepted_coverage_state():
+    from tests.evidence_control_fixtures import baseline, confirmed_state
+    from deep_research.scoping_service import confirmed_requirements
+    state, fixture = confirmed_state(), baseline()
+    state["messages"] = [HumanMessage(content="只比较 Alpha 与 Beta Desktop。必须核对 " + fixture["pages"][1]["url"])]
+    effective, brief, constraints = confirmed_requirements(state)
+    state.update(research_id=fixture["research_id"], user_requirements=effective, research_brief=brief,
+                 research_constraints=constraints, sources=fixture["pages"],
+                 source_evidence=fixture["pages"], task_records=fixture["tasks"],
+                 effective_config=budgeted_state()["effective_config"])
+    return state
+
+
+def coverage_decision(state, decision_id="decision-1", *, gaps=(), conflicts=()):
+    from deep_research.research_budget import confirmed_directions
+    from tests.evidence_control_fixtures import digest
+    rows = []
+    for direction in confirmed_directions(state):
+        support = []
+        for index, object_id in enumerate(direction["object_ids"]):
+            page = state["source_evidence"][index]
+            for dimension in direction["dimensions"]:
+                support.append({"object_id": object_id, "dimension": dimension,
+                                "judgment": "已核对当前对象在该必要维度的明确条件",
+                                "evidence": [{"url": page["url"], "body_sha256": page["body_sha256"],
+                                              "start": page["start"], "end": page["end"],
+                                              "text_sha256": digest(page["text"])}]})
+        rows.append({"direction_id": direction["id"], "decision_id": decision_id,
+                     "judgment": "所有选中对象和必要维度已经按同版正文核对",
+                     "source_urls": [page["url"] for page in state["source_evidence"][:2]],
+                     "support": support, "gaps": list(gaps), "conflicts": list(conflicts)})
+    return rows
+
+
+def test_coverage_requires_all_objects_dimensions_and_explicit_judgment():
+    """T5/T7: a legal ID and one same-name page cannot answer the comparison."""
+    from copy import deepcopy
+    from deep_research.research_budget import validate_coverage
+    state = accepted_coverage_state()
+    full = coverage_decision(state)
+    assert validate_coverage(state, full)["complete"]
+    variants = []
+    no_judgment = deepcopy(full)
+    for row in no_judgment:
+        row.pop("judgment")
+    variants.append(no_judgment)
+    only_one = deepcopy(full)
+    for row in only_one:
+        row["support"] = [item for item in row["support"] if item["object_id"] == "alpha"]
+    variants.append(only_one)
+    no_dimension = deepcopy(full)
+    no_dimension[0]["support"] = no_dimension[0]["support"][:-1]
+    variants.append(no_dimension)
+    wrong_object = deepcopy(full)
+    wrong_object[0]["support"][0]["object_id"] = "beta-terminal"
+    variants.append(wrong_object)
+    wrong_version = deepcopy(full)
+    wrong_version[0]["support"][0]["evidence"][0]["body_sha256"] = "0" * 64
+    variants.append(wrong_version)
+    for findings in variants:
+        assert not validate_coverage(state, findings)["complete"]
+    pending = validate_coverage(state, [])
+    assert pending["source_count"] == 67
+    assert pending["directions"][0]["status"] == "pending"
+    assert pending["directions"][0]["source_urls"]
+
+
+def test_coverage_conflicts_are_order_independent_and_require_specific_resolution():
+    """T6: an empty round, duplicates and unrelated replies cannot close a conflict."""
+    from deep_research.research_budget import validate_coverage
+    state = accepted_coverage_state()
+    complete = coverage_decision(state, "supported")
+    contradictory = coverage_decision(state, "conflicting", conflicts=["同版代理支持范围仍冲突"])
+    first = validate_coverage(state, [*complete, *contradictory])
+    second = validate_coverage(state, [*contradictory, *complete, *complete])
+    assert first == second and not first["complete"]
+    replay = validate_coverage({**state, "research_coverage": first}, [])
+    assert replay == first
+    unrelated = coverage_decision(state, "unrelated")
+    assert not validate_coverage({**state, "research_coverage": first}, unrelated)["complete"]
+    resolved = coverage_decision(state, "resolved")
+    for row in resolved:
+        row.update(resolves=["conflicting"], after=["conflicting", "supported"])
+    final = validate_coverage({**state, "research_coverage": first}, resolved)
+    assert final["complete"] and all(not row["conflicts"] for row in final["directions"])
+
+
+@pytest.mark.parametrize("reason", ["generic", "arbitrary", "closed", "valid"])
+def test_followup_checks_concrete_gap_before_actual_search(tmp_path, monkeypatch, reason):
+    """T1/T2: only a current, scoped unresolved item can spend another query."""
+    from types import SimpleNamespace
+    from deep_research import multi_agent_supervisor as supervisor, research_agent_skills as worker, utils
+    from deep_research.research_budget import validate_coverage, confirmed_directions, dispatch_query
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope, receipt_usage
+    state = accepted_coverage_state()
+    direction = confirmed_directions(state)[0]
+    gap = {"id": "missing-version", "kind": "condition", "object_id": "beta-desktop",
+           "dimension": direction["dimensions"][1], "reason": "Beta Desktop 的运行形态仍缺少所需版本限定"}
+    state["research_coverage"] = validate_coverage(state, coverage_decision(state, "needs-version", gaps=[gap]))
+    if reason == "closed":
+        resolved = coverage_decision(state, "version-resolved")
+        for row in resolved:
+            row.update(after=["needs-version"], resolves=["needs-version"])
+        state["research_coverage"] = validate_coverage(state, resolved)
+    call = {"id": "followup", "name": "ConductResearch", "args": {
+        "research_topic": "核对 Beta Desktop 的运行形态与版本限定", "direction_ids": [direction["id"]],
+        "evidence_gap": {"generic": "该方向尚无可核对的同研究来源依据。",
+                         "arbitrary": "Please search again", "closed": gap["reason"], "valid": gap["reason"]}[reason],
+        "gap_id": "missing-version" if reason in {"closed", "valid"} else None}}
+    sent = []
+    def search(names, **kwargs):
+        dispatch_query()
+        sent.extend(names)
+        return [{"results": []}]
+    monkeypatch.setattr(utils, "tavily_search_multiple", search)
+    async def research(inputs):
+        result = worker.tool_node({**inputs, "researcher_messages": [queries("Beta Desktop supported version")]})
+        return {**result, "compressed_research": "定向核查已有合法回执"}
+    researcher = AsyncMock(side_effect=research)
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=researcher))
+    journal = SubmissionJournal(tmp_path / "admission.sqlite3")
+    with usage_scope(state, "supervisor_tools", journal=journal, thread_id="thread", run_id="run"):
+        status, _ = asyncio.run(supervisor.execute_research(state, call, None))
+    usage = receipt_usage(journal, "thread", state["research_id"], "run")["run_totals"]
+    assert len(sent) == (1 if reason == "valid" else 0)
+    assert usage["new_queries"] == (1 if reason == "valid" else 0)
+    assert usage["model_requests"] == 0
+    assert status == ("completed" if reason == "valid" else "failed")
+    if reason != "valid":
+        researcher.assert_not_awaited()
+
+
+@pytest.mark.parametrize("profile", ["quick", "standard", "deep"])
+def test_last_supervisor_round_delivers_without_an_extra_decision(tmp_path, monkeypatch, profile):
+    """T3/T4/C1: the final allowed round can deliver real evidence locally."""
+    from types import SimpleNamespace
+    from deep_research import multi_agent_supervisor as supervisor
+    from deep_research.research_budget import profile_snapshot
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope, receipt_usage
+    policy = profile_snapshot(profile)
+    call = {"id": "last", "name": "ConductResearch", "args": {"research_topic": "Check a necessary remaining version condition"}}
+    state = budgeted_state(profile, research_iterations=policy["supervisor_limit"],
+                           research_brief="Check the documented condition", user_requirements="Check the documented condition",
+                           supervisor_messages=[AIMessage(content="", tool_calls=[call])])
+    researcher = AsyncMock(return_value={"compressed_research": "真实末轮条件材料 [1]", "sources": []})
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: None)
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=researcher))
+    model = AsyncMock(side_effect=AssertionError("No further supervisor decision is authorized"))
+    monkeypatch.setattr(supervisor, "ainvoke_with_stream_retry", model)
+    journal = SubmissionJournal(tmp_path / "last-round.sqlite3")
+    with usage_scope(state, "supervisor_tools", journal=journal, thread_id="thread", run_id="run"):
+        result = asyncio.run(supervisor.supervisor_tools(state))
+    assert result.goto == "__end__"
+    assert result.update["notes"] == ["真实末轮条件材料 [1]"]
+    assert result.update["research_coverage"]["source_count"] == 0
+    assert not result.update["research_coverage"]["complete"]
+    assert [error["code"] for error in result.update["research_errors"]] == ["iteration_limit", "coverage_gap"]
+    researcher.assert_awaited_once()
+    model.assert_not_awaited()
+    assert receipt_usage(journal, "thread", "shared-research", "run")["run_totals"]["model_requests"] == 0
+
+
+def test_four_logical_rounds_keep_all_seven_actual_task_deliveries(tmp_path, monkeypatch):
+    """T2/T3/T7: 3 delegates, think, 2 delegates, 2 delegates never starts a fifth read."""
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from tests.evidence_control_fixtures import baseline
+    from deep_research import multi_agent_supervisor as supervisor
+    from deep_research.research_budget import confirmed_directions
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope, receipt_usage
+    fixture, seed = baseline(), accepted_coverage_state()
+    direction = confirmed_directions(seed)[0]
+    gap = {"id": "remaining-form", "kind": "condition", "object_id": "beta-desktop",
+           "dimension": direction["dimensions"][1], "reason": "Beta Desktop 的运行形态仍需核对版本限定及必要交叉核查"}
+    findings = coverage_decision(seed, "third-round-judgment", gaps=[gap])
+    calls = []
+    for index, task in enumerate(fixture["tasks"], 1):
+        args = {"research_topic": task["research_topic"], "direction_ids": [direction["id"]]}
+        if index >= 4:
+            args.update(gap_id=gap["id"], evidence_gap=gap["reason"])
+        if index in (4, 5):
+            args["coverage"] = deepcopy(findings)
+        calls.append({"id": f"task-{index}", "name": "ConductResearch", "args": args})
+    decisions = iter([
+        AIMessage(content="", tool_calls=calls[:3]),
+        AIMessage(content="", tool_calls=[{"id": "think", "name": "think_tool", "args": {"reflection": "核对已取得材料，不新增范围。"}}]),
+        AIMessage(content="", tool_calls=calls[3:5]), AIMessage(content="", tool_calls=calls[5:]),
+    ])
+    received = []
+    async def decide(model, messages):
+        received.append(messages)
+        return next(decisions)
+    researcher = AsyncMock(side_effect=[{"compressed_research": task["notes"],
+        "raw_notes": [task["notes"]], "sources": task["sources"],
+        "source_evidence": task["source_evidence"]} for task in fixture["tasks"]])
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: None)
+    monkeypatch.setattr(supervisor, "selected_model", lambda *a, **kw: "offline")
+    monkeypatch.setattr(supervisor, "ainvoke_with_stream_retry", decide)
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=researcher))
+    state = {**seed, "sources": [], "source_evidence": [], "task_records": [], "research_iterations": 0,
+             "supervisor_messages": [HumanMessage(content=seed["research_brief"])], "notes": [], "raw_notes": []}
+    journal = SubmissionJournal(tmp_path / "four-rounds.sqlite3")
+    with usage_scope(state, "supervisor_subgraph", journal=journal, thread_id="thread", run_id="run"):
+        result = asyncio.run(supervisor.supervisor_agent.ainvoke(state))
+    assert len(received) == 4 and researcher.await_count == 7
+    assert result["research_iterations"] == 4 and result["supervisor_status"] == "partial"
+    assert result["research_coverage"]["source_count"] == 67 and not result["research_coverage"]["complete"]
+    assert len(result["notes"]) == 7 and sum(map(len, result["notes"])) == 78096
+    assert result["notes"][-2:] == [task["notes"] for task in fixture["tasks"][-2:]]
+    assert {error["code"] for error in result["research_errors"]} == {"iteration_limit", "coverage_gap"}
+    assert receipt_usage(journal, "thread", fixture["research_id"], "run")["budget"]["supervisor"]["used"] == 4
+
+
+@pytest.mark.parametrize("profile", ["quick", "standard", "deep"])
+def test_confirmed_coverage_finishes_within_budget_without_another_model(tmp_path, monkeypatch, profile):
+    """T4/L4: reaching an allowed boundary does not invent an iteration failure."""
+    from deep_research import multi_agent_supervisor as supervisor
+    from deep_research.research_budget import validate_coverage, profile_snapshot
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope, receipt_usage
+    state = accepted_coverage_state()
+    policy = profile_snapshot(profile)
+    state.update(effective_config={"research_budget": policy}, research_iterations=policy["supervisor_limit"],
+                 supervisor_messages=[ToolMessage(content="可写且已保存的真实材料", name="ConductResearch", tool_call_id="prior")])
+    state["research_coverage"] = validate_coverage(state, coverage_decision(state, "complete"))
+    model = AsyncMock(side_effect=AssertionError("A confirmed direction needs no further decision"))
+    monkeypatch.setattr(supervisor, "ainvoke_with_stream_retry", model)
+    journal = SubmissionJournal(tmp_path / "complete.sqlite3")
+    with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id="run"):
+        result = asyncio.run(supervisor.supervisor(state))
+    assert result.goto == "__end__" and result.update["supervisor_status"] == "completed"
+    assert result.update["research_errors"] == []
+    model.assert_not_awaited()
+    assert receipt_usage(journal, "thread", state["research_id"], "run")["run_totals"]["model_requests"] == 0
+
+
+@pytest.mark.parametrize("when", ["before_send", "after_send"])
+def test_gap_closed_at_final_send_releases_only_an_unsent_reservation(tmp_path, monkeypatch, when):
+    """T8: late evidence stops unsent work and preserves a legitimately sent result."""
+    from deep_research import research_agent_skills as worker, utils
+    from deep_research.research_admission import observe_research
+    from deep_research.research_budget import confirmed_directions, validate_coverage, dispatch_query
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope, receipt_usage
+    parent = accepted_coverage_state()
+    direction = confirmed_directions(parent)[0]
+    gap = {"id": "dispatch-gap", "kind": "condition", "object_id": "beta-desktop",
+           "dimension": direction["dimensions"][1], "reason": "Beta Desktop 的运行形态版本仍缺少交叉核对"}
+    findings = coverage_decision(parent, "open-dispatch")
+    next(row for row in findings if row["direction_id"] == direction["id"])["gaps"] = [gap]
+    parent["research_coverage"] = validate_coverage(parent, findings)
+    actual_gap = parent["research_coverage"]["directions"][0]["active_gaps"][0]
+    state = {"research_id": parent["research_id"], "turn_id": "dispatch-turn",
+             "effective_config": parent["effective_config"], "research_constraints": parent["research_constraints"],
+             "researcher_messages": [queries("Beta Desktop supported version")], "budget_task_id": "dispatch-task",
+             "budget_context": {"source_count": 67, "direction_ids": [direction["id"]],
+                                "gap_permission": actual_gap, "evidence_gap": gap["reason"]}}
+    sent = []
+    def close():
+        findings = coverage_decision(parent, "closed-dispatch")
+        for row in findings:
+            row.update(after=["open-dispatch"], resolves=["open-dispatch"])
+        parent["research_coverage"] = validate_coverage(parent, findings)
+        assert parent["research_coverage"]["complete"]
+    def search(names, **kwargs):
+        if when == "before_send":
+            close()
+        dispatch_query()
+        sent.extend(names)
+        if when == "after_send":
+            close()
+        return [{"results": [page("https://example.org/legitimate-late", "Beta Desktop supported version")]}]
+    monkeypatch.setattr(utils, "tavily_search_multiple", search)
+    journal = SubmissionJournal(tmp_path / "final-send.sqlite3")
+    with usage_scope(state, "tool_node", journal=journal, thread_id="thread", run_id="run"), observe_research(None, parent):
+        output = worker.tool_node(state)
+    budget = receipt_usage(journal, "thread", state["research_id"], "run")["budget"]["queries"]
+    assert budget["reserved"] == 0
+    assert len(sent) == budget["used"] == (0 if when == "before_send" else 1)
+    assert output["researcher_messages"][0].status == ("error" if when == "before_send" else "success")
+
+
+def test_final_query_admission_uses_one_receipt_snapshot_and_rechecks_a_late_close():
+    """T8: one consistent read per check, followed by a fresh final-send check."""
+    from copy import deepcopy
+    from deep_research.research_admission import QueryNotAdmitted, observe_research, search_allowed
+    from deep_research.research_budget import query_operation, dispatch_query, validate_coverage
+    from tests.test_research_coverage import coverage_state, decision
+    state = coverage_state()
+    pending = validate_coverage(state, [])
+    complete = validate_coverage(state, decision(state))
+    state["research_coverage"] = pending
+
+    class Tasks:
+        scope = ("thread", "coverage-research")
+        answer_id = answer = None
+        reads = 0
+        closed = False
+
+        def records(self):
+            self.reads += 1
+            records = deepcopy(state["task_records"])
+            coverage = complete if self.closed or self.reads > 1 else pending
+            records[0]["result"]["budget_context"] = {"research_coverage": coverage}
+            return records
+
+    tasks = Tasks()
+    with observe_research(tasks, state):
+        assert search_allowed(state) and tasks.reads == 1
+        tasks.closed = True
+        with query_operation(None, admission=lambda: search_allowed(state)) as execution:
+            with pytest.raises(QueryNotAdmitted):
+                dispatch_query()
+            assert not execution["dispatched"]
+        assert tasks.reads == 2
+    closed = Tasks()
+    closed.closed = True
+    with observe_research(closed, state):
+        assert not search_allowed(state) and closed.reads == 1
+
+
 def test_shared_query_phases_local_reuse_empty_hit_and_transmission_retry(tmp_path, monkeypatch):
     """C3 exercises the real tool: two new queries, four actual search sends."""
     from deep_research import research_agent_skills as worker, utils, call_retries
@@ -323,8 +647,14 @@ def test_coverage_uses_real_sources_and_does_not_promote_identification_link(tmp
         user_requirements="对象 A https://identify.org/\n必须阅读 https://example.org/required")
     requirements = confirmed_directions(state)
     assert explicit_required_pages(state) == [urls[1]]
-    findings = [{"direction_id": row["id"], "source_urls": [url], "gaps": [], "conflicts": []}
-                for row, url in zip(requirements, urls)]
+    findings = [{"direction_id": row["id"], "decision_id": "accepted-page-check",
+                 "judgment": "已核对该方向的完整条件与例外。", "source_urls": [url],
+                 "support": [{"object_id": None, "dimension": row["text"],
+                              "judgment": "该必要条件与例外已有同版原文依据。",
+                              "evidence": [{key: record[key] for key in
+                                            ("url", "body_sha256", "start", "end", "text_sha256")}]}],
+                 "gaps": [], "conflicts": []}
+                for row, url, record in zip(requirements, urls, evidence)]
     assert validate_coverage(state, findings)["complete"]
     assert not validate_coverage(state, [{**row, "source_urls": ["https://invented.org/"]} for row in findings])["complete"]
     assert not validate_coverage(state, [findings[0], findings[1]])["complete"]
@@ -385,8 +715,11 @@ def test_source_target_requires_a_recorded_gap_before_new_query(tmp_path, monkey
     with usage_scope(state, "tool_node", journal=journal, thread_id="thread", run_id="run"):
         blocked = worker.tool_node(state)
         assert not calls and blocked["researcher_messages"][0].status == "error"
-        allowed = worker.tool_node({**state, "budget_context": {"source_count": 45, "evidence_gap": "A required version condition is missing."}})
-    assert calls == ["missing-condition"] and allowed["search_count"] == 1
+        unverified = worker.tool_node({**state, "budget_context": {"source_count": 45, "evidence_gap": "A required version condition is missing."}})
+    assert not calls and unverified["researcher_messages"][0].status == "error"
+    assert unverified["search_count"] == 0
+    # The explicit same-version scoped positive is exercised through actual
+    # delegation and final search in test_followup_checks_concrete_gap_before_actual_search.
 
 
 @pytest.mark.parametrize("action,legacy_question", [("answer", False), ("answer", True), ("resume", False), ("material", False)])
@@ -602,3 +935,229 @@ def test_failed_search_client_setup_releases_an_unsent_query(tmp_path, monkeypat
     usage = receipt_usage(journal, "thread", "shared-research", "run")
     assert usage["budget"]["queries"]["used"] == usage["budget"]["queries"]["reserved"] == 0
     assert usage["run_totals"]["search_requests"] == 0
+
+
+@pytest.mark.parametrize("profile", ["quick", "standard", "deep"])
+def test_e1_e3_writing_materials_preserve_task_mapping_and_final_separator_budget(profile):
+    from copy import deepcopy
+    import re
+    from deep_research.research_budget import bounded_writing_notes
+    from deep_research.source_evidence import bind_task_references
+    from deep_research.research_requirements import extract_urls
+    from tests.evidence_control_fixtures import baseline
+
+    fixture = baseline()
+    state = budgeted_state(profile, active_research_id=fixture["research_id"],
+                           notes=[task["notes"] for task in fixture["tasks"]],
+                           task_records=fixture["tasks"], source_evidence=fixture["pages"],
+                           sources=[{"url": page["url"]} for page in fixture["pages"]],
+                           user_requirements="保留所有带出处的版本限定，以及 Projects 并行桌面任务限制。")
+    original = deepcopy(state)
+    selected = bounded_writing_notes(state)
+    text = "\n".join(selected)
+    assert len(text) <= state["effective_config"]["research_budget"]["writing_context_chars"]
+    bindings = bind_task_references(fixture["tasks"], research_id=fixture["research_id"])
+    by_token = {row["citation_token"]: row for row in bindings}
+    retained = set(re.findall(r"\[task-\d+:\d+\]", text))
+    assert retained and retained <= by_token.keys()
+    assert "[task-7:3]" in retained
+    for token in retained:
+        assert by_token[token]["url"] in text
+        assert by_token[token]["body_sha256"] in text
+    assert "parallel desktop tasks" in text and "supported agents" in text
+    if profile != "quick":
+        assert retained == by_token.keys()
+    assert set(extract_urls(text)) <= {page["url"] for page in fixture["pages"]}
+    assert state == original
+
+
+def test_e3_seven_exact_notes_include_the_six_joining_newlines_in_the_limit():
+    from deep_research.research_budget import bounded_writing_notes
+    from tests.evidence_control_fixtures import compression_inputs
+
+    fixture = compression_inputs()
+    state = budgeted_state(notes=fixture["exact_24000_notes"])
+    selected = bounded_writing_notes(state)
+    assert len("\n".join(selected)) <= 24000
+    assert len(fixture["joined_24006"]) == 24006
+
+
+@pytest.mark.parametrize("path_index", range(4))
+def test_e2_complete_units_never_create_url_prefixes_or_cut_code_conditions(path_index):
+    from deep_research.research_budget import bounded_materials
+    from deep_research.research_requirements import extract_urls
+    from tests.evidence_control_fixtures import compression_inputs
+
+    unit = compression_inputs()["path_units"][path_index]
+    cut = unit.index("10700") + 2 if "/issues/" in unit else (
+        unit.index("edition=3") + 3 if "edition=3" in unit else (
+        unit.index("#support") + 3 if "#support" in unit else unit.index("permissions") + 3))
+    body = unit + "\n" + "low priority background " * 1000
+    too_small = "\n".join(bounded_materials([body], cut, "edition and permissions"))
+    assert not too_small or unit.strip() in too_small
+    assert set(extract_urls(too_small)) <= set(extract_urls(unit))
+    enough = "\n".join(bounded_materials([body], len(unit) + 120, "edition and permissions"))
+    assert unit.strip() in enough
+    assert len(enough) <= len(unit) + 120
+    assert set(extract_urls(enough)) <= set(extract_urls(unit))
+
+
+def test_e1_e3_actual_supervisor_input_keeps_pairs_and_bound_critical_reference(tmp_path, monkeypatch):
+    from copy import deepcopy
+    from deep_research import multi_agent_supervisor as supervisor
+    from deep_research.research_budget import coverage_prompt
+    from deep_research.research_requirements import extract_urls
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import receipt_usage, usage_scope
+    from tests.evidence_control_fixtures import baseline
+
+    fixture = baseline()
+    messages = []
+    for round_ in fixture["rounds"]:
+        calls = [{"id": task_id, "name": "ConductResearch", "args": {"research_topic": "preserved task"}}
+                 for task_id in round_["task_ids"]]
+        if not calls:
+            calls = [{"id": "only-think", "name": "think_tool", "args": {"reflection": "not a search"}}]
+        messages.append(AIMessage(content="", tool_calls=calls))
+        for call in calls:
+            task = next((task for task in fixture["tasks"] if task["task_id"] == call["id"]), None)
+            messages.append(ToolMessage(content=task["notes"] if task else "No new evidence.",
+                                        tool_call_id=call["id"], name=call["name"]))
+    state = budgeted_state(active_research_id=fixture["research_id"], supervisor_messages=messages,
+                           task_records=fixture["tasks"], sources=[{"url": page["url"]} for page in fixture["pages"]],
+                           source_evidence=fixture["pages"],
+                           user_requirements="保留 Projects 的并行桌面任务限制与正确出处。")
+    original = deepcopy(state)
+    captured = []
+    async def decide(model, sent):
+        captured.extend(sent)
+        return AIMessage(content="", tool_calls=[])
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: None)
+    monkeypatch.setattr(supervisor, "selected_model", lambda *a, **k: "offline")
+    monkeypatch.setattr(supervisor, "ainvoke_with_stream_retry", decide)
+    journal = SubmissionJournal(tmp_path / "evidence-materials.sqlite3")
+    with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id="run"):
+        asyncio.run(supervisor.supervisor(state))
+    tools = [message for message in captured if isinstance(message, ToolMessage)]
+    arguments = sum(2 * len(message.tool_calls) for message in captured if isinstance(message, AIMessage))
+    assert sum(len(message.content) for message in tools) + arguments + len(coverage_prompt(state)) <= 12000
+    assert [message.tool_call_id for message in tools] == [message.tool_call_id for message in messages if isinstance(message, ToolMessage)]
+    text = "\n".join(message.content for message in tools)
+    assert "[task-7:3]" in text and fixture["tasks"][6]["references"][2]["url"] in text
+    assert set(extract_urls(text)) <= {page["url"] for page in fixture["pages"]}
+    assert state == original
+    assert receipt_usage(journal, "thread", fixture["research_id"], "run")["run_totals"]["model_requests"] == 0
+
+
+def test_e1_writing_materials_rebuild_compact_bindings_by_note_digest_without_order():
+    from copy import deepcopy
+    from deep_research.research_budget import bounded_writing_notes
+    from deep_research.source_evidence import bind_task_references
+    from tests.evidence_control_fixtures import baseline
+
+    fixture = baseline()
+    bindings = bind_task_references(fixture["tasks"], research_id=fixture["research_id"])
+    records = deepcopy(fixture["pages"])
+    for record in records:
+        record["note_bindings"] = [row for row in bindings if row["url"] == record["url"]]
+    notes = [task["notes"] for task in fixture["tasks"]]
+    state = budgeted_state(active_research_id=fixture["research_id"], notes=notes,
+                           source_evidence=records, sources=[{"url": record["url"]} for record in records])
+    forward = "\n".join(bounded_writing_notes(state))
+    reverse = "\n".join(bounded_writing_notes({**state, "notes": list(reversed(notes))}))
+    for token in ("[task-1:1]", "[task-2:1]", "[task-7:3]"):
+        assert token in forward and token in reverse
+    assert "[task-7:3]" not in "\n".join(bounded_writing_notes({**state, "notes": ["a changed note [3]"]}))
+
+
+def test_e1_e2_three_same_input_selectors_are_compared_at_actual_supervisor_request(tmp_path, monkeypatch):
+    """The frozen lossy controls isolate sentence splitting from whole-unit selection."""
+    from copy import deepcopy
+    import re
+    from deep_research import multi_agent_supervisor as supervisor
+    from deep_research.research_budget import bounded_supervisor_messages
+    from deep_research.research_requirements import extract_urls
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope
+    from tests.evidence_control_fixtures import baseline
+
+    fixture = baseline()
+    calls = [{"name": "ConductResearch", "id": task["task_id"], "args": {"research_topic": task["research_topic"]}}
+             for task in fixture["tasks"]]
+    messages = [AIMessage(content="", tool_calls=calls), *[
+        ToolMessage(content=task["notes"], name="ConductResearch", tool_call_id=task["task_id"])
+        for task in fixture["tasks"]]]
+    state = budgeted_state(active_research_id=fixture["research_id"], supervisor_messages=messages,
+                           source_evidence=fixture["pages"], task_records=fixture["tasks"],
+                           sources=[{"url": row["url"]} for row in fixture["pages"]],
+                           user_requirements="Preserve Projects and supported agents conditions.")
+    original = deepcopy(state)
+
+    def lossy_control(state, *, context_chars=0, sentence_only=False):
+        # The old selector split punctuation, then cut arbitrary 1200-character
+        # chunks and the final remaining space. Changing its sentence delimiter
+        # still leaves the two string-cut boundaries in place.
+        pattern = r"(?<=[。！？])\s*|(?<=[.!?])(?=\s)|\n(?=\n)" if sentence_only else r"(?<=[。！？.!?])\s*|\n(?=\n)"
+        limit = 12000 - context_chars - 2 * len(calls)
+        output, tools = [], [message for message in messages if isinstance(message, ToolMessage)]
+        for index, message in enumerate(tools):
+            allowance = limit // (len(tools) - index)
+            pieces, seen = [], set()
+            for part in re.split(pattern, message.content):
+                for start in range(0, len(part), 1200):
+                    text = part[start:start + 1200]
+                    normalized = " ".join(text.split())
+                    if normalized and normalized not in seen:
+                        seen.add(normalized)
+                        pieces.append(text)
+            pieces.sort(key=lambda text: (bool(extract_urls(text)), "only" in text.lower()), reverse=True)
+            text = "\n\n".join(pieces)[:allowance]
+            limit -= len(text)
+            output.append(message.model_copy(update={"content": text}))
+        return [messages[0].model_copy(update={"tool_calls": [{**call, "args": {}} for call in calls]}), *output]
+
+    captures = {}
+    for strategy in ("original", "sentence_only", "bound"):
+        sent = []
+        async def decide(model, request):
+            sent.extend(request)
+            return AIMessage(content="", tool_calls=[])
+        monkeypatch.setattr(supervisor, "current_tasks", lambda: None)
+        monkeypatch.setattr(supervisor, "selected_model", lambda *a, **k: "offline")
+        monkeypatch.setattr(supervisor, "ainvoke_with_stream_retry", decide)
+        selector = bounded_supervisor_messages if strategy == "bound" else (
+            lambda state, *, context_chars=0, strategy=strategy: lossy_control(
+                state, context_chars=context_chars, sentence_only=strategy == "sentence_only"))
+        monkeypatch.setattr(supervisor, "bounded_supervisor_messages", selector)
+        journal = SubmissionJournal(tmp_path / f"selector-{strategy}.sqlite3")
+        with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id="run"):
+            asyncio.run(supervisor.supervisor(state))
+        tools = [message for message in sent if isinstance(message, ToolMessage)]
+        assert [message.tool_call_id for message in tools] == [task["task_id"] for task in fixture["tasks"]]
+        captures[strategy] = "\n".join(message.content for message in tools)
+    original_urls, sentence_urls, bound_urls = (set(extract_urls(captures[key]))
+                                                for key in ("original", "sentence_only", "bound"))
+    known = {row["url"] for row in fixture["references"]}
+    assert original_urls - known and not original_urls & known
+    assert sentence_urls & known and sentence_urls & known != known
+    assert bound_urls <= known and "[task-7:3]" in captures["bound"]
+    import json
+    statistics = {strategy: {
+        "matched_urls": len(set(extract_urls(text)) & known),
+        "broken_urls": len(set(extract_urls(text)) - known),
+        "derived_characters": len(text),
+        "bound_task_labels": len(set(re.findall(r"\[task-\d+:\d+\]", text))),
+    } for strategy, text in captures.items()}
+    (tmp_path / "selectors.json").write_text(json.dumps(statistics, indent=2), encoding="utf-8")
+    assert state == original
+
+
+def test_e2_wrapped_exceptions_are_selected_or_omitted_with_the_whole_fact():
+    from deep_research.research_budget import bounded_materials
+
+    fact = "[1] Desktop supports a documented feature.\nOnly for supported agents; never for preview versions."
+    body = fact + "\n\n" + "background " * 2000
+    short = "\n".join(bounded_materials([body], len(fact) - 10))
+    assert not short or fact in short
+    enough = "\n".join(bounded_materials([body], len(fact) + 100))
+    assert fact in enough

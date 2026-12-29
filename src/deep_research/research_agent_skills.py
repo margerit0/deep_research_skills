@@ -36,7 +36,7 @@ from deep_research.model_transport import (
 from deep_research.run_configuration import selected_model
 from deep_research.research_events import emit_research_event
 from deep_research.research_budget import (
-    MAX_QUERIES, after_tools, budget_prompt, known_source_count, page_selection, policy_for, query_count, query_operation, query_stage, stage,
+    MAX_QUERIES, after_tools, budget_prompt, page_selection, policy_for, query_count, query_operation, query_stage, stage,
 )
 from deep_research.research_tasks import pause_transient_read, save_search_progress
 from deep_research.research_requirements import (
@@ -263,6 +263,8 @@ def _search_key(args):
 
 def tool_node(state: ResearcherState):
     """执行上一条 LLM 响应中的所有工具调用。"""
+    from deep_research.accepted_research_scope import query_within_scope
+    from deep_research.research_admission import QueryNotAdmitted, search_allowed
     tool_calls = state["researcher_messages"][-1].tool_calls
     search_results = dict(state.get("successful_searches", {}))
     reusable = {_search_key(json.loads(key)): result for key, result in search_results.items()}
@@ -290,15 +292,26 @@ def tool_node(state: ResearcherState):
         key = _search_key(tc["args"]) if name == "tavily_search" else None
         step_key = (f"query:{state.get('budget_task_id') or state.get('research_topic', 'standalone')}:{tc['id']}:"
                     + hashlib.sha256(key.encode()).hexdigest()) if key is not None else None
+        saved = None
+        if key is not None and shared_policy and key not in reusable:
+            from deep_research.usage_accounting import saved_operation
+            saved = saved_operation("search", step_key)
+            if saved and (saved.status != "completed" or not isinstance(saved.result, str)):
+                tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
+                    content="该查询已有已发或未知回执，未重复执行。请按原身份对账。"))
+                continue
         if key in reusable:
             observation = reusable[key]
             if shared_policy:
                 from deep_research.usage_accounting import record_local
                 record_local("search", step_key, outcome="cached")
-        elif key is not None and shared_policy and (
-            state.get("budget_context", {}).get("coverage_complete")
-            or known_source_count({**state, "sources": confirmed}) >= shared_policy["source_target"]
-        ) and not state.get("budget_context", {}).get("evidence_gap"):
+        elif saved is not None:
+            observation = saved.result
+        elif key is not None and not query_within_scope(state, tc["args"].get("query", "")):
+            tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
+                content="查询超出已确认对象或方向，未执行新增取证。"))
+            continue
+        elif key is not None and shared_policy and not search_allowed({**state, "sources": confirmed}):
             tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
                 content="已有证据达到覆盖检查目标。新增查询必须对应已记录的具体限定、冲突或必读来源缺口；未执行该查询。"))
             continue
@@ -339,7 +352,8 @@ def tool_node(state: ResearcherState):
             execution = None
             try:
                 from deep_research.usage_accounting import operation_scope
-                with capture_source_evidence() as captured, query_operation(reservation, step_key) as execution, (
+                with capture_source_evidence() as captured, query_operation(reservation, step_key,
+                    admission=(lambda: search_allowed(state)) if key is not None and shared_policy else None) as execution, (
                     operation_scope("search", step_key, phase="search") if key is not None else nullcontext()
                 ):
                     if key is not None:
@@ -356,6 +370,12 @@ def tool_node(state: ResearcherState):
                 if reservation is not None and not execution["dispatched"]:
                     release_operation(reservation)
                 tool_outputs.append(ToolMessage(content=str(exc), name=name, tool_call_id=tc["id"], status="error"))
+                continue
+            except QueryNotAdmitted:
+                if reservation is not None and execution and not execution["dispatched"]:
+                    release_operation(reservation)
+                tool_outputs.append(ToolMessage(name=name, tool_call_id=tc["id"], status="error",
+                    content="派发前核对发现缺口已关闭或范围不再允许，未执行该查询。"))
                 continue
             except Exception:
                 if reservation is not None:

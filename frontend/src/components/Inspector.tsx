@@ -7,6 +7,7 @@ import { ExecutionHistory } from './ExecutionHistory'
 import { NodeTimingDetails } from './NodeTimingDetails'
 import type { ReportDelivery } from '../state/useReportDelivery'
 import { presentReportNode } from '../data/reportPresentation'
+import { ResearchCoverage } from './ResearchCoverage'
 
 const tabs: { id: InspectorTab; label: string }[] = [
   { id: 'overview', label: '概览' },
@@ -98,6 +99,11 @@ export function Inspector({
           证据核验：{presentation.verificationLabel}
         </p>
       )}
+      {presentation?.researchRestricted && (
+        <p className="cw-node-verification" data-research-restricted="true">
+          研究范围受限
+        </p>
+      )}
       <div className="cw-inspector-tabs" role="tablist" aria-label="节点详情视图">
         {tabs.map((tab, i) => (
           <button
@@ -142,6 +148,12 @@ export function Inspector({
         <p className="cw-detail-description">{node.description}</p>
         {presentation && (
           <p className="cw-detail-description">节点执行结果：{statusText[node.status]}</p>
+        )}
+        {presentation && (
+          <ResearchCoverage
+            coverage={presentation.researchCoverage}
+            issues={presentation.scopeIssues}
+          />
         )}
         <dl className="cw-detail-stats">
           <div>

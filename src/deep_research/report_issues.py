@@ -13,6 +13,18 @@ import re
 from deep_research.report_claims import CLAIM_PARSER_VERSION, claim_context_signature, parse_claims
 
 ISSUE_SET_VERSION = 1
+ISSUE_DIAGNOSTICS_VERSION = 1
+_DIAGNOSTIC_CODES = {
+    "statement": "statement_error", "condition": "missing_condition",
+    "contradiction": "conflicting_statement", "excerpt": "unverified_excerpt",
+    "citation": "citation_mismatch", "evidence_missing": "needs_evidence",
+    "scope": "scope_boundary", "global": "global_review_incomplete",
+}
+_PROGRAM_CODES = {
+    "needs_evidence", "citation_mismatch", "missing_citation", "report_length",
+    "capture_status_contradiction", "author_note_unverified", "scope_boundary",
+    "capture_review_required",
+}
 _NAME = r"(?:claims?|断言|编号|第)\s*#?\s*"
 _MENTION = re.compile(_NAME + r"(\d{1,3})(?!\d|\.\d)", re.I)
 _TAIL = re.compile(r"\s*(?:以及|[,，、/&与和及]|and\b)\s*(?:" + _NAME + r")?(\d{1,3})(?!\d|\.\d)", re.I)
@@ -74,6 +86,105 @@ def usable_issue_set(review, report=None):
     return findings
 
 
+def valid_issue_projection(review, findings, limit):
+    """A bounded display may reorder or omit rows, but cannot invent ownership."""
+    reasons, positions = review.get("issues", []), review.get("issue_claim_ids", [])
+    if (not isinstance(reasons, list) or not isinstance(positions, list)
+            or len(positions) != len(reasons)
+            or any(type(number) is not int or not 0 <= number <= limit for number in positions)
+            or any(type(reason) is not str or not reason.strip() for reason in reasons)):
+        return False
+    allowed_reasons, allowed_positions = compatible_positions(findings["issues"], review, [])
+    pairs = list(zip(allowed_positions, allowed_reasons))
+    return all(any(number == owned and full.startswith(safe_issue_reason(reason))
+                   for owned, full in pairs) for number, reason in zip(positions, reasons))
+
+
+def _diagnostic_actions(issue, findings):
+    strategy = issue["strategy"]
+    if issue.get("diagnostic_source") == "program" and issue.get("diagnostic_code") == "capture_review_required":
+        return ["review_report"]
+    if strategy == "no_safe_edit":
+        # Cross mentions can become a complete joint defect only when every
+        # counterpart owns its own finding. The full grouping check preserves
+        # explicitly ambiguous/read-only relationships as blocked information.
+        return (["revise_report"] if any(not blocked and set(issue["target_ids"]) <= set(group)
+                and bool(issue["target_ids"]) and set(issue.get("potential_ids", [])) <= set(group)
+                for group, blocked in issue_groups(findings)) else [])
+    return (["supplement"] if strategy == "supplement" else
+            ["repair_citation"] if strategy == "repair_citation" else
+            ["review_report", "revise_report"] if strategy == "recheck_archive" else
+            ["full_revision"] if strategy == "full_revision" else
+            ["revise_report"])
+
+
+def build_issue_diagnostics(report, findings):
+    """Version operation constraints separately from the existing finding ledger.
+
+    Reader labels can restrict an operation. They never supply the source,
+    location, execution permission or review budget needed to perform it.
+    """
+    items = []
+    for issue in findings["issues"]:
+        program = (issue.get("diagnostic_source") == "program"
+                   and issue.get("diagnostic_code") in _PROGRAM_CODES)
+        code = issue["diagnostic_code"] if program else _DIAGNOSTIC_CODES[issue["type"]]
+        anchors = []
+        for observation in issue.get("observations", []):
+            for anchor in observation.get("evidence", []):
+                if anchor not in anchors:
+                    anchors.append(deepcopy(anchor))
+        items.append({
+            "issue_id": issue["issue_id"], "source": "program" if program else "semantic",
+            "code": code, "target_ids": list(issue["target_ids"]),
+            "context_ids": list(issue["context_ids"]), "type": issue["type"],
+            "strategy": issue["strategy"], "allowed_actions": _diagnostic_actions(issue, findings),
+            "required_evidence": anchors,
+            "required_permission": ("supplement" if issue["strategy"] == "supplement" else "revise_report"),
+        })
+    return {"version": ISSUE_DIAGNOSTICS_VERSION, "report_sha256": _sha(report),
+            "complete": findings["complete"], "items": items}
+
+
+def usable_issue_diagnostics(review, findings):
+    """Missing legacy constraints and corrupt new constraints are distinct inputs."""
+    if "issue_diagnostics" not in review:
+        return {}
+    diagnostic = review.get("issue_diagnostics")
+    if (not isinstance(diagnostic, dict)
+            or type(diagnostic.get("version")) is not int
+            or diagnostic["version"] != ISSUE_DIAGNOSTICS_VERSION
+            or diagnostic.get("report_sha256") != findings["report_sha256"]
+            or diagnostic.get("complete") is not True
+            or not isinstance(diagnostic.get("items"), list)):
+        return None
+    by_id = {row["issue_id"]: row for row in findings["issues"]}
+    output = {}
+    for row in diagnostic["items"]:
+        if not isinstance(row, dict):
+            return None
+        identity = row.get("issue_id")
+        issue = by_id.get(identity) if isinstance(identity, str) else None
+        if issue is None or identity in output:
+            return None
+        source, code = row.get("source"), row.get("code")
+        if (source not in {"program", "semantic"}
+                or not isinstance(code, str)
+                or (source == "semantic" and code != _DIAGNOSTIC_CODES[issue["type"]])
+                or (source == "program" and (code not in _PROGRAM_CODES
+                    or issue.get("diagnostic_source") != "program"
+                    or issue.get("diagnostic_code") != code))
+                or any(row.get(key) != issue[key] for key in ("type", "strategy", "target_ids", "context_ids"))
+                or row.get("allowed_actions") != _diagnostic_actions(issue, findings)
+                or row.get("required_permission") != (
+                    "supplement" if issue["strategy"] == "supplement" else "revise_report")
+                or not isinstance(row.get("required_evidence"), list)
+                or any(not isinstance(anchor, dict) for anchor in row["required_evidence"])):
+            return None
+        output[identity] = row
+    return output
+
+
 def global_issue_reviewed(before, after, issue_id):
     """Confirm that a current full-report step actually received this old defect."""
     receipt = after.get("whole_report_review")
@@ -120,7 +231,7 @@ def _kind(reason):
         (r"矛盾|冲突|contradict|conflict", "contradiction"),
         (r"未采用的网址|来源表|引文编号|引用关系|citation|bibliography", "citation"),
         (r"摘录|引文无法|excerpt|quote", "excerpt"),
-        (r"缺少.*(?:证据|依据)|缺证|无据|unsupported", "evidence_missing"),
+        (r"缺少.*(?:证据|依据|网页原文)|缺证|无据|unsupported", "evidence_missing"),
         (r"条件|限定|遗漏|missing|omitted", "condition"),
         (r"用户.*(?:要求|问题)|范围|scope", "scope"),
         (r"篇幅|全文|整稿|结构|汉字", "global"),
@@ -278,7 +389,8 @@ def build_issue_set(report, result, *, records=(), findings=(), research_id="", 
         if signature in identities:
             continue
         identities.add(signature)
-        anchors = [deepcopy(anchor) for item in proof if item.get("claim_id") in targets
+        anchors = [{"claim_id": item["claim_id"], **deepcopy(anchor)}
+                   for item in proof if item.get("claim_id") in targets
                    for anchor in item.get("evidence", [])]
         locations = [{"claim_id": number, "start": by_id[number].start, "end": by_id[number].end,
                       "claim_key": by_id[number].key, "sha256": _sha(report[by_id[number].start:by_id[number].end]),
@@ -297,7 +409,7 @@ def build_issue_set(report, result, *, records=(), findings=(), research_id="", 
 
 def issue_groups(issue_set):
     """Return indivisible explicit targets and isolate unresolved relationships."""
-    issues = [row for row in issue_set.get("issues", []) if row.get("reason") != "该处尚缺充分核验依据。"]
+    issues = issue_set.get("issues", [])
     owned = {number for row in issues for number in row.get("target_ids", [])}
     groups = {number: {number} for number in owned}
     blocked = set()

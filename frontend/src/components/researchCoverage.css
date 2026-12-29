@@ -1,0 +1,80 @@
+#atlas-conversation-workspace .cw-research-coverage {
+  margin: 0 var(--report-inset, 16px) 18px;
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--cw-line);
+  border-radius: 12px;
+  background: var(--cw-solid);
+  color: var(--cw-muted);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  line-height: 1.7;
+
+  header,
+  .cw-coverage-direction-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+  h4,
+  p,
+  ul {
+    margin: 0;
+  }
+  h4,
+  b {
+    color: var(--cw-text);
+    font-size: 12px;
+  }
+  ul {
+    padding-left: 18px;
+  }
+  .cw-coverage-count {
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .cw-coverage-state {
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: var(--cw-warn-soft);
+    color: var(--cw-warn);
+    font-size: 11px;
+  }
+  .cw-coverage-state[data-state='confirmed'] {
+    background: var(--cw-good-soft);
+    color: var(--cw-good);
+  }
+  .cw-coverage-state[data-state='pending'] {
+    background: var(--cw-tabs);
+    color: var(--cw-muted);
+  }
+  .cw-coverage-directions {
+    margin-top: 12px;
+    padding: 0;
+    list-style: none;
+  }
+  .cw-coverage-directions > li + li {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--cw-line);
+  }
+  .cw-coverage-directions p,
+  .cw-coverage-directions details,
+  .cw-coverage-directions li > div:not(:first-child) {
+    margin-top: 5px;
+  }
+  summary {
+    cursor: pointer;
+  }
+  a {
+    color: var(--cw-accent-text);
+  }
+  .cw-coverage-notes {
+    margin-top: 10px;
+    color: var(--cw-warn);
+  }
+}
+#atlas-conversation-workspace .cw-inspector .cw-research-coverage {
+  margin: 12px 0;
+}

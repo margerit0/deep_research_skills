@@ -2,6 +2,7 @@ import type { LiveResearch } from './liveSchema'
 import type { ConfirmedReport } from './reportDelivery'
 import type { NodeDetail } from './schema'
 import { reasons, reviewTimeouts } from './activityEvents'
+import type { ResearchCoverage } from './researchCoverage'
 
 export type VerificationState = 'checking' | 'passed' | 'pending' | 'unavailable' | 'unknown'
 export type ReportPresentation = {
@@ -9,6 +10,8 @@ export type ReportPresentation = {
   verificationState: VerificationState
   verificationLabel: string
   scopeIssues: string[]
+  researchCoverage?: ResearchCoverage
+  researchRestricted: boolean
   riskHint?: string
   verificationReason?: string
 }
@@ -38,7 +41,7 @@ export function presentReport(research: LiveResearch, report: ConfirmedReport): 
     !['blocked', 'interrupted', 'completed'].includes(research.execution?.status ?? '')
   const verificationState: VerificationState =
     review?.status === 'completed'
-      ? review.passed && report.published
+      ? review.passed
         ? 'passed'
         : 'pending'
       : review?.status === 'unavailable'
@@ -68,6 +71,8 @@ export function presentReport(research: LiveResearch, report: ConfirmedReport): 
     ),
   ]
   const verificationLabel = verificationLabels[verificationState]
+  const researchCoverage = research.researchCoverage
+  const researchRestricted = scopeIssues.length > 0 || researchCoverage?.complete === false
   const detail = review?.status === 'unavailable' ? review.diagnostics : undefined
   const verificationReason =
     review?.status === 'unavailable'
@@ -92,6 +97,8 @@ export function presentReport(research: LiveResearch, report: ConfirmedReport): 
     verificationState,
     verificationLabel,
     scopeIssues,
+    researchCoverage,
+    researchRestricted,
     riskHint:
       verificationState === 'passed'
         ? undefined
@@ -105,9 +112,15 @@ export function exportReport(
   presentation?: ReportPresentation,
   findings: ReadonlyArray<{ claimId: number; message: string; text?: string }> = [],
 ): string {
-  if (!presentation || presentation.verificationState === 'passed') return markdown
-  const notice = [`> 核验提示　${presentation.riskHint}`]
-  if (presentation.scopeIssues.length) {
+  if (
+    !presentation ||
+    (presentation.verificationState === 'passed' && !presentation.researchRestricted)
+  )
+    return markdown
+  const notice = [
+    `> 核验提示　${presentation.riskHint ?? '本稿核验通过，研究范围仍有未解决的限制。'}`,
+  ]
+  if (presentation.researchRestricted) {
     notice.push('> 研究范围受限：部分任务或来源仍有缺口，请结合工作台中的研究材料阅读。')
   }
   for (const finding of findings) {

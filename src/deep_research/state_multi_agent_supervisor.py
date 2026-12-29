@@ -7,7 +7,7 @@
 """
 
 import operator
-from typing_extensions import Annotated, TypedDict, Sequence
+from typing_extensions import Annotated, TypedDict, Sequence, Literal
 
 from langchain_core.messages import BaseMessage
 from langchain_core.tools import tool
@@ -45,8 +45,50 @@ class SupervisorState(TypedDict):
     scoping: dict
     coverage_requirements: list[dict]
     research_coverage: dict
+    research_id: str
+    turn_id: str
+    task_records: list[dict]
 
 MAX_CONCURRENT_RESEARCHERS = 3
+
+
+class CoverageEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    url: str = Field(min_length=1, max_length=4096)
+    body_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+    text_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class CoverageSupport(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    object_id: str | None = Field(default=None, max_length=128)
+    dimension: str = Field(min_length=1, max_length=500)
+    judgment: str = Field(min_length=1, max_length=1000)
+    evidence: list[CoverageEvidence] = Field(min_length=1, max_length=80)
+
+
+class CoverageGap(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    id: str = Field(min_length=1, max_length=128)
+    kind: Literal["condition", "conflict", "required_page"]
+    reason: str = Field(min_length=1, max_length=1000)
+    object_id: str | None = Field(default=None, max_length=128)
+    dimension: str | None = Field(default=None, max_length=500)
+
+
+class CoverageFinding(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    direction_id: str = Field(min_length=1, max_length=128)
+    decision_id: str | None = Field(default=None, min_length=1, max_length=128)
+    judgment: str | None = Field(default=None, min_length=1, max_length=1000)
+    source_urls: list[str] = Field(default=[], max_length=80)
+    support: list[CoverageSupport] = Field(default=[], max_length=512)
+    gaps: list[str | CoverageGap] = Field(default=[], max_length=32)
+    conflicts: list[str | CoverageGap] = Field(default=[], max_length=32)
+    after: list[str] = Field(default=[], max_length=64)
+    resolves: list[str] = Field(default=[], max_length=64)
 
 
 class ResearchDelegation(BaseModel):
@@ -66,8 +108,16 @@ class ResearchDelegation(BaseModel):
     )
     direction_ids: list[str] = Field(default=[], max_length=32,
                                     description="IDs of confirmed user directions this task covers; do not invent IDs.")
+    object_ids: list[str] = Field(default=[], max_length=16,
+                                 description="Accepted object IDs for this task; never use another same-name object.")
+    dimensions: list[str] = Field(default=[], max_length=32,
+                                 description="Necessary dimensions stated in the accepted direction, verbatim.")
     evidence_gap: str | None = Field(default=None, max_length=1000,
                                      description="Concrete missing condition or conflict for a follow-up; empty on initial discovery.")
+    gap_id: str | None = Field(default=None, min_length=1, max_length=4096,
+                               description="Identity of a currently open, scoped coverage gap; prose alone grants no search permission.")
+    coverage: list[CoverageFinding] = Field(default=[], max_length=32,
+        description="Judgments about already observed evidence, separate from this task's future result.")
 
 
 class InitialResearchPlan(BaseModel):
@@ -80,16 +130,8 @@ class ConductResearch(ResearchDelegation):
     """委派独立研究。仅在该任务缺少用户独有信息时填写待答问题。"""
 
 
-class CoverageFinding(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    direction_id: str = Field(min_length=1, max_length=128)
-    source_urls: list[str] = Field(default=[], max_length=80)
-    gaps: list[str] = Field(default=[], max_length=32)
-    conflicts: list[str] = Field(default=[], max_length=32)
-
-
 @tool
 class ResearchComplete(BaseModel):
     """用于标示研究流程已经完成的工具。"""
     coverage: list[CoverageFinding] = Field(default=[], max_length=32,
-                                description="One finding per confirmed direction: direction_id, source_urls, gaps, conflicts. Use only actual accepted sources.")
+                                description="One finding per confirmed direction, with explicit decision_id/judgment, each accepted object's necessary dimensions and same-version evidence. Use only already observed sources.")

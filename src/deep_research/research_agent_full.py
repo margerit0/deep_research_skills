@@ -21,18 +21,22 @@ from deep_research.multi_agent_supervisor import supervisor_agent
 from deep_research.prompts import final_report_generation_prompt, evidence_fidelity_instructions
 from deep_research.research_events import capture_research_events
 from deep_research.report_claims import (
-    CLAIM_PARSER_VERSION, legacy_report_claims, parse_claims, report_body, report_claims, scope_candidates_to_recheck,
+    CLAIM_PARSER_VERSION, legacy_report_claims, parse_claims, report_claims, scope_candidates_to_recheck,
 )
 from deep_research.report_issues import (
     compare_issue_sets, full_blocking_count, safe_issue_reason, usable_issue_set,
+    usable_issue_diagnostics, valid_issue_projection,
 )
 from deep_research.report_coverage import reconcile_coverage
+from deep_research.research_coverage import public_coverage
 from deep_research.report_versions import keep_report_version, report_version_state, stop_report_versions
 from deep_research.research_budget import bounded_writing_notes, confirmed_directions
 from deep_research.report_scope import SCOPE_REVIEW_VERSION
 from deep_research.report_repair import (
     InvalidClaimRepair, can_allocate_revision_budget, can_verify_revision, has_revision_progress, plan_claim_revision,
-    plan_remaining_revision, plan_citation_revision,
+    plan_remaining_revision, plan_report_revision, revision_advice,
+    necessary_full_revision as report_full_revision,
+    programmatic_length_revision,
 )
 from deep_research.research_tasks import accepted_task_id, capture_tasks, report_task_replies
 from deep_research.research_agent_scope import (
@@ -242,7 +246,7 @@ def write_research_brief(state: AgentState) -> Command:
         if operation:
             effective, fixed, constraints = scoping_service.confirmed_requirements(state)
             result = scope_brief({"messages": [HumanMessage(content=effective)]})
-            brief = scoping_service.fixed_brief(result["research_brief"], fixed)
+            brief = scoping_service.fixed_brief(result["research_brief"], fixed, constraints["accepted_scope"])
             return Command(goto="supervisor_subgraph", update={
                 **brief, "research_phase": "research",
                 "user_requirements": effective, "research_constraints": constraints,
@@ -289,6 +293,9 @@ async def supervisor_subgraph(state: AgentState) -> Command:
                     "effective_config": state.get("effective_config"),
                     "coverage_requirements": confirmed_directions(state),
                     "scoping": state.get("scoping"),
+                    "research_id": state.get("active_research_id"),
+                    "turn_id": state.get("active_turn_id"),
+                    "task_records": [],
                     "notes": [],
                     "raw_notes": [],
                     "sources": [],
@@ -318,18 +325,23 @@ async def supervisor_subgraph(state: AgentState) -> Command:
         if tasks:
             tasks.snapshot()
     notes = [note for note in result.get("notes", []) if is_research_note(note)]
+    messages = [message.model_copy(update={"response_metadata": {
+        key: value for key, value in message.response_metadata.items()
+        if key not in {"atlas_coverage_snapshot", "atlas_decision_replayed"}
+    }}) if isinstance(message, AIMessage) else message for message in result.get("supervisor_messages", [])]
     update = {
         "research_events": events,
         "notes": Overwrite(notes),
         "raw_notes": Overwrite(result.get("raw_notes", [])),
-        "supervisor_messages": Overwrite(result.get("supervisor_messages", [])),
+        "supervisor_messages": Overwrite(messages),
         "research_iterations": result.get("research_iterations", 0),
         "sources": allowed_sources(result.get("sources", []), constraints_for(state)),
         "source_evidence": merge_source_evidence(result.get("source_evidence", []),
             sources=allowed_sources(result.get("sources", []), constraints_for(state))),
         "research_errors": result.get("research_errors", []),
         "supervisor_status": result.get("supervisor_status", "failed"),
-        "research_coverage": result.get("research_coverage", {}),
+        "research_coverage": public_coverage(result.get("research_coverage", {}),
+                                             research_id=state.get("active_research_id")),
     }
     if update["supervisor_status"] == "awaiting_input":
         # Preserve the input used to reconstruct the supervisor's saved rounds.
@@ -375,7 +387,9 @@ async def final_report_generation(state: AgentState):
         )
     if organized is not None:
         notes = [organized]
-    notes = bounded_writing_notes(state, notes)
+    from deep_research.research_tasks import report_task_records
+    writing_state = {**state, "task_records": report_task_records(state)}
+    notes = bounded_writing_notes(writing_state, notes)
     errors = list(state.get("research_errors", []))
     reviews = []
     report_state = dict(state)
@@ -390,7 +404,7 @@ async def final_report_generation(state: AgentState):
         )
     try:
         task_replies = report_task_replies(state)
-        report_state = {**state, "_report_task_replies": task_replies, "_report_review_context": review_context,
+        report_state = {**writing_state, "_report_task_replies": task_replies, "_report_review_context": review_context,
                         "_writer_ranges": [], "coverage_requirements": confirmed_directions(state)}
         evidence = state.get("source_evidence", [])
         complete_evidence = bool(evidence) and all(
@@ -597,16 +611,31 @@ def retain_candidate(state, report, review, writing_attempt_id, *, identity=None
         owned["revision_progress"] = version["revision_progress"]
         if version["review"].get("issue_set"):
             owned["issue_set"] = version["review"]["issue_set"]
+        if version["review"].get("issue_diagnostics"):
+            owned["issue_diagnostics"] = version["review"]["issue_diagnostics"]
+    owned["revision_advice"] = revision_advice(state, report, owned)
+    if version:
+        version["review"]["revision_advice"] = deepcopy(owned["revision_advice"])
+        version["review_history"][-1]["revision_advice"] = deepcopy(owned["revision_advice"])
     return owned
+
+
+def invalid_revision_findings(candidate, review):
+    if "issue_set" not in review and "issue_diagnostics" not in review:
+        return False
+    findings = usable_issue_set(review, candidate)
+    return (findings is None or not valid_issue_projection(review, findings, len(report_claims(candidate)))
+            or usable_issue_diagnostics(review, findings) is None)
 
 
 def next_revision(state, candidate, review, *, previous=None):
     """Choose one bounded edit, accounting for the entire next audit before writing."""
-    if (review.get("status") != "completed" or review.get("passed") is not False or not review.get("issues")
+    if (review.get("status") != "completed" or review.get("passed") is not False
+            or not (review.get("issues") or review.get("issue_set"))
             or review.get("report_sha256") != hashlib.sha256(candidate.encode()).hexdigest()):
         raise RevisionStopped("No completed rejected draft to revise")
     earlier = state.get("_claim_repair")
-    invalid_findings = "issue_set" in review and usable_issue_set(review, candidate) is None
+    invalid_findings = invalid_revision_findings(candidate, review)
     if invalid_findings and (previous or _programmatic_length_revision(state, candidate) is None):
         raise RevisionStopped("No safely authorized edit or necessary full revision")
     repair = None
@@ -668,14 +697,24 @@ def next_revision(state, candidate, review, *, previous=None):
         else:
             raise RevisionStopped("No verifiable remaining local edit")
     if repair is None and not invalid_findings:
-        repair = plan_citation_revision(state, candidate, review) or plan_claim_revision(state, candidate, review)
+        repair = plan_report_revision(state, candidate, review).repair
     if repair is None and not necessary_full_revision(state, candidate, review):
         raise RevisionStopped("No safely authorized edit or necessary full revision",
                               reason=unactionable_revision_reason(review))
-    if not can_verify_revision(state, candidate, review, repair, prospective=True):
+    verification_review = review
+    if invalid_findings:
+        # The existing independent length correction cannot borrow any
+        # unknown semantic finding or its claimed reduction in audit work.
+        verification_review = {
+            **_programmatic_length_revision(state, candidate), "status": "completed",
+            "report_sha256": hashlib.sha256(candidate.encode()).hexdigest(),
+            "claim_parser_version": CLAIM_PARSER_VERSION,
+            "review_batches": state["_report_review_context"].batches,
+        }
+    if not can_verify_revision(state, candidate, verification_review, repair, prospective=True):
         raise RevisionStopped("Insufficient budget to verify another draft")
     context = state["_report_review_context"]
-    if (can_allocate_revision_budget(state, candidate, review, repair)
+    if (can_allocate_revision_budget(state, candidate, verification_review, repair)
             and context.open_revision_budget(review["report_sha256"])):
         if isinstance(review.get("review_budget"), dict):
             review["review_budget"]["revision_allocation"] = dict(context.revision_allocation)
@@ -683,39 +722,16 @@ def next_revision(state, candidate, review, *, previous=None):
 
 
 def _programmatic_length_revision(state, candidate):
-    target = approximate_report_length(state)
-    if target is None:
-        return None
-    lower, upper = round(target * 0.8), round(target * 1.3)
-    count = len(re.findall(r"[\u4e00-\u9fff]", report_body(candidate)))
-    if lower <= count <= upper:
-        return None
-    return {"passed": False, "issues": [f"正文 {count} 个汉字，未在用户指定的 {lower}–{upper} 字范围内。"],
-            "issue_claim_ids": [0], "body_han_count": count, "body_han_bounds": [lower, upper]}
+    return programmatic_length_revision(state, candidate)
 
 
 def necessary_full_revision(state, candidate, review):
-    """A missing local plan is not permission to rewrite the whole report."""
-    if (review.get("status") != "completed" or review.get("passed") is not False
-            or review.get("report_sha256") != hashlib.sha256(candidate.encode()).hexdigest()):
-        return False
-    if _programmatic_length_revision(state, candidate) is not None:
-        return True
-    if "issue_set" in review and usable_issue_set(review, candidate) is None:
-        return False
-    structured = any(row.get("location") == "global" and row.get("type") == "global"
-               and re.search(r"全文|整稿|结构|篇幅|汉字", row.get("reason", ""))
-               for row in (review.get("issue_set") or {}).get("issues", []))
-    ids, issues = review.get("issue_claim_ids"), review.get("issues", [])
-    legacy = (not review.get("issue_set") and isinstance(ids, list) and len(ids) == len(issues)
-              and bool(ids) and all(type(number) is int and number == 0 for number in ids)
-              and any(re.search(r"全文|整稿|结构|篇幅|汉字", message) for message in issues))
-    return bool(structured or legacy)
+    return report_full_revision(state, candidate, review)
 
 
 def targeted_revision(state, candidate, decision):
     """Use the cited archive, latest issues and original scope without re-running research."""
-    if "issue_set" in decision and usable_issue_set(decision, candidate) is None:
+    if invalid_revision_findings(candidate, decision):
         decision = _programmatic_length_revision(state, candidate)
         if decision is None:
             raise RevisionStopped("No safely authorized edit or necessary full revision")
@@ -777,7 +793,7 @@ def restore_claim_revision(state, thread_id, parent, candidate):
 
 async def retry_report_review(state, thread_id, parent, attempt):
     """Resume a saved review, or explicitly revise a rejected draft and audit it."""
-    previous = state["report_reviews"][-1]
+    previous = deepcopy(state["report_reviews"][-1])
     revision_parent = previous
     original = EventIdentity(thread_id, parent["run_id"], state["active_research_id"], state["active_turn_id"])
     candidate = load_report_candidate(original, parent["attempt_id"], previous)
@@ -796,7 +812,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
     manual = bool(
         previous["status"] == "completed" and previous.get("passed") is False
         and not recheck_labels
-        and previous.get("issues") and not attempt.get("supplemental_evidence")
+        and (previous.get("issues") or previous.get("issue_set")) and not attempt.get("supplemental_evidence")
         and not correction_for_revision
         and not (previous.get("rejected_source_support")
                  and can_complete_release_excerpts(candidate, state, previous["rejected_source_support"]))
@@ -826,6 +842,8 @@ async def retry_report_review(state, thread_id, parent, attempt):
         "_report_review_context": context,
         "_writer_ranges": previous.get("writer_ranges", []),
     }
+    from deep_research.research_tasks import report_task_records
+    report_state["task_records"] = report_task_records(state)
     retain_candidate(report_state, candidate, previous, previous["writing_attempt_id"], identity={
         "report_run_id": parent["run_id"], "report_turn_id": state.get("active_turn_id", ""),
         "report_attempt_id": parent["attempt_id"],
@@ -1072,6 +1090,13 @@ def complete_report(state, report, report_identity, reviews, errors):
     # A failed optional edit must not supply the publication proof or task coverage.
     published = [item for item in reviews if item.get("writing_attempt_id") == report_identity.get("report_writing_attempt_id")]
     errors, supervisor = reconcile_coverage(state, published, errors)
+    coverage = state.get("research_coverage")
+    from deep_research.research_budget import policy_for
+    restricted = isinstance(coverage, dict) and coverage.get("complete") is False
+    if policy_for(state):
+        restricted = not isinstance(coverage, dict) or coverage.get("version") != 1 or coverage.get("complete") is not True
+    if restricted and supervisor == "completed":
+        supervisor = "partial"
     return {
         "final_report": report,
         "report_reviews": reviews,

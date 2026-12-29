@@ -20,6 +20,8 @@ from deep_research.event_journal import INSTANCE_ID, EventIdentity, get_event_jo
 from deep_research.research_tasks import can_recover, read_tasks
 from deep_research.report_review import can_complete_release_excerpts, needs_label_recheck, out_of_bounds_review
 from deep_research.report_streaming import load_report_candidate
+from deep_research.report_claims import parse_claims
+from deep_research.report_issues import usable_issue_diagnostics, usable_issue_set, valid_issue_projection
 from deep_research.source_evidence import (
     allowed_report_source_url,
     fetch_report_source,
@@ -352,7 +354,16 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         task["status"] == "completed" for task in tasks
     )
     review = reviews[-1]
+    if not isinstance(review, dict) or any(
+        key in review and review[key] != expected for key, expected in (
+            ("research_id", record["research_id"]), ("run_id", attempt["run_id"]),
+            ("turn_id", record["turn_id"]), ("attempt_id", attempt["attempt_id"]),
+        )
+    ):
+        return None
     diagnostics = review.get("diagnostics") or {}
+    if not isinstance(diagnostics, dict):
+        return None
     unavailable = review.get("status") == "unavailable" and (
         review.get("error_type") in {"ReportReviewRequestError", "ReportReviewBudgetError"}
         or (
@@ -373,7 +384,8 @@ def report_review_boundary(record, attempt, snapshot, tasks):
     )
     revision = (
         review.get("status") == "completed" and review.get("passed") is False
-        and bool(review.get("issues")) and not review.get("required_supplemental_correction")
+        and bool(review.get("issues") or review.get("issue_set"))
+        and not review.get("required_supplemental_correction")
         and has_material
     )
     # A failed delegation can leave a usable report and later successful follow-ups.
@@ -409,6 +421,11 @@ def report_review_boundary(record, attempt, snapshot, tasks):
         candidate = load_report_candidate(identity, attempt["attempt_id"], review)
         if not candidate:
             return None
+        if review.get("status") == "completed" and ("issue_set" in review or "issue_diagnostics" in review):
+            findings = usable_issue_set(review, candidate)
+            if (findings is None or not valid_issue_projection(review, findings, len(parse_claims(candidate)))
+                    or usable_issue_diagnostics(review, findings) is None):
+                return None
         if (unavailable or (rejected and can_complete_release_excerpts(candidate, values, rejected))
                 or (revision and needs_label_recheck(candidate, review))):
             reason = "retry_report_review"
@@ -559,6 +576,9 @@ async def receipt(conn, record):
         return {**payload, "status": "blocked", "reason": "checkpoint_unavailable"}
     if snapshot.values.get("active_research_id") == record["research_id"]:
         payload.update(report_version_payload(snapshot.values, record["research_id"]))
+        from deep_research.research_coverage import public_coverage
+        if coverage := public_coverage(snapshot.values.get("research_coverage"), research_id=record["research_id"]):
+            payload["research_coverage"] = coverage
     if completed_state(record, attempt, snapshot) and requested_checkpoint == str(
         snapshot.config["configurable"]["checkpoint_id"]
     ):

@@ -7,7 +7,13 @@ import {
   effectiveBudgetSchema,
   usageSummarySchema,
 } from './researchUsage'
-import { issueSetSchema, reportSelectionSchema, revisionProgressSchema } from './reportVersions'
+import {
+  issueSetSchema,
+  reportSelectionSchema,
+  revisionAdviceSchema,
+  revisionProgressSchema,
+} from './reportVersions'
+import { researchCoverageSchema } from './researchCoverage'
 import {
   workflowBindingSchema,
   workflowNodeEventSchema,
@@ -222,6 +228,7 @@ const reviewIdentity = {
 }
 const verificationMetadata = {
   ...reviewIdentity,
+  revision_advice: revisionAdviceSchema.optional().catch(undefined),
   issue_set: issueSetSchema.optional().catch(undefined),
   revision_progress: revisionProgressSchema.optional().catch(undefined),
   verification_summary: verificationSummarySchema.optional().catch(undefined),
@@ -305,6 +312,7 @@ export type ReportReview = z.infer<typeof reportReviewSchema>
 const reportReviewUnavailableSchema = z.object({
   ...reviewIdentity,
   status: z.literal('unavailable'),
+  revision_advice: revisionAdviceSchema.optional().catch(undefined),
   revision_progress: revisionProgressSchema.optional().catch(undefined),
   writing_attempt_id: z.string().min(1),
   report_sha256: digestSchema,
@@ -642,6 +650,7 @@ export const submissionReceiptSchema = z.object({
   configuration: backendConfigSchema.optional(),
   workflow_binding: workflowBindingSchema.optional(),
   usage_summary: usageSummarySchema.optional().catch(undefined),
+  research_coverage: researchCoverageSchema.optional().catch(undefined),
   report_versions: reportVersionsSchema.optional().catch(undefined),
   report_selection: reportSelectionSchema.optional().catch(undefined),
   thread_id: z.string(),
@@ -739,6 +748,7 @@ export const liveResearchSchema = z.object({
   reportSelection: reportSelectionSchema.optional().catch(undefined),
   selectedReportSha256: digestSchema.optional().catch(undefined),
   usageSummary: usageSummarySchema.optional().catch(undefined),
+  researchCoverage: researchCoverageSchema.optional().catch(undefined),
   notes: z.array(z.string()),
   sources: z.array(sourceSchema),
   errors: z.array(errorSchema),
@@ -790,6 +800,7 @@ export const graphValuesSchema = z.object({
   report_versions: reportVersionReferencesSchema.optional().catch(undefined),
   report_selection: reportSelectionSchema.optional().catch(undefined),
   usage_summary: usageSummarySchema.optional().catch(undefined),
+  research_coverage: researchCoverageSchema.optional().catch(undefined),
   research_brief: z.string().nullish(),
   final_report: z.string().optional(),
   report_reviews: z

@@ -159,6 +159,7 @@ def test_unreviewed_unlocated_defects_cannot_supply_progress_but_real_local_prog
     previous, _ = reviewed(state, report, model=reviewer)
     if record_kind.startswith("legacy"):
         previous.pop("issue_set")
+        previous.pop("issue_diagnostics", None)
         assert previous["issue_claim_ids"][-1] == 0
     else:
         unlocated = next(row for row in previous["issue_set"]["issues"] if not row["target_ids"] and not row["potential_ids"])

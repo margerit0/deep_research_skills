@@ -345,6 +345,71 @@ def test_historical_initial_and_two_independent_actions_replay_exactly(journal):
     assert result["costs"]["research"]["unknown_requests"] == 260
 
 
+def test_c3_public_replay_separates_preresearch_and_counts_sent_attempts_once(journal):
+    """Synthetic A counters use no rate, provider, network or historical DB."""
+    phases = [("brief", 1, 3668), ("supervisor", 4, 30890), ("investigation", 20, 153493),
+              ("page_summary", 4, 45802), ("compression", 7, 207723),
+              ("writing", 1, 54417), ("verification", 20, 493434)]
+    state = {"active_research_id": "public-c3", "active_turn_id": "formal-turn", "effective_config": {}}
+    incoming_left, cache_left = 626422, 93412
+    with usage_scope(state, "write_research_brief", journal=journal, thread_id="public-thread", run_id="formal") as current:
+        for phase, count, total in phases:
+            incoming = incoming_left if phase == "verification" else total * 626422 // 989427
+            incoming_left -= incoming
+            for index in range(count):
+                part = replace(current, phase=phase)
+                correction = phase == "verification" and index >= 18
+                logical_index = index - 18 if correction else 0 if phase == "page_summary" else index
+                identifier = current.ledger.start_attempt(part, "model_request", [phase, logical_index],
+                    "summary" if phase == "page_summary" else "model", "public-model",
+                    mode="correction" if correction else "native")
+                current.ledger.mark_attempt_sent(part, identifier)
+                tokens = total // count + int(index < total % count)
+                input_tokens = incoming // count + int(index < incoming % count)
+                cached = min(input_tokens, cache_left)
+                cache_left -= cached
+                usage = {"input_tokens": input_tokens, "output_tokens": tokens - input_tokens,
+                         "total_tokens": tokens, "cache_read_tokens": cached}
+                failed = phase == "page_summary" and index < 3
+                for _ in range(2):
+                    current.ledger.finish_attempt(part, identifier, usage=usage,
+                        outcome="failed" if failed else "completed",
+                        reason="incomplete" if failed else None)
+        for index in range(24):
+            identifier = current.ledger.start_attempt(current, "search", ["formal", index], "search", None)
+            current.ledger.mark_attempt_sent(current, identifier)
+            for _ in range(2):
+                current.ledger.finish_attempt(current, identifier)
+        for index in range(18):
+            record_local("model_request", ["cached-review", index], "cached")
+    assert incoming_left == cache_left == 0
+    formal = receipt_usage(journal, "public-thread", "public-c3", "formal")
+    totals = formal["run_totals"]
+    assert (totals["model_requests"], totals["search_requests"], totals["total_tokens"]) == (57, 24, 989427)
+    assert (totals["input_tokens"], totals["output_tokens"], totals["cache_read_tokens"]) == (626422, 363005, 93412)
+    assert totals["corrections"] == 2 and totals["local_reuse"] == 18
+    assert totals["failed_requests"] == 3 and totals["retries"] == 5
+    assert formal["costs"]["run"] == {"actual": [], "estimated": [], "unknown_requests": 81}
+    observed = {row["phase"]: row["totals"] for row in formal["by_stage"] if row["operation"] == "model_request"}
+    assert all((observed[phase]["model_requests"], observed[phase]["total_tokens"]) == (count, tokens)
+               for phase, count, tokens in phases)
+    with usage_scope({**state, "active_turn_id": "pre-turn"}, "clarify_with_user", journal=journal,
+                     thread_id="public-thread", run_id="preresearch") as current:
+        for index in range(2):
+            identifier = current.ledger.start_attempt(current, "model_request", ["pre", index], "model", "public-model")
+            current.ledger.mark_attempt_sent(current, identifier)
+            current.ledger.finish_attempt(current, identifier, usage={"input_tokens": 4000, "output_tokens": 1413})
+            identifier = current.ledger.start_attempt(current, "search", ["pre", index], "search", None)
+            current.ledger.mark_attempt_sent(current, identifier)
+            current.ledger.finish_attempt(current, identifier)
+    result = receipt_usage(journal, "public-thread", "public-c3", "formal")
+    assert result["run_totals"] == formal["run_totals"]
+    assert (result["research_totals"]["model_requests"], result["research_totals"]["search_requests"],
+            result["research_totals"]["total_tokens"]) == (59, 26, 1000253)
+    assert result["costs"]["research"] == {"actual": [], "estimated": [], "unknown_requests": 85}
+    assert result["budget"] is None
+
+
 def test_actual_http_retries_and_final_stream_usage(journal, monkeypatch):
     from deep_research.model_transport import invoke_with_stream_retry
     monkeypatch.setenv("LANGSMITH_TRACING", "false")
