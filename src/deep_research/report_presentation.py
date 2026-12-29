@@ -8,7 +8,7 @@ PRESENTATION_REVIEW_VERSION = 1
 MAX_PRESENTATION_REPORT_CHARS = 48000
 
 _PREFIX = (
-    r"(?:(?:[-*+] )?(?:(?:\*\*)?(?:展示说明|呈现说明|引文说明|引用说明|释义说明)"
+    r"(?:(?:[-*+] )?(?:(?:\*\*)?(?:展示说明|呈现说明|引文说明|引用说明|释义说明|推断说明|推论说明|分析说明)"
     r"(?:\*\*)?[：:]\s*)?)"
 )
 _AUTHOR_NOTE = re.compile(
@@ -59,10 +59,35 @@ _ACTIONS = (
 _ACTION = rf"(?:的)?(?:保证|承诺|声明)?{_ADVERB}(?:{'|'.join(_ACTIONS)})"
 _CLAUSE = re.compile(rf"(?:并且|并|且)?{_ACTION}(?:(?:并且|并|且){_ACTION}){{0,2}}")
 
+# A report-internal attribution is a presentation candidate, not evidence for
+# the inference it labels. Every component is bounded so a product fact,
+# source guarantee or claim that external evidence is absent cannot enter it.
+_REPORT_PASSAGE = (
+    r"(?:(?:以下|下述|上述|上文|下文|本节|本段)(?:的)?(?:内容|分析|判断|结论|推断|推论)?|"
+    r"(?:本报告|本文|本次研究)的(?:分析|判断|结论|推断|推论))"
+)
+_MATERIAL_REFERENCE = (
+    r"(?:上述|前述|前文|上文|已列|所引(?:用)?|已引用)(?:的)?"
+    r"(?:证据|材料|资料|原文|摘录|来源|文档|记录)"
+)
+_INFERENCE_BASIS = rf"(?:(?:基于|依据|根据){_MATERIAL_REFERENCE}(?:形成|作出|得出)?的)?"
+_SOURCE_ATTRIBUTION = (
+    r"(?:[，,；;](?:不是|并非|不属于|不代表|而非)(?:所引(?:用)?(?:的)?)?"
+    r"(?:来源|原文)(?:的)?(?:直接(?:给出|作出)的)?(?:直接)?(?:结论|原话|陈述|判断))?"
+)
+_INFERENCE_NOTE = re.compile(
+    rf"{_PREFIX}{_REPORT_PASSAGE}(?:只|仅)?(?:为|是|属于|标注为|标为|注明为|记为)"
+    rf"{_INFERENCE_BASIS}(?:作者|报告)?(?:推断|推论|分析|判断|概括){_SOURCE_ATTRIBUTION}[。.]"
+)
+
 
 def author_presentation_candidate(text):
     """Require bounded presentation actions in every clause, never automatic proof."""
-    if not isinstance(text, str) or not (match := _AUTHOR_NOTE.fullmatch(text)):
+    if not isinstance(text, str):
+        return False
+    if _INFERENCE_NOTE.fullmatch(text):
+        return True
+    if not (match := _AUTHOR_NOTE.fullmatch(text)):
         return False
     clauses = re.split(r"[，,；;]", match["body"])
     if not 1 <= len(clauses) <= 6:

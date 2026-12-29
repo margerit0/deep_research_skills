@@ -24,7 +24,8 @@ from deep_research.report_claims import (
 from deep_research.report_coverage import reconcile_coverage
 from deep_research.report_scope import SCOPE_REVIEW_VERSION
 from deep_research.report_repair import (
-    InvalidClaimRepair, can_allocate_revision_budget, can_verify_revision, plan_claim_revision, plan_remaining_revision,
+    InvalidClaimRepair, can_allocate_revision_budget, can_verify_revision, has_revision_progress, plan_claim_revision,
+    plan_remaining_revision,
 )
 from deep_research.research_tasks import accepted_task_id, capture_tasks, report_task_replies
 from deep_research.research_agent_scope import (
@@ -518,8 +519,7 @@ def next_revision(state, candidate, review, *, previous=None):
             repair = plan_remaining_revision(state, candidate, review, previous, earlier)
             if not repair:
                 raise RevisionStopped("No verifiable remaining local edit")
-        elif (previous["report_sha256"] == review["report_sha256"]
-              or len(set(review["issues"])) >= len(set(previous["issues"]))):
+        elif not has_revision_progress(review, previous):
             raise RevisionStopped("Report revision stopped without progress")
     if repair is None:
         repair = plan_claim_revision(state, candidate, review)
@@ -646,6 +646,12 @@ async def retry_report_review(state, thread_id, parent, attempt):
         context.saved_step = report_review_step_store(state, report)
         context.pending_step = None
         decision = await review_report(writer, report_state, report, supplement=supplement)
+        local_repair = report_state.get("_claim_repair")
+        if manual and failure_target == "revision_review" and local_repair:
+            # These positions/indexes describe the parent edit plan, never a
+            # replacement for the fresh audit's findings or verification counts.
+            decision["deferred_revision_claim_ids"] = list(local_repair.deferred_claim_ids)
+            decision["deferred_revision_issue_indexes"] = list(local_repair.deferred_issue_indexes)
         if correction and decision["passed"]:
             proof = correction["source"]
             if not any(
@@ -695,6 +701,7 @@ async def retry_report_review(state, thread_id, parent, attempt):
         # A fresh same-draft review cannot grant permission to change the text.
         # Only the accepted supplement operation also authorizes its correction.
         revision_limit = 2 if manual else (1 if correction and attempt.get("supplemental_evidence") else 0)
+        writer_requests, repair = 0, None
         for revision in range(revision_limit):
             if decision["passed"] or (revision and (writer_requests != 1 or not repair)):
                 break

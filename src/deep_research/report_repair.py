@@ -23,6 +23,13 @@ from deep_research.source_evidence import revision_evidence
 _LABEL = re.compile(r"\[(\d{1,3})\]")
 _LEGACY = re.compile(r"^\s*(?:claim\s*#?|断言\s*#?)\s*(\d{1,3})(?!\d|\.\d)", re.I)
 _MULTIPLE = re.compile(r"^\s*(?:[,，、/&和及至–—-]|and|or|to)\s*\d|(?:claim|断言)\s*#?\d", re.I)
+_MENTION = re.compile(r"(?:claims?|断言)\s*#?\s*(\d{1,3})(?!\d|\.\d)", re.I)
+_MENTION_LIST = re.compile(r"\s*(?:[,，、/&和及]|and)\s*(\d{1,3})(?!\d|\.\d)", re.I)
+_UNCERTAIN_MENTION = re.compile(
+    r"(?:claims?|断言)\s*#?\s*(?P<first>\d{1,3})(?!\d)\s*"
+    r"(?P<link>[-–—至到或]|to\b|or\b)\s*(?P<last>\d{1,3})(?!\d|\.\d)", re.I,
+)
+_DEPENDENCY = re.compile(r"前提|结论|矛盾|冲突|依赖|premise|conclusion|contradict|conflict|depend", re.I)
 _STRUCTURE = re.compile(r"^(?:#{1,6}\s|[>|]|```|~~~)")
 _REPAIR_ERROR_CODES = {
     "Invalid claim edit format": "invalid_claim_edit_format",
@@ -105,6 +112,97 @@ def _target_ids(decision, claims):
     return ids
 
 
+def _mentioned_targets(issue):
+    mentioned = set()
+    for match in _MENTION.finditer(issue):
+        mentioned.add(int(match[1]))
+        cursor = match.end()
+        while following := _MENTION_LIST.match(issue, cursor):
+            mentioned.add(int(following[1]))
+            cursor = following.end()
+    return mentioned
+
+
+def _potential_targets(issue, limit=MAX_CLAIMS):
+    """Only prohibit reuse/editing at possible positions; never create targets."""
+    possible = _mentioned_targets(issue)
+    for match in _UNCERTAIN_MENTION.finditer(issue):
+        first, last = int(match["first"]), int(match["last"])
+        if match["link"].lower() in {"or", "或"}:
+            possible.update((first, last))
+        else:
+            # The bounded intersection is conservative blocking information,
+            # not authorization to infer the writer's intended range.
+            possible.update(range(max(1, min(first, last)), min(limit, max(first, last)) + 1))
+    return {number for number in possible if 1 <= number <= limit}
+
+
+def _revision_targets(decision, claims):
+    """Keep unresolved opinions while rejecting corrupt positional ownership."""
+    issues = decision.get("issues", [])
+    if (not isinstance(issues, list) or not 1 <= len(issues) <= 12 or any(type(issue) is not str for issue in issues)
+            or decision.get("passed") is not False or decision.get("supplemental_correction")):
+        return None
+    if target := _condition_target(decision, claims):
+        return [(target, issues[0], 0)]
+    ids = decision.get("issue_claim_ids")
+    if ids is not None and not isinstance(ids, list):
+        return None
+    if ids:
+        if (not isinstance(ids, list) or len(ids) != len(issues)
+                or any(type(n) is not int or not 0 <= n <= min(MAX_CLAIMS, len(claims)) for n in ids)):
+            return None
+    else:
+        ids = []
+        for issue in issues:
+            match = _LEGACY.match(issue)
+            if not match or _MULTIPLE.search(issue[match.end():]):
+                ids.append(0)
+                continue
+            number = int(match[1])
+            if not 1 <= number <= min(MAX_CLAIMS, len(claims)):
+                return None
+            ids.append(number)
+    for number, issue in zip(ids, issues):
+        match = _LEGACY.match(issue)
+        if match and int(match[1]) != number:
+            mentioned = _mentioned_targets(issue)
+            owned = {n for n, text in zip(ids, issues) if text == issue}
+            if not number or number not in mentioned or mentioned != owned:
+                return None
+    return [(number, issue, index) for index, (number, issue) in enumerate(zip(ids, issues))]
+
+
+def _revision_groups(candidate, pairs):
+    """Keep explicit joint defects and dependent paragraph targets indivisible."""
+    ids = {number for number, _, _ in pairs if number}
+    groups = {number: {number} for number in ids}
+    blocked = set()
+
+    def join(numbers):
+        members = set().union(*(groups[number] for number in numbers))
+        for number in members:
+            groups[number] = members
+
+    by_issue = {}
+    contexts = claim_context(candidate, ids)
+    for number, issue, _ in pairs:
+        if not number:
+            continue
+        by_issue.setdefault(issue, set()).add(number)
+        mentioned = _mentioned_targets(issue)
+        if mentioned - ids or _UNCERTAIN_MENTION.search(issue):
+            # An unowned premise must not be guessed into the writer's targets.
+            blocked.add(number)
+        join({number} | (_potential_targets(issue) & ids))
+        if _DEPENDENCY.search(issue):
+            join({number} | {row["claim_id"] for row in contexts.get(number, []) if row["claim_id"] in ids})
+    for numbers in by_issue.values():
+        join(numbers)
+    unique = {tuple(sorted(group)) for group in groups.values()}
+    return [(group, bool(set(group) & blocked)) for group in sorted(unique)]
+
+
 def _spans(candidate, ids):
     # Offsets come from the same structural parser as the audit. Tables,
     # list markers and surrounding headings are outside the edit.
@@ -131,6 +229,9 @@ class ClaimRevision:
     verified: list
     ranges: list
     scope_edit: ClaimEdit | None = None
+    deferred_claim_ids: tuple[int, ...] = ()
+    deferred_issue_indexes: tuple[int, ...] = ()
+    blocked_claim_ids: tuple[int, ...] = ()
 
     def bind(self, state):
         """Keep the exact writing windows for unchanged and freshly edited claims."""
@@ -196,7 +297,8 @@ class ClaimRevision:
             if not isinstance(item, dict):
                 continue
             number = item.get("claim_id")
-            if (type(number) is not int or number in self.spans or not 1 <= number <= len(claims)
+            if (type(number) is not int or number in self.spans or number in self.blocked_claim_ids
+                    or number in self.deferred_claim_ids or not 1 <= number <= len(claims)
                     or not item.get("evidence") or item.get("task_replies")
                     or before[number - 1].key != after[number - 1].key
                     or claim_context_signature(self.candidate, number) != claim_context_signature(revised, number)
@@ -211,8 +313,62 @@ class ClaimRevision:
         return verified
 
 
+def _review_claim_limit(review):
+    locations = review.get("claim_locations")
+    if isinstance(locations, list) and locations:
+        return min(MAX_CLAIMS, len(locations))
+    budget = review.get("review_budget")
+    count = budget.get("claims") if isinstance(budget, dict) else None
+    return min(MAX_CLAIMS, count) if type(count) is int and count > 0 else MAX_CLAIMS
+
+
+def _review_blocked_ids(review, limit=MAX_CLAIMS):
+    """An independently supported excerpt cannot override a complete refusal."""
+    blocked = set()
+    issues = review.get("issues", [])
+    if not isinstance(issues, list) or any(type(issue) is not str for issue in issues):
+        return set(range(1, limit + 1))
+    ids = review.get("issue_claim_ids")
+    if ids is not None and not isinstance(ids, list):
+        return set(range(1, limit + 1))
+    if ids:
+        if (len(ids) != len(issues)
+                or any(type(number) is not int or not 0 <= number <= limit for number in ids)):
+            return set(range(1, limit + 1))
+        blocked.update(ids)
+    else:
+        blocked.update(int(match[1]) for issue in issues
+                       if type(issue) is str and (match := _LEGACY.match(issue)))
+    blocked.update(number for issue in issues for number in _potential_targets(issue, limit))
+    for key in ("rejected_source_support", "evidence_gaps"):
+        rows = review.get(key, [])
+        if not isinstance(rows, list):
+            return set(range(1, limit + 1))
+        for row in rows:
+            number = row.get("claim_id") if isinstance(row, dict) else None
+            if type(number) is not int or not 0 <= number <= limit:
+                return set(range(1, limit + 1))
+            blocked.add(number)
+    summary = review.get("verification_summary")
+    if summary is not None:
+        if (not isinstance(summary, dict) or summary.get("version") != 1
+                or not isinstance(summary.get("findings", []), list)
+                or not isinstance(summary.get("pending_ids", []), list)):
+            return set(range(1, limit + 1))
+        for row in summary.get("findings", []):
+            number = row.get("claim_id") if isinstance(row, dict) else None
+            if type(number) is not int or not 0 <= number <= limit:
+                return set(range(1, limit + 1))
+            blocked.add(number)
+        for number in summary.get("pending_ids", []):
+            if type(number) is not int or not 1 <= number <= limit:
+                return set(range(1, limit + 1))
+            blocked.add(number)
+    return {number for number in blocked if 1 <= number <= limit}
+
+
 def plan_claim_revision(state, candidate, review):
-    """Return None for global, unsupported or ambiguous edits before calling the writer."""
+    """Plan independent safe edits without removing the unresolved review findings."""
     if review.get("report_sha256") != _sha(candidate) or review.get("status") != "completed":
         return None
     claims = report_claims(candidate)
@@ -220,57 +376,83 @@ def plan_claim_revision(state, candidate, review):
             and legacy_report_claims(candidate) != claims):
         return None
     scope_id = scope_edit_id(review, claims)
-    ids = [scope_id] if scope_id else _target_ids(review, claims)
-    if not ids or not (spans := _spans(candidate, ids)):
+    pairs = ([(scope_id, review["issues"][0], 0)] if scope_id else _revision_targets(review, claims))
+    if pairs is None:
         return None
     scope_recheck = scope_candidates_to_recheck(candidate, review)
+    blocked_ids = _review_blocked_ids(review, len(claims))
     verified = [row for row in review.get("verified_claim_support", [])
-                if not isinstance(row, dict) or row.get("claim_id") not in scope_recheck]
+                if isinstance(row, dict) and row.get("claim_id") not in blocked_ids
+                and row.get("claim_id") not in scope_recheck]
     if review.get("claim_context_version") != 1:
         # Old excerpt readers did not receive the surrounding paragraph. Keep
         # their independent proofs, but recheck claims whose meaning has context.
         contexts = claim_context(candidate, [row.get("claim_id") for row in verified if isinstance(row, dict)])
         verified = [row for row in verified if isinstance(row, dict) and not contexts.get(row.get("claim_id"))]
     if scope_id and not review.get("supplemental_correction"):
+        spans = _spans(candidate, [scope_id])
+        if not spans:
+            return None
         start, end = spans[scope_id]
         replacement = narrow_comparison(candidate[start:end])
         if replacement:
             return ClaimRevision(candidate, spans, [], verified, [],
-                                 ClaimEdit(claim_id=scope_id, replacement=replacement))
+                                 ClaimEdit(claim_id=scope_id, replacement=replacement),
+                                 blocked_claim_ids=tuple(sorted(blocked_ids)))
     labels = {}
     for line in candidate.splitlines():
         if (label := _LABEL.match(line.strip())) and (urls := extract_urls(line)):
             labels[label[1]] = normalized_url(urls[0])
     targets = []
+    spans = {}
+    selected = []
     cited = set()
-    contexts = claim_context(candidate, spans)
+    contexts = claim_context(candidate, [number for number, _, _ in pairs if number])
     missing_targets = {number for issue in review["issues"]
                        for number in missing_ids({"passed": False, "issues": [issue]})}
-    for number, (start, end) in spans.items():
-        text = candidate[start:end]
-        refs = _LABEL.findall(text)
-        if not refs and not extract_urls(text) and number in missing_targets:
-            # Adding a new citation or removing the entire unsupported
-            # sentence requires a different boundary and a fresh audit.
-            return None
-        if any(label not in labels for label in refs):
-            return None
-        cited.update(labels[label] for label in refs)
-        cited.update(normalized_url(url) for url in extract_urls(text))
-        conditions = [c for c in review.get("source_conditions", [])
-                      if normalized_url(c["source"]["url"]) in {labels[label] for label in refs}]
-        context = contexts.get(number) or (claims[max(0, number - 3):number - 1] if not refs else [])
-        targets.append({"claim_id": number, "original": text, "text": claims[number - 1]["text"],
-                        **({"context": context} if context else {}),
-                        "conditions": [c["condition"] for c in conditions],
-                        "evidence": [c["source"] for c in conditions] + [
-                            a for p in review.get("rejected_source_support", [])
-                            if p["claim_id"] == number for a in p["evidence"]],
-                        "issues": [issue for n, issue in zip(ids, review["issues"]) if n == number],
-                        "references": {key: labels[key] for key in refs}})
-    selected = revision_evidence(state, candidate, targets)
-    if not selected or not cited.issubset({normalized_url(row["url"]) for row in selected}):
+    for group, blocked in _revision_groups(candidate, pairs):
+        group_spans = _spans(candidate, group)
+        if blocked or not group_spans:
+            continue
+        group_targets, group_cited = [], set()
+        for number, (start, end) in group_spans.items():
+            text = candidate[start:end]
+            refs = _LABEL.findall(text)
+            issue_refs = {label for n, issue, _ in pairs if n == number for label in _LABEL.findall(issue)}
+            if (not refs and not extract_urls(text) and number in missing_targets
+                    or any(label not in labels for label in [*refs, *issue_refs])):
+                # A citation-changing fact stays untouched with its whole dependency group.
+                break
+            group_cited.update(labels[label] for label in refs)
+            # An opinion may identify a quote's citation in the untouched next
+            # fragment. A nonempty, unrelated page cannot satisfy that source.
+            group_cited.update(labels[label] for label in issue_refs)
+            group_cited.update(normalized_url(url) for url in extract_urls(text))
+            conditions = [c for c in review.get("source_conditions", [])
+                          if normalized_url(c["source"]["url"]) in {labels[label] for label in refs}]
+            context = contexts.get(number) or (claims[max(0, number - 3):number - 1] if not refs else [])
+            group_targets.append({"claim_id": number, "original": text, "text": claims[number - 1]["text"],
+                                  **({"context": context} if context else {}),
+                                  "conditions": [c["condition"] for c in conditions],
+                                  "evidence": [c["source"] for c in conditions] + [
+                                      a for p in review.get("rejected_source_support", [])
+                                      if p["claim_id"] == number for a in p["evidence"]],
+                                  "issues": [issue for n, issue, _ in pairs if n == number],
+                                  "references": {key: labels[key] for key in refs}})
+        else:
+            # Each added group must fit alongside every already selected citation.
+            trial = sorted([*targets, *group_targets], key=lambda row: row["claim_id"])
+            try:
+                visible = revision_evidence(state, candidate, trial)
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not visible or not (cited | group_cited).issubset({normalized_url(row["url"]) for row in visible}):
+                continue
+            targets, selected, cited = trial, visible, cited | group_cited
+            spans.update(group_spans)
+    if not spans:
         return None
+    spans = dict(sorted(spans.items()))
     prompt = (
         "仅局部修复所列严重错误。每条 original 是一条独立断言，只改有问题的部分，保留其他原话与条件。"
         "text 可能含标题、表头或行名，context 是同段或表格行的只读语境。只替换 original，表格只返回该单元格的正文。"
@@ -292,7 +474,10 @@ def plan_claim_revision(state, candidate, review):
     data = {"targets": targets, "sources": selected}
     messages = [SystemMessage(content=prompt), HumanMessage(content=json.dumps(data, ensure_ascii=False))]
     ranges = [{k: row[k] for k in ("url", "body_sha256", "start", "end")} for row in selected]
-    return ClaimRevision(candidate, spans, messages, verified, ranges)
+    return ClaimRevision(candidate, spans, messages, verified, ranges,
+                         deferred_claim_ids=tuple(sorted({number for number, _, _ in pairs if number and number not in spans})),
+                         deferred_issue_indexes=tuple(index for number, _, index in pairs if number not in spans),
+                         blocked_claim_ids=tuple(sorted(blocked_ids)))
 
 
 def can_allocate_revision_budget(state, candidate, review, repair=None):
@@ -327,11 +512,12 @@ def can_verify_revision(state, candidate, review, repair=None, *, prospective=Fa
             changed = targets | {row["claim_id"] for number in targets for row in contexts.get(number, [])}
             evidence = {"sources": state.get("source_evidence", [])}
             reusable = set()
+            blocked = _review_blocked_ids(review, count) | set(repair.deferred_claim_ids)
             for item in review.get("verified_claim_support", []):
                 if not isinstance(item, dict):
                     continue
                 number = item.get("claim_id")
-                if (type(number) is not int or not 1 <= number <= count or number in changed
+                if (type(number) is not int or not 1 <= number <= count or number in changed or number in blocked
                         or review.get("claim_context_version") != 1 and contexts.get(number)
                         or item.get("claim_sha256") != _sha(claims[number - 1]["text"])
                         or not item.get("evidence") or item.get("task_replies")):
@@ -367,10 +553,62 @@ def can_verify_revision(state, candidate, review, repair=None, *, prospective=Fa
     return resources and (estimate is None or estimate <= available)
 
 
+def _complete_issue_count(review):
+    """Use unique full-review positions, never duplicate clipped detail text."""
+    issues = review.get("issues", [])
+    ids = review.get("issue_claim_ids")
+    limit = _review_claim_limit(review)
+    if not isinstance(issues, list) or any(type(issue) is not str for issue in issues):
+        return None
+    if ids is not None and not isinstance(ids, list):
+        return None
+    if ids:
+        if (not isinstance(ids, list) or len(ids) != len(issues)
+                or any(type(number) is not int or not 0 <= number <= limit for number in ids)):
+            return None
+    else:
+        ids = [int(match[1]) if (match := _LEGACY.match(issue)) else 0 for issue in issues]
+        if any(not 0 <= number <= limit for number in ids):
+            return None
+    summary = review.get("verification_summary")
+    if summary is None:
+        return len(set(issues))
+    if (not isinstance(summary, dict) or summary.get("version") != 1
+            or not isinstance(summary.get("findings", []), list)
+            or not isinstance(summary.get("pending_ids", []), list)):
+        return None
+    located = {number for number in ids if number}
+    global_issues = {re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", issue).strip()[:1000]
+                     for number, issue in zip(ids, issues) if not number}
+    for row in summary.get("findings", []):
+        if (not isinstance(row, dict) or type(row.get("claim_id")) is not int
+                or not 0 <= row["claim_id"] <= limit or type(row.get("message")) is not str):
+            return None
+        if row["claim_id"]:
+            located.add(row["claim_id"])
+        else:
+            global_issues.add(row["message"].strip()[:1000])
+    for number in summary.get("pending_ids", []):
+        if type(number) is not int or not 1 <= number <= limit:
+            return None
+        located.add(number)
+    return len(located) + len(global_issues)
+
+
+def has_revision_progress(review, previous):
+    """A filtered plan can never provide evidence of actual review progress."""
+    before, after = _complete_issue_count(previous), _complete_issue_count(review)
+    old_summary, current_summary = previous.get("verification_summary"), review.get("verification_summary")
+    if isinstance(old_summary, dict) and "pending_ids" in old_summary:
+        if not isinstance(current_summary, dict) or "pending_ids" not in current_summary:
+            return False
+    return (before is not None and after is not None and review["report_sha256"] != previous["report_sha256"]
+            and after < before)
+
+
 def plan_remaining_revision(state, candidate, review, previous, repair):
     """Spend the last write only on a smaller, fully located set of defects."""
-    if (review["report_sha256"] == previous["report_sha256"]
-            or len(set(review["issues"])) >= len(set(previous["issues"]))):
+    if not has_revision_progress(review, previous):
         return None
     if not can_verify_revision(state, candidate, review, repair, prospective=True):
         return None

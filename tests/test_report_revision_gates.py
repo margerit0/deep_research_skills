@@ -295,3 +295,91 @@ def test_correct_local_positions_produce_a_plan_for_the_actual_claim():
     previous = review_record(report, "old", {"status": "completed", **result})
     plan = plan_claim_revision(state, report, previous)
     assert plan is not None and list(plan.spans) == [2]
+
+
+@pytest.mark.parametrize("second_revision", [False, True])
+def test_explicit_partial_repair_preserves_missing_fact_and_fresh_review_findings(harness, monkeypatch, second_revision):
+    from tests.test_report_repair import URL, edits, material, refusal
+
+    draft = "第一项有误 [1]。\n\n第二项有误 [1]。\n\n第三项缺少依据。\n### 来源\n[1] " + URL
+    missing = "断言 3 缺少网页原文或已受理的用户补答支持。"
+    previous = refusal(draft, issues=["断言 1 缺少限定", "断言 2 缺少限定", missing], issue_claim_ids=[1, 2, 3])
+    original = deepcopy(previous)
+    state = {**material(), "active_research_id": "r", "active_turn_id": "t", "research_status": "partial",
+             "research_phase": "writing", "supervisor_status": "completed", "notes": ["Saved notes"],
+             "report_reviews": [previous]}
+    saved, writes = {}, []
+
+    def store(*_):
+        def step(key, value=None):
+            if value is None:
+                return saved.get(key)
+            assert key not in saved
+            saved[key] = value
+            return True
+        return step
+
+    async def write(messages):
+        targets = [row["claim_id"] for row in json.loads(messages[-1].content)["targets"]]
+        writes.append(targets)
+        return AIMessage(content=edits(*[(number, f"第 {number} 项已修正第 {len(writes)} 次 [1]。") for number in targets]))
+
+    async def audit(_writer, current_state, candidate, **_kwargs):
+        assert "第三项缺少依据。" in candidate
+        repair = current_state["_claim_repair"]
+        assert repair.deferred_claim_ids == (3,)
+        ids = [2, 3] if second_revision and len(writes) == 1 else [3]
+        issues = ["断言 2 仍缺少限定", missing] if len(ids) == 2 else [missing]
+        return {"passed": False, "issues": issues, "issue_claim_ids": ids,
+                "verification_summary": {"version": 1, "pending_ids": ids,
+                    "findings": [{"claim_id": number, "message": issue} for number, issue in zip(ids, issues)]}}
+
+    monkeypatch.setattr(full, "report_review_step_store", store)
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: draft)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.side_effect = audit
+    harness.writer.side_effect = write
+    result = invoke(full.retry_report_review(state, "thread", {"run_id": "old", "attempt_id": "start"},
+                                            {"run_id": "recover"}))
+    assert writes == ([[1, 2], [2]] if second_revision else [[1, 2]])
+    assert result["research_status"] == "partial" and not result.get("final_report")
+    latest = result["report_reviews"][-1]
+    assert latest["issues"] == [missing] and latest["issue_claim_ids"] == [3]
+    assert latest["verification_summary"]["pending_ids"] == [3]
+    assert latest["deferred_revision_claim_ids"] == [3]
+    assert latest["deferred_revision_issue_indexes"] == ([1] if second_revision else [2])
+    assert all("第三项缺少依据。" in row["report"] for key, row in saved.items() if key.endswith(":finished"))
+    assert previous == original and state["report_reviews"] == [original]
+    assert full.review_report.await_count == len(writes) and harness.writer.await_count == len(writes)
+    harness.researcher.assert_not_awaited()
+
+
+def test_first_full_revision_still_cannot_open_a_second_write(harness, monkeypatch):
+    from tests.test_report_repair import URL, material, refusal
+
+    draft = "第一项有误 [1]。\n\n第二项有误 [1]。\n### 来源\n[1] " + URL
+    previous = refusal(draft, issues=["全文结构需要调整", "全文篇幅需要调整"], issue_claim_ids=[0, 0])
+    state = {**material(), "active_research_id": "r", "active_turn_id": "t", "research_status": "partial",
+             "research_phase": "writing", "supervisor_status": "completed", "notes": ["Saved notes"],
+             "report_reviews": [previous]}
+    saved = {}
+
+    def step(key, value=None):
+        if value is None:
+            return saved.get(key)
+        assert key not in saved
+        saved[key] = value
+        return True
+
+    revised = draft.replace("第一项有误", "第一项已修正")
+    monkeypatch.setattr(full, "report_review_step_store", lambda *_: step)
+    monkeypatch.setattr(full, "load_report_candidate", lambda *_: draft)
+    monkeypatch.setattr(full, "report_task_replies", lambda *_: [])
+    full.review_report.return_value = {"passed": False, "issues": ["断言 2 仍缺少限定"], "issue_claim_ids": [2]}
+    harness.writer.return_value = AIMessage(content=revised)
+    result = invoke(full.retry_report_review(state, "thread", {"run_id": "old", "attempt_id": "start"},
+                                            {"run_id": "recover"}))
+    assert result["research_status"] == "partial" and not result.get("final_report")
+    assert harness.writer.await_count == full.review_report.await_count == 1
+    assert not any(":remaining:" in key for key in saved)
+    harness.researcher.assert_not_awaited()

@@ -22,6 +22,7 @@ from tests.test_report_scope import FACT, REF
 
 
 NOTE = "本报告在标注为引文处保留英文原句，并给出中文释义，未直接引用原文的中文判断属于概括。"
+INFERENCE_NOTE = "以下为基于上述证据的推断，不是来源直接结论。"
 
 
 def sha(value):
@@ -74,6 +75,61 @@ def test_presentation_has_two_current_report_receipts_and_no_scope_or_web_proof(
     assert proof["excerpt_decision_sha256"] == sha(excerpt.model_dump(mode="json"))
     for invocation in model.ainvoke.call_args_list[1:]:
         assert "<Candidate report>\n" + material() + "\n</Candidate report>" in invocation.args[0][-1].content
+
+
+def test_inference_attribution_uses_two_report_reviews_and_keeps_inference_evidence():
+    inference = "基于盐水中的实测结果，本报告将增益结论限定在盐水条件下。[1]"
+    report = INFERENCE_NOTE + "\n\n" + inference + REF
+    saved, context = {}, ReportReviewContext()
+    context.saved_step = store(saved)
+    result, model = run(report=report, context=context)
+    assert result["passed"] and model.ainvoke.await_count == 3
+    note, fact = result["source_support"]
+    proof = note["presentation_verification"]
+    assert note["presentation_note"] and not note["evidence"]
+    assert fact["claim_id"] == 2 and fact["evidence"] and not fact.get("presentation_note")
+    assert proof["report_sha256"] == sha(report)
+    assert proof["claim_receipt_key"] in saved and proof["excerpt_receipt_key"] in saved
+    for invocation in model.ainvoke.call_args_list[1:]:
+        prompt, content = (message.content for message in invocation.args[0])
+        assert "<Candidate report>\n" + report + "\n</Candidate report>" in content
+        assert "所指" in prompt and "推断标签" in prompt
+    parsed = parse_claims(report)
+    assert parsed[0].kind == "presentation_candidate" and parsed[0].text == INFERENCE_NOTE
+    assert parsed[1].kind == "paragraph" and parsed[1].text == inference
+    assert report[parsed[0].start:parsed[0].end] == INFERENCE_NOTE
+
+
+def test_inference_attribution_cannot_replace_missing_fact_evidence():
+    first, _ = decisions()
+    first["support"][1]["evidence"] = []
+    model = SimpleNamespace(ainvoke=AsyncMock(side_effect=[answer(selection_payload()), answer(first)]))
+    result = asyncio.run(review_report(model, review_state(), material(INFERENCE_NOTE)))
+    assert result["passed"] is False and result["issue_claim_ids"] == [2]
+    assert "缺少网页原文" in result["issues"][0]
+    assert not result.get("source_support") and model.ainvoke.await_count == 2
+
+
+def test_inference_attribution_must_be_confirmed_by_the_independent_reader():
+    first, second = decisions()
+    second["checks"][0]["issue"] = "所指判断未与来源原话区分，推断标注不实。"
+    result, model = run(first, second, report=material(INFERENCE_NOTE))
+    assert result["passed"] is False and result["issue_claim_ids"] == [1]
+    assert "作者展示核验未通过" in result["issues"][0]
+    assert [item["claim_id"] for item in result["verified_claim_support"]] == [2]
+    assert model.ainvoke.await_count == 3 and not result.get("source_support")
+
+
+def test_legacy_inference_paragraph_is_rechecked_without_mutating_the_old_review():
+    report = material(INFERENCE_NOTE)
+    result, _ = run(report=report)
+    current = review_record(report, "attempt", {"status": "completed", **result})
+    old = copy.deepcopy(current)
+    old["claim_locations"][0]["kind"] = "paragraph"
+    before = copy.deepcopy(old)
+    assert scope_candidates_to_recheck(report, current) == []
+    assert scope_candidates_to_recheck(report, old) == [1]
+    assert old == before
 
 
 def test_saved_presentation_replays_only_the_identical_full_report():
@@ -219,7 +275,8 @@ def test_independent_presentation_rejects_invalid_first_receipt_without_a_model(
 
 
 @pytest.mark.parametrize("position", [0, 18])
-def test_presentation_only_exposes_its_type_to_the_current_batch(position):
+@pytest.mark.parametrize("note", [NOTE, INFERENCE_NOTE])
+def test_presentation_only_exposes_its_type_to_the_current_batch(position, note):
     from tests.test_report_scope_protocol import BatchReader
 
     class PresentationReader(BatchReader):
@@ -239,7 +296,7 @@ def test_presentation_only_exposes_its_type_to_the_current_batch(position):
             return await super().ainvoke(messages)
 
     paragraphs = [FACT] * 22
-    paragraphs.insert(position, NOTE)
+    paragraphs.insert(position, note)
     report = "\n\n".join(paragraphs) + REF
     model = PresentationReader()
     result = asyncio.run(review_report(model, review_state(), report))

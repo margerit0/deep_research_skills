@@ -33,6 +33,45 @@ def test_only_author_presentation_actions_are_candidates(text):
 
 
 @pytest.mark.parametrize("text", [
+    "以下为基于上述证据的推断，不是来源直接结论。",
+    "以下分析是基于所引材料的作者推断，并非来源原话。",
+    "上述判断属于作者推论，不代表来源的直接结论。",
+    "本节推断为依据前文资料形成的作者分析，不属于原文结论。",
+    "本段的分析仅为根据已引用文档作出的推论，而非来源原话。",
+    "本报告的判断为作者推断，并非来源直接给出的结论。",
+    "- **推断说明**：下述结论是基于所引原文的报告推论。",
+    "上文分析标注为作者推断。",
+    "本次研究的分析属于报告推论，不是原文直接陈述。",
+])
+def test_report_internal_inference_attribution_is_only_a_candidate(text):
+    assert author_presentation_candidate(text)
+
+
+@pytest.mark.parametrize("text", [
+    "以下为基于上述证据的推断，甲支持离线。",
+    "上述判断属于作者推论，建议选择甲。",
+    "本节推断为作者分析，外界没有对照测试。",
+    "以下为基于上述充分证据的推断。",
+    "以下为基于上述已核验证据的推断。",
+    "以下为基于上述真实可靠材料的推断。",
+    "以下为基于甲更快的资料作出的推断。",
+    "本报告的判断为保证全部事实已核验的分析。",
+    "以下为甲比乙便宜30%的推断。",
+    "本段分析是作者推断，因此无需批准。",
+    "以下为作者推断，不是来源不存在相关结论。",
+    "以下为基于上述证据的推断。[1]",
+    "以下为基于 https://example.test 的推断。",
+    "以下为基于上述证据的推断，不是来源直接结论，甲更可靠。",
+    "基于上述证据的推断。",
+    "以下为基于上述证据的推断",
+    "假设以下为基于上述证据的推断。",
+    "用户要求以下为基于上述证据的推断。",
+])
+def test_inference_label_does_not_hide_facts_or_evidence_guarantees(text):
+    assert not author_presentation_candidate(text)
+
+
+@pytest.mark.parametrize("text", [
     "本报告所有来源均已核验。",
     "本文仅采用真实可靠的官方引文。",
     "本报告保证引文完整准确。",

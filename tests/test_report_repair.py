@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock
 from langchain_core.messages import AIMessage, AIMessageChunk
 import pytest
 
-from deep_research.report_repair import InvalidClaimRepair, plan_claim_revision, plan_remaining_revision
+from deep_research.report_repair import (
+    InvalidClaimRepair, has_revision_progress, plan_claim_revision, plan_remaining_revision,
+)
 from deep_research.report_review import (
     ReportReviewContext, ReportReviewFormatError, report_claims, review_record, review_report,
 )
@@ -89,7 +91,14 @@ def test_mixed_missing_diagnostic_cannot_send_an_uncited_fact_to_local_repair(ex
             [prior["issues"][0]], [diagnostic],
         ]
     else:
-        assert plan is None
+        assert list(plan.spans) == [1]
+        assert plan.deferred_claim_ids == (2,) and plan.deferred_issue_indexes == (1,)
+        assert [target["issues"] for target in json.loads(plan.messages[-1].content)["targets"]] == [[prior["issues"][0]]]
+        before = deepcopy(prior)
+        revised = plan.apply(edits((1, "第一项已补齐限定 [1]。")))
+        assert fact in revised and prior == before
+        with pytest.raises(InvalidClaimRepair):
+            plan.apply(edits((1, "第一项已补齐限定 [1]。"), (2, "擅自补证 [1]。")))
     assert plan_claim_revision(material(), draft, {**prior, "issue_claim_ids": [1, 1]}) is None
 
 
@@ -125,7 +134,7 @@ def test_only_new_scope_candidates_lose_their_old_factual_proof(old_kind):
         prior.update(classification_record(draft))
         prior["claim_locations"][0]["kind"] = old_kind
     plan = plan_claim_revision(state, draft, prior)
-    expected = [1, 2, 3] if old_kind == "scope_candidate" else [2, 3]
+    expected = [1, 2] if old_kind == "scope_candidate" else [2]
     assert [row["claim_id"] for row in plan.verified] == expected
     assert list(plan.spans) == [3]
     updated = plan.apply(edits((3, FIX)))
@@ -150,7 +159,7 @@ def test_located_premise_and_conclusion_are_edited_together_without_editing_cont
     assert [row["claim_id"] for row in targets[0]["context"]] == [2, 3]
     assert [row["claim_id"] for row in targets[1]["context"]] == [1, 3]
     assert all("evidence" not in row for target in targets for row in target["context"])
-    assert [row["claim_id"] for row in plan.verified] == ([1, 2, 3, 4] if context_version else [4])
+    assert [row["claim_id"] for row in plan.verified] == ([3, 4] if context_version else [4])
     updated = plan.apply(edits((1, "第一项通常要求，特殊模式例外 [1]。"),
                                (2, "仅在此前提满足时可直接使用 [1]。")))
     assert "相邻事实保持原话 [1]。\n\n独立段有依据 [1]。" in updated
@@ -226,12 +235,235 @@ def test_last_revision_can_fix_a_newly_located_consistency_premise_only_after_pr
 @pytest.mark.parametrize("change", [
     {"issues": ["断言 2、3 有误"]}, {"issues": ["Claim 1 and 2"]}, {"issues": ["Claim 1–2"]},
     {"issues": ["Source 2 line 3"]}, {"issues": ["Claim 20 invalid"]},
-    {"issues": ["Claim 2 invalid", "缺少核心问题"]}, {"issue_claim_ids": [0]}, {"issue_claim_ids": [1]},
+    {"issue_claim_ids": [0]}, {"issue_claim_ids": [1]},
     {"issue_claim_ids": [2, 2]}, {"report_sha256": "a" * 64}, {"passed": True},
     {"status": "unavailable"}, {"supplemental_correction": {"claim_id": 2}},
 ])
 def test_ambiguous_or_unowned_edits_are_not_applied(change):
     assert plan_claim_revision(material(), DRAFT, {**refusal(), **change}) is None
+
+
+@pytest.mark.parametrize("structured", [False, True])
+def test_unlocated_problem_is_retained_while_an_independent_local_problem_is_repaired(structured):
+    prior = refusal(issues=["Claim 2 invalid", "缺少核心问题"],
+                    **({"issue_claim_ids": [2, 0]} if structured else {}))
+    original = deepcopy(prior)
+    plan = plan_claim_revision(material(), DRAFT, prior)
+    assert list(plan.spans) == [2] and plan.deferred_issue_indexes == (1,)
+    assert plan.apply(edits((2, FIX))) == UPDATED
+    assert prior == original
+
+
+@pytest.mark.parametrize("extended", [False, True])
+def test_all_uncited_missing_facts_keep_the_existing_full_revision_boundary(extended):
+    draft = "第一项缺少依据。\n\n第二项缺少依据。"
+    issues = [f"断言 {number} 缺少网页原文或已受理的用户补答支持。" for number in (1, 2)]
+    if extended:
+        issues = [issue + "请使用可核对的依据改写，或删去无依据的断言并明确仍缺少的信息。" for issue in issues]
+    assert plan_claim_revision(material(), draft, refusal(draft, issues=issues, issue_claim_ids=[1, 2])) is None
+
+
+@pytest.mark.parametrize("failure", ["unknown_reference", "unavailable_source", "structure"])
+def test_one_unusable_target_does_not_discard_an_independent_supported_target(failure):
+    if failure == "structure":
+        draft = "```text\n第二项默认无需批准\n```\n\n第一项有依据 [1]。\n\n### 来源\n[1] " + URL
+        ids, selected, deferred = [1, 2], [2], (1,)
+    else:
+        draft = "第一项有依据 [1]。\n\n第二项需修正 [2]。\n\n### 来源\n[1] " + URL
+        if failure == "unavailable_source":
+            draft += "\n[2] https://example.org/unavailable"
+        ids, selected, deferred = [1, 2], [1], (2,)
+    prior = refusal(draft, issues=["第一处有误", "第二处有误"], issue_claim_ids=ids)
+    plan = plan_claim_revision(material(), draft, prior)
+    assert list(plan.spans) == selected and plan.deferred_claim_ids == deferred
+    revised = plan.apply(edits((selected[0], "第一项已保留限定 [1]。")))
+    untouched = report_claims(draft)[deferred[0] - 1]["text"]
+    assert untouched in revised
+
+
+@pytest.mark.parametrize("joint", ["same_issue", "explicit_list", "paragraph_dependency"])
+def test_uncited_premise_defers_the_whole_joint_group_but_not_an_independent_problem(joint):
+    draft = "错误前提缺少依据。 因此前提可直接使用 [1]。\n\n独立事实需限定 [1]。\n### 来源\n[1] " + URL
+    missing = "断言 1 缺少网页原文或已受理的用户补答支持。"
+    shared = "断言 1、2 的前提与结论不一致。" if joint == "explicit_list" else "前提与结论需要同时修正。"
+    if joint == "paragraph_dependency":
+        issues, ids = [missing, "断言 2 结论依赖错误前提", "断言 3 缺少限定"], [1, 2, 3]
+    else:
+        issues, ids = [shared, shared, missing, "断言 3 缺少限定"], [1, 2, 1, 3]
+    prior = refusal(draft, issues=issues, issue_claim_ids=ids)
+    plan = plan_claim_revision(material(), draft, prior)
+    assert list(plan.spans) == [3] and plan.deferred_claim_ids == (1, 2)
+    revised = plan.apply(edits((3, "独立事实已补齐限定 [1]。")))
+    assert draft.split("\n\n")[0] == revised.split("\n\n")[0]
+
+
+def test_an_opinions_explicit_citations_must_be_visible_even_when_the_original_fragment_is_uncited():
+    draft = "片段自身缺少引用。\n\n独立事实需限定 [1]。\n### 来源\n[1] " + URL
+    draft += "\n[2] https://example.org/unavailable"
+    prior = refusal(draft, issues=["断言 1 的引用 [2] 不在可见原文中", "断言 2 缺少限定"], issue_claim_ids=[1, 2])
+    plan = plan_claim_revision(material(), draft, prior)
+    assert list(plan.spans) == [2] and plan.deferred_claim_ids == (1,)
+
+
+def partial_remaining_case():
+    state = {**material(), "_report_review_context": ReportReviewContext()}
+    draft = "第一项有误 [1]。\n\n第二项有误 [1]。\n\n第三项缺少依据。\n### 来源\n[1] " + URL
+    missing = "断言 3 缺少网页原文或已受理的用户补答支持。"
+    previous = refusal(draft, issues=["断言 1 缺少限定", "断言 2 缺少限定", missing], issue_claim_ids=[1, 2, 3])
+    repair = plan_claim_revision(state, draft, previous)
+    updated = repair.apply(edits((1, "第一项已补齐限定 [1]。"), (2, "第二项已补齐部分限定 [1]。")))
+    return state, updated, previous, repair, missing
+
+
+def test_remaining_local_revision_preserves_a_deferred_fact_after_real_review_progress():
+    state, updated, previous, repair, missing = partial_remaining_case()
+    current = refusal(updated, issues=["断言 2 仍缺少限定", missing], issue_claim_ids=[2, 3])
+    remaining = plan_remaining_revision(state, updated, current, previous, repair)
+    assert list(remaining.spans) == [2] and remaining.deferred_claim_ids == (3,)
+    assert "第三项缺少依据。" in remaining.apply(edits((2, "第二项已补齐全部限定 [1]。")))
+
+
+def test_filtering_current_targets_cannot_create_progress_in_the_complete_review():
+    state, updated, previous, repair, missing = partial_remaining_case()
+    current = refusal(updated, issues=["断言 2 仍缺少限定", missing], issue_claim_ids=[2, 3],
+                      verification_summary={"version": 1, "pending_ids": [1, 2, 3], "findings": [
+                          {"claim_id": 1, "message": "断言 1 仍缺少限定"},
+                          {"claim_id": 2, "message": "断言 2 仍缺少限定"}, {"claim_id": 3, "message": missing}]})
+    assert list(plan_claim_revision(state, updated, current).spans) == [2]
+    assert plan_remaining_revision(state, updated, current, previous, repair) is None
+
+
+def test_findings_beyond_the_twelve_detail_limit_prevent_false_second_revision_progress():
+    state = {**material(), "_report_review_context": ReportReviewContext()}
+    draft = "\n\n".join(f"第 {number} 项有误 [1]。" for number in range(1, 14)) + "\n### 来源\n[1] " + URL
+    previous = refusal(draft, issues=[f"断言 {number} 缺少限定" for number in range(1, 13)],
+                       issue_claim_ids=list(range(1, 13)), verification_summary={
+                           "version": 1, "pending_ids": list(range(1, 14)), "findings": [
+                               {"claim_id": number, "message": f"断言 {number} 缺少限定"} for number in range(1, 14)]})
+    repair = plan_claim_revision(state, draft, previous)
+    updated = repair.apply(edits(*[(number, f"第 {number} 项已部分修正 [1]。") for number in range(1, 13)]))
+    current = refusal(updated, issues=[f"断言 {number} 仍缺少限定" for number in range(2, 13)],
+                      issue_claim_ids=list(range(2, 13)), verification_summary={
+                          "version": 1, "pending_ids": list(range(1, 14)), "findings": [
+                              {"claim_id": number, "message": f"断言 {number} 仍缺少限定"} for number in range(1, 14)]})
+    assert set(plan_claim_revision(state, updated, current).spans) < set(repair.spans)
+    assert plan_remaining_revision(state, updated, current, previous, repair) is None
+    assert report_claims(draft)[12]["text"] == report_claims(updated)[12]["text"]
+
+
+@pytest.mark.parametrize("description", ["Claims 1 and 2 must be corrected together", "断言 1–2 必须同时修正", "Claim 1 or 2 is wrong"])
+def test_unowned_joint_or_ambiguous_targets_are_deferred_as_a_group(description):
+    draft = "第一项有误 [1]。\n\n第二项有误 [1]。\n\n第三项有误 [1]。\n### 来源\n[1] " + URL
+    prior = refusal(draft, issues=[description, "第三项需要限定"], issue_claim_ids=[1, 3])
+    plan = plan_claim_revision(material(), draft, prior)
+    assert list(plan.spans) == [3] and plan.deferred_claim_ids == (1,)
+
+
+@pytest.mark.parametrize("description", ["Claims 1 and 2 must be corrected together", "断言 1或2 必须核对", "断言 1到2 必须核对"])
+def test_an_explicit_joint_defect_cannot_reuse_an_unowned_related_fact(description):
+    state = material()
+    draft = "第一项有误 [1]。\n\n第二项有误 [1]。\n\n第三项有误 [1]。\n### 来源\n[1] " + URL
+    prior = refusal(draft, issues=[description, "Claim 3 漏掉限定"],
+                    issue_claim_ids=[1, 3], verified_claim_support=proof_for(draft, state), claim_context_version=1)
+    original = deepcopy(prior)
+    plan = plan_claim_revision(state, draft, prior)
+    assert list(plan.spans) == [3] and plan.deferred_claim_ids == (1,)
+    assert plan.blocked_claim_ids == (1, 2, 3) and not plan.verified
+    # Blocking an unowned position is not permission to edit it.
+    assert 2 not in plan.spans
+    plan.verified.append(prior["verified_claim_support"][1])
+    updated = plan.apply(edits((3, "第三项已补齐限定 [1]。")))
+    assert not plan.reusable(updated, report_claims(updated), {"sources": state["source_evidence"]})
+    assert prior == original
+
+
+@pytest.mark.parametrize("description", [
+    "断言 1–2 必须同时修正", "Claims 1 to 2 must be corrected together", "Claim 1 or 2 is wrong",
+    "断言 1或2 必须核对", "断言 1到2 必须核对",
+])
+def test_ambiguous_joint_defects_also_defer_other_owned_possible_positions(description):
+    draft = "第一项有误 [1]。\n\n第二项有误 [1]。\n\n第三项有误 [1]。\n### 来源\n[1] " + URL
+    prior = refusal(draft, issues=[description, "Claim 2 漏掉限定", "Claim 3 漏掉限定"], issue_claim_ids=[1, 2, 3])
+    plan = plan_claim_revision(material(), draft, prior)
+    assert list(plan.spans) == [3] and plan.deferred_claim_ids == (1, 2)
+    updated = plan.apply(edits((3, "第三项已补齐限定 [1]。")))
+    assert "第一项有误 [1]。\n\n第二项有误 [1]。" in updated
+
+
+def test_ambiguous_range_blocks_unowned_proofs_without_adding_edit_positions():
+    state = material()
+    draft = "\n\n".join(f"第 {number} 项有误 [1]。" for number in range(1, 5)) + "\n### 来源\n[1] " + URL
+    prior = refusal(draft, issues=["Claims 1 to 3 must be corrected together", "Claim 3 漏掉限定", "Claim 4 漏掉限定"],
+                    issue_claim_ids=[1, 3, 4], verified_claim_support=proof_for(draft, state), claim_context_version=1)
+    plan = plan_claim_revision(state, draft, prior)
+    assert list(plan.spans) == [4] and plan.deferred_claim_ids == (1, 3)
+    assert 2 in plan.blocked_claim_ids and 2 not in plan.spans and not plan.verified
+
+
+def test_rejected_deferred_excerpt_cannot_be_reused_as_a_passed_fact():
+    state = material()
+    draft = "第一项有误 [1]。\n\n```text\n第二项有误\n```\n\n第三项有依据 [1]。\n### 来源\n[1] " + URL
+    prior = refusal(draft, issues=["第一项缺少限定", "第二项与来源条件冲突"], issue_claim_ids=[1, 2],
+                    verified_claim_support=proof_for(draft, state), claim_context_version=1)
+    original = deepcopy(prior)
+    plan = plan_claim_revision(state, draft, prior)
+    assert list(plan.spans) == [1] and plan.deferred_claim_ids == (2,)
+    assert [row["claim_id"] for row in plan.verified] == [3]
+    # Even accidentally reintroduced excerpt support cannot override the full refusal.
+    plan.verified.append(prior["verified_claim_support"][1])
+    updated = plan.apply(edits((1, "第一项已补齐限定 [1]。")))
+    reused = plan.reusable(updated, report_claims(updated), {"sources": state["source_evidence"]})
+    assert list(reused) == [3] and prior == original
+
+
+def test_a_hidden_full_review_rejection_also_invalidates_raw_excerpt_support():
+    state = material()
+    draft = "第一项有误 [1]。\n\n第二项有依据 [1]。\n\n第三项仍需核实 [1]。\n### 来源\n[1] " + URL
+    prior = refusal(draft, issues=["第一项缺少限定"], issue_claim_ids=[1],
+                    verified_claim_support=proof_for(draft, state), claim_context_version=1,
+                    verification_summary={"version": 1, "pending_ids": [1, 3], "findings": [
+                        {"claim_id": 1, "message": "第一项缺少限定"}, {"claim_id": 3, "message": "未提供详细意见"}]})
+    original = deepcopy(prior)
+    plan = plan_claim_revision(state, draft, prior)
+    assert [row["claim_id"] for row in plan.verified] == [2]
+    updated = plan.apply(edits((1, "第一项已補齐限定 [1]。")))
+    assert list(plan.reusable(updated, report_claims(updated), {"sources": state["source_evidence"]})) == [2]
+    assert prior == original
+
+
+@pytest.mark.parametrize("summary", [
+    {"version": 1, "findings": None}, {"version": 1, "pending_ids": None},
+    {"version": 1, "pending_ids": [1000]}, {"version": 1, "pending_ids": [True]},
+    {"version": 1, "findings": [{"claim_id": 1000, "message": "错误"}]},
+    {"version": 1, "findings": [{"claim_id": True, "message": "错误"}]},
+    {"version": 1, "findings": [{}]}, {"version": 1, "findings": {"claim_id": 1}},
+])
+def test_malformed_optional_summaries_never_grant_revision_progress(summary):
+    previous = refusal(issues=["第一问题", "第二问题"], issue_claim_ids=[1, 2], verification_summary=summary)
+    current = refusal(UPDATED, issues=["第一问题"], issue_claim_ids=[1])
+    assert not has_revision_progress(current, previous)
+
+
+def test_clipping_detail_text_cannot_create_progress_for_the_same_blocked_position():
+    message = "问题" * 550
+    summary = {"version": 1, "pending_ids": [1], "findings": [{"claim_id": 1, "message": message[:1000]}]}
+    previous = refusal(issues=[message], issue_claim_ids=[1], verification_summary=summary)
+    current = refusal(UPDATED, issues=[message[:1000]], issue_claim_ids=[1], verification_summary=summary)
+    assert not has_revision_progress(current, previous)
+
+
+def test_a_current_review_cannot_claim_progress_by_losing_full_pending_information():
+    previous = refusal(issues=["第一问题", "第二问题"], issue_claim_ids=[1, 2],
+                       verification_summary={"version": 1, "pending_ids": [1, 2, 3], "findings": []})
+    current = refusal(UPDATED, issues=["第一问题"], issue_claim_ids=[1],
+                      verification_summary={"version": 1, "findings": [{"claim_id": 1, "message": "第一问题"}]})
+    assert not has_revision_progress(current, previous)
+
+
+def test_historical_detail_lists_over_the_writer_limit_do_not_form_an_impossible_edit_request():
+    draft = "\n\n".join(f"第 {number} 项有误 [1]。" for number in range(1, 14)) + "\n### 来源\n[1] " + URL
+    prior = refusal(draft, issues=[f"第 {number} 项有误" for number in range(1, 14)], issue_claim_ids=list(range(1, 14)))
+    assert plan_claim_revision(material(), draft, prior) is None
 
 
 @pytest.mark.parametrize("invalid,code", [

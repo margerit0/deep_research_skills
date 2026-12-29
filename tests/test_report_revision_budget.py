@@ -101,6 +101,35 @@ def test_second_revision_estimates_its_current_targets():
     assert reservation(current)["pending_batches"] == 1
 
 
+def test_complete_refusal_positions_cannot_shrink_the_next_audit_using_raw_excerpt_support():
+    state, draft, review, _ = budget_case()
+    review["verification_summary"] = {"version": 1, "pending_ids": list(range(1, 18)), "findings": [
+        {"claim_id": number, "message": f"断言 {number} 仍需核验"} for number in range(1, 18)]}
+    original_proof = list(review["verified_claim_support"])
+    repair = plan_claim_revision(state, draft, review)
+    assert [row["claim_id"] for row in repair.verified] == list(range(18, 24))
+    assert not can_verify_revision(state, draft, review, repair)
+    assert reservation(review)["pending_batches"] == 3
+    assert review["verified_claim_support"] == original_proof
+
+
+@pytest.mark.parametrize("joint_issue", ["Claims 1 and 8 must be corrected together", "断言 1或8 必须核对", "断言 1到8 必须核对"])
+def test_unowned_positions_in_a_joint_issue_cannot_reduce_the_verification_budget(joint_issue):
+    state, draft, review, _ = budget_case()
+    review["issues"] = [joint_issue, "Claim 23 漏掉限定"]
+    review["issue_claim_ids"] = [1, 23]
+    review["verification_summary"] = {"version": 1, "pending_ids": [*range(1, 8), 23], "findings": []}
+    original_proof = list(review["verified_claim_support"])
+    repair = plan_claim_revision(state, draft, review)
+    assert list(repair.spans) == [23] and repair.deferred_claim_ids == (1,)
+    assert 8 in repair.blocked_claim_ids and 8 not in repair.spans
+    assert [row["claim_id"] for row in repair.verified] == list(range(9, 23))
+    assert can_verify_revision(state, draft, review, repair)
+    # Eight declared pending positions plus the unowned related position need two batches.
+    assert reservation(review)["pending_batches"] == 2
+    assert review["verified_claim_support"] == original_proof
+
+
 def test_unknown_conditions_need_time_but_saved_conditions_do_not():
     state, draft, review, repair = budget_case(remaining=100)
     context = state["_report_review_context"]

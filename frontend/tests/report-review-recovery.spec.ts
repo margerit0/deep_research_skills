@@ -5,7 +5,12 @@ import { applySnapshot } from '../src/data/live'
 import { decorateReviewedReport } from '../src/data/reviewedReport'
 import { confirmResearchReports, reportVerification } from '../src/data/reportDelivery'
 import { reportScope, mergeReportEvents } from '../src/data/reportEvents'
-import { graphValuesSchema, liveResearchSchema, reportReviewSchema } from '../src/data/liveSchema'
+import {
+  graphValuesSchema,
+  liveResearchSchema,
+  reportReviewSchema,
+  reportReviewResultSchema,
+} from '../src/data/liveSchema'
 import type {
   LiveResearch,
   LiveThread,
@@ -291,6 +296,33 @@ test('delivery data: a summary cannot declare a locally blocked item verified', 
   expect(verification.verifiedIds).toBeUndefined()
   expect(verification.findings[0]).toMatchObject({ claimId: 2, message: '该项存在严重引用问题。' })
 })
+
+for (const [name, diagnostics] of [
+  ['valid', { deferred_revision_claim_ids: [1], deferred_revision_issue_indexes: [0] }],
+  [
+    'malformed',
+    { deferred_revision_claim_ids: [999], deferred_revision_issue_indexes: ['old-parent'] },
+  ],
+] as const) {
+  test(`delivery data: parent revision diagnostics preserve current pending findings ${name}`, async () => {
+    const fixture = deliveryFixture(3, [2])
+    const review = reportReviewResultSchema.parse({
+      ...fixture.research.reportReviewResult,
+      revision_of_report_sha256: digest('Different parent report'),
+      repaired_claim_ids: [1],
+      ...diagnostics,
+    })
+    fixture.research.reportReviewResult = review
+    fixture.research.reportReviews = [review]
+    const [report] = await confirmResearchReports(fixture.research, fixture.thread)
+    const verification = await reportVerification(report, [fixture.source], fixture.research)
+    expect(verification.verifiedIds).toEqual([1, 3])
+    expect(verification.pendingIds).toEqual([2])
+    expect(verification.findings).toEqual([
+      expect.objectContaining({ claimId: 2, message: '第 2 项的引用尚待核实。' }),
+    ])
+  })
+}
 
 test('delivery data: empty legacy proof plus only global findings hides unknown counts', async () => {
   const fixture = deliveryFixture(3, [2])

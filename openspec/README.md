@@ -10,7 +10,7 @@
 | [研究委派与独立 Worker](specs/task-coordination/spec.md) | `task-coordination` | [test_full_workflow.py](../tests/test_full_workflow.py)、[test_research_worker_queue.py](../tests/test_research_worker_queue.py)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
 | [幂等受理与执行恢复](specs/submission-recovery/spec.md) | `submission-recovery` | [test_submission_journal.py](../tests/test_submission_journal.py)、[test_atlas_native_checkpoints.py](../tests/test_atlas_native_checkpoints.py)、[live-submissions.spec.ts](../frontend/tests/live-submissions.spec.ts)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
 | [实时进度与事件回放](specs/event-replay/spec.md) | `event-replay` | [test_event_journal.py](../tests/test_event_journal.py)、[test_report_streaming.py](../tests/test_report_streaming.py)、[live-events.spec.ts](../frontend/tests/live-events.spec.ts)、[live-report.spec.ts](../frontend/tests/live-report.spec.ts) |
-| [报告核验与补证](specs/report-review/spec.md) | `report-review` | [test_report_review.py](../tests/test_report_review.py)、[test_report_review_support.py](../tests/test_report_review_support.py)、[test_submission_journal.py](../tests/test_submission_journal.py)、[test_full_workflow.py](../tests/test_full_workflow.py) |
+| [报告核验与补证](specs/report-review/spec.md) | `report-review` | [test_report_review.py](../tests/test_report_review.py)、[test_report_review_support.py](../tests/test_report_review_support.py)、[test_report_repair.py](../tests/test_report_repair.py)、[test_report_presentation_protocol.py](../tests/test_report_presentation_protocol.py)、[test_submission_journal.py](../tests/test_submission_journal.py)、[test_full_workflow.py](../tests/test_full_workflow.py) |
 | [流程编辑与版本管理](specs/workflow-management/spec.md) | `workflow-management` | [test_workflow_definition.py](../tests/test_workflow_definition.py)、[test_workflow_store.py](../tests/test_workflow_store.py)、[workflow-contract.spec.ts](../frontend/tests/workflow-contract.spec.ts)、[workflow-editor.spec.ts](../frontend/tests/workflow-editor.spec.ts) |
 | [发布流程执行与绑定](specs/workflow-execution/spec.md) | `workflow-execution` | [test_workflow_execution.py](../tests/test_workflow_execution.py)、[test_workflow_factory.py](../tests/test_workflow_factory.py)、[workflow-execution.spec.ts](../frontend/tests/workflow-execution.spec.ts) |
 | [分层评估与结果回读](specs/evaluation/spec.md) | `evaluation` | [run_scoping_eval.py](../scripts/scoping/run_scoping_eval.py)、[fetch_last_eval.py](../scripts/scoping/fetch_last_eval.py)、[test_eval_retry.py](../tests/test_eval_retry.py) |
@@ -19,6 +19,8 @@
 大体积本地历史保存与切换另见 [workspace-storage.spec.ts](../frontend/tests/workspace-storage.spec.ts) 和 [history-performance.spec.ts](../frontend/tests/history-performance.spec.ts)；长报告按需展示见 [report-card.spec.ts](../frontend/tests/report-card.spec.ts)。它们分别核对提交恢复与研究会话规范。
 
 完整报告提前交付、核验标记与带提示导出见 [report-delivery.spec.ts](../frontend/tests/report-delivery.spec.ts)，历史候选稿及逐项证明恢复见 [report-review-recovery.spec.ts](../frontend/tests/report-review-recovery.spec.ts)。后端的裁剪前核验摘要见 [test_review_batches.py](../tests/test_review_batches.py) 和 [test_report_revision_gates.py](../tests/test_report_revision_gates.py)。操作说明见 [报告阅读与证据核验](../frontend/docs/report-delivery.md)。
+
+作者推断说明和混合问题的部分局部修订见 [作者说明与局部修订验收](../docs/report-revision-progress-verification.md)，包括双步骤说明确认、暂缓项保留、完整阻断证明禁复用及原107项报告的只读回归。
 
 节点「已用时」悬停详情、独立调用耗时与恢复统计见 [node-timing.spec.ts](../frontend/tests/node-timing.spec.ts)，对应实时进度与事件回放规范；使用方法见 [节点用时详情](../frontend/docs/node-timing.md)。
 
