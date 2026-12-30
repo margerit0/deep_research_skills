@@ -2,11 +2,55 @@
 
 ## 报告交付策略版本 2
 
-`GET /atlas/config` 返回 `report_policy_version: 2`，新提交应在请求顶层发送 `report_policy_version: 2`。服务端把该字段写入不可变受理配置，未知版本直接拒绝。省略字段的旧客户端继续沿用旧快照和旧审核契约，不会被静默升级。
+`GET /atlas/config` 返回 `report_policy_version: 2`，新研究在提交顶层发送同名字段，服务端将其固定在不可变受理配置中。未知版本拒绝。省略字段的旧客户端保留原快照和原严格审核契约；已绑定发布流程继续受原绑定约束。
 
-版本 2 的首稿在完整正文写入报告版本后立即交付。随后只发起一次整体轻量审阅，结果独立显示为 `review_strategy: "light"`，可包含 `light_issues`、`warnings` 和 `suggestions`。轻量审阅不产生逐条证明、严格发布门槛、补查或自动修订，审阅失败也不撤回已保存正文。研究范围限制继续单独展示，不能被审阅结果覆盖。
+旧稿由新工作台读取时，使用 `GET /atlas/threads/{thread_id}/submissions/{turn_id}?report_policy_version=2` 声明读者能力。它只选择本次回执的报告操作协议，不改写该研究的 `configuration`、预算、费率、已受理命令或原始审核。无 query 的旧读者保持旧恢复边界，不能获得仅对新版读者开放的报告动作；未知 query 版本返回 400 `report_policy_version_unsupported`。补答不能用提交字段将旧研究改为策略 2。
 
-版本 2 的 `recovery` 回执只允许 `retry_report_review` 或 `revise_report`。前者只重审已保存同稿，后者只执行一次整稿写作并对新稿执行一次整体轻量复查。恢复 POST 必须携带与回执一致的 `report_policy_version: 2`、`report_action` 和 `report_sha256`，重复请求沿同一受理身份对账。历史报告、父稿摘要、来源真实性、预算和权限校验继续适用。
+版本 2 在写作结束摘要、正文连续性和归属可验证后，先持久保存完整报告版本，再发出一次整体轻量审阅。回执在节点终态前也可提供可信的 `report_versions[].text`；重启或事件过期时从已保存交付记录回读。`final_report` 和 `report_research_id` 不承担轻量稿的正式发布语义，可能为空，客户端应按完整版本阅读与导出。审阅异常只更新本次结果，不撤回正文。研究覆盖、执行失败和真实局限单独展示。
+
+每稿的独立 `report_review_summary` 为 `{version:2,status,report_sha256,writing_attempt_id,review_attempt_id,issues?,reason?}`，可出现在该稿及其 `review` 中。`status` 为 `pending | running | completed | unavailable`；完整结果必须有合法 `issues` 列表和同稿非空身份。每项包含 `category: coverage | fact | logic | citation | quality`、`severity: important | general | suggestion`、`problem`、`suggestion`、可选章节或整稿 `location` 与合法 `source_refs`。缺少可选位置可降级为整稿提示，来源编号按本稿来源关系解释，不按材料目录顺序猜测。
+
+只有合法的完成态空列表表示本次审阅未发现明显问题。缺列表、截断、损坏或跨稿归属为不可用，不显示零问题。独立摘要优先于旧意见，损坏时不能回退借用旧结果。可信旧 `review_strategy: light` 的 `light_issues` 仍可读取；没有真实独立审阅身份时不包装成独立摘要、不补造尝试。轻量记录中的旧 `passed=true`、`verification_summary`、`verification_passed` 保留原因、正式正文字段及空的 `revision_advice` 均不能表示严格通过、发布或授予操作权。原严格稿保留其原有证明和发布含义。
+
+### 读者协商与报告操作
+
+当前策略 2 的通常回执根据当前稿返回 `retry_report_review` 或 `revise_report`。原授权边界返回 `add_report_evidence` 时才可补证；客户端不能自行更换动作或以缺证建议扩大来源许可。可执行报告回执包含 `recovery.allowed/reason/node/checkpoint_id/report_sha256/report_policy_version/report_action`，并将 `report_selection.action_report_sha256` 绑定同一稿件。只读版本列表本身不授予操作权，未允许时操作稿摘要为 `null`。
+
+点击前刷新同一提交的回执，比对当前稿、动作、父运行和检查点；展示操作范围及可能产生的模型或读取费用。向原提交的 `/recoveries/{attempt_id}` POST，并先持久保存新的 attempt UUID 和完整请求：
+
+| 请求字段 | 来源与校验 |
+| --- | --- |
+| `research_id` | 原提交的研究身份 |
+| `parent_run_id` | 刷新后回执的当前运行 |
+| `checkpoint_id` | 回执允许的精确检查点 |
+| `report_sha256` | 与所见可操作稿及回执一致的正文摘要 |
+| `report_policy_version` | 新报告操作明确为 `2` |
+| `report_action` | 与 `recovery.reason/report_action` 一致 |
+| `report_source_url` | 仅允许补证时提供指定的合规页面 |
+
+`report_source_url` 不属于重审或修订。缺少必需补证页面或带入多余页面返回 400；来源越界、已在存档或无法读取保持原边界，不能自动换页或搜索。非报告恢复不携带 `report_sha256/report_policy_version/report_action/report_source_url`；继续已受理报告命令的通用 `resume` 由服务端继承原动作和策略，不根据后来意见升级为修订。
+
+事务受理及派发前均重新检查原执行终态、任务结算、配置、材料、授权、正文归属和剩余额度。父运行、检查点或稿件变化分别拒绝；相同 attempt 改变动作、来源、策略或其他已绑定字段返回冲突。同身份重复和响应丢失沿同一次操作对账；已发且结果未知先确认原回执，不建立新命令重发。确知失败后的获准同稿重审使用新 attempt 和独立审阅身份，不把旧失败缓存作为新结果。原受理配置和研究预算不重置，旧在途严格命令继续执行原协议。
+
+### 单次调用与版本选择
+
+首次传输正常且完整输入可容纳时，报告阶段使用以下边界；检索阶段已有调用不包含在表内，原首稿的既有传输重试须单独记录。
+
+| 本次报告操作 | 写作 | 整体审阅或复查 | 旧逐项审核 | 新搜索、摘要、压缩 |
+| --- | ---: | ---: | ---: | ---: |
+| 新轻量首稿 | 1 | 1 | 0 | 0 |
+| 显式修订得到完整不同稿 | 1 | 1 | 0 | 0 |
+| 相同正文或未形成完整新稿 | ≤1 | 0 | 0 | 0 |
+| 获准同稿重审 | 0 | ≤1 | 0 | 0 |
+| 只读、过期、已受理重放或未知结果对账 | 0 | 0 | 0 | 0 |
+
+原授权允许的轻量补证仅读取指定合规页面，写作为 0，同稿审阅至多 1 次。整体轻量审阅和复查禁用 SDK 及 `RunnableRetry` 的隐式重发，单请求最多 300 秒；超时、格式失败和截断均停止，不拆批、纠正格式或回退旧审核。取消前已观测的用量仍保留。独立活动为 `operation=report_review`、`review.step=light_review`，关联本次审阅身份，不生成逐项通过计数。
+
+修订使用完整父稿、原始需求、同稿可用意见和相关同版来源。来源原文单次累计最多 48,000 个 Unicode 字符，跨消息或意见中的副本也计入；派生笔记仍遵守三档上限。重要意见的条件、例外与反例优先选段，存档不改变，不能仅传网址、引用未采用来源或重新检索。完整稿和最低必要输入放不下时保留父稿并停止该步。
+
+首份可信完整稿先作为默认阅读稿。只有完整不同稿复查完成、无重要意见、来源归属未退化且要求一致时才提升默认；重要意见、复查不可用或来源风险保留上一可验证默认稿并说明原因。新稿仍可单独阅读与带提示导出，相同正文不创建新版本或复查。`preferred_report_sha256`、`latest_report_sha256` 和 `action_report_sha256` 分别表示默认稿、最新尝试及可操作稿，不能互换；服务端默认变化不抢占用户已选阅读版本。一次操作结束后不因仍有意见或余额自动继续写作或审阅。
+
+后文关于逐项证明、严格通过、整轮审核扩容和两次局部写作的说明仅适用于原严格契约，不能作为策略 2 的隐含步骤或额度。
 
 ## 研究预算与用量
 
@@ -594,27 +638,29 @@ npm test -- tests/recovery-api.spec.ts --workers=1 --output test-results/recover
 
 ### 1B 受理与执行故障验收
 
-先显式启动专用前端，保留到测试结束（端口占用时换一组空闲端口）：
+由 Playwright 为本轮启动专用前端，不复用未知服务。端口占用时成对换为空闲端口；不要停止正常服务。先执行 A0 的受控代理负例，再运行需要的原生用例：
 
 ```powershell
 cd frontend
-$env:ATLAS_BACKEND_URL = 'http://127.0.0.1:2027'
-$env:NO_PROXY = '*'
-npm run dev -- --port 5177 --strictPort
-```
-
-另一个终端运行：
-
-```powershell
-cd frontend
+node --experimental-strip-types --test tests/isolationProxy.node.test.mjs
 $env:ATLAS_TEST_PORT = '5177'
 $env:ATLAS_SUBMISSION_API = '1'
 $env:ATLAS_SUBMISSION_PORT = '2027'
-$env:NO_PROXY = '*'
-npm test -- tests/submission-api.spec.ts --workers=1 --output test-results/submission-native
+$env:ATLAS_BACKEND_URL = 'http://127.0.0.1:2027'
+npm.cmd test -- tests/submission-api.spec.ts --workers=1 --grep '需要验证的用例' --output test-results/submission-native
 ```
 
-测试器通过 `tests/atlas_submission_server.py` 启动实际原生服务，每个用例使用 `.local/atlas-submission-api/case-*` 独立目录，明确启用持久化，不读取生产 `.env`。替身的模型 / 工具调用计数先同步提交 SQLite。测试拒绝占用的后端端口，核对每次进程身份，在指定受理 / 模型 / 工具内部立即强制退出，不等待十秒后台刷盘。
+测试器通过 `tests/atlas_submission_server.py` 启动实际原生服务，每个用例使用系统临时目录下新建的 `atlas-submission-*` 独立目录，明确启用持久化。启动器先剔除继承的供应商凭据、代理、追踪与存储配置，禁用 dotenv，将受理、配置、事件、报告事件、原生检查点及调用计数固定到本目录。原生前端显式使用 `envDir: false`，关闭 Vite 自定义配置返回后的自动环境文件加载，只采用本轮进程参数。网络审计在 DNS 或连接前拒绝外网和未登记本地目标；独立 Worker 只可访问本轮明确注册的本地替身端口。
+
+公共入口在首次业务写入前分别读取直连 `/atlas-fixture/identity` 和页面真实使用的 `/api/atlas-fixture/identity`，要求 `fixture_id`、当前 `instance_id`、`storage_id` 一致，且替身、受理契约、隔离存储、外发阻断与追踪关闭均可信。Vite 只代理启动参数的固定目标，通过本轮私有启动令牌激活当前实例；页面不能改变目标或声明测试权限。每次代理调用复验实例，每次后端写入再校验实例头。代理 404、身份缺失、错接、检查后切换或重启未接管均在受理、恢复及模型外发前拒绝。重启由同一用例重新核对并显式激活，其他用例不得接管记录。
+
+身份暂时无法读取时拒绝当次请求，后续仍须重新验证原实例。确证实例或存储变化时撤销激活，只有测试器通过私有启动令牌明确接管才能恢复。短暂失联不能使同一可信实例永久不可回读，也不能放开未经确认的请求。
+
+浏览器的正常页面通信只连接本轮回环服务。浏览器背景 HTTP 代理也固定为本轮前端，它拒绝绝对外部目标和 CONNECT；页面上下文拒绝其它来源的请求，避免继承个人代理或向外网发起隐式访问。仅关闭后台功能或设置 `NO_PROXY` 不能替代这个连接边界。
+
+替身模型 / 工具调用计数先同步提交 SQLite。测试在指定受理 / 模型 / 工具内部立即强制退出，不等待十秒后台刷盘。`native-evidence.json` 记录直连及实际代理的身份核对、替身计数、实例变化和真实外发零值；意外被阻断的连接也使正例失败，不能把缺少替身的路径记作通过。失败目录保留供复核，结束只释放本次创建的进程，浏览器历史由新上下文隔离。
+
+旧 `report native:` 兼容组明确使用未协商报告策略 2 的旧读者和原无预算配置，保留原断言；新版 H3/H4 使用新策略及标准预算独立验收。旧完整生成流若在进程终止前已连续保存正文片段，服务端在受理合法恢复、确认原生运行已中断和精确归属后，将未完成的旧发送结算为 `interrupted_report_stream`，保留已发送次数及未知用量。没有收到正文、存在完整稿、归属或存档不可信以及策略 2 的发送均不走该旧协议对账，不重发未知请求。
 
 8 项覆盖：响应丢失及完成 turn 重复请求 / 并发冲突；原生创建前与创建后但确认前退出；澄清、简报、写作中退出并从检查点继续；研究工具中退出与服务端会话丢失；恢复受理中再次退出。写作用例同时通过 Chrome 点击恢复、丢失恢复响应、刷新和窄屏截图。每项结束停止自己的进程，`native-evidence.json` 保存进程身份与调用数，原生 run 列表另在断言中核对。用例中的直接完整首问加一次恢复为 **2 个 run**，不要与“先澄清一次再回答”的普通两次提交混为一谈。
 

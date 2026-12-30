@@ -141,7 +141,7 @@ def test_receipt_does_not_seal_terminal_pending_writes(monkeypatch):
     monkeypatch.setattr(
         submission_api,
         "get_submission_journal",
-        lambda: SimpleNamespace(confirm_completed=confirm),
+        lambda: SimpleNamespace(confirm_completed=confirm, report_delivery=lambda record: {}),
     )
 
     assert asyncio.run(submission_api.receipt(conn, record))["status"] == "accepted"

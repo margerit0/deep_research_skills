@@ -5,8 +5,10 @@ import type {
   ReportReviewResult,
   ReportStream,
   ResearchSource,
+  LightReviewSummary,
 } from './liveSchema'
 import { reportDigest } from './reportDigest'
+import { lightReportSummary } from './lightReportReview'
 import { writingDrafts } from './reportEvents'
 import type { RevisionProgress } from './reportVersions'
 import {
@@ -130,6 +132,10 @@ export type ConfirmedReport = {
   revisionProgress?: RevisionProgress
   retentionReason?: string
   versionId?: string
+  reportPolicyVersion?: 2
+  reportReviewSummary?: LightReviewSummary
+  parentReportSha256?: string | null
+  sourceRisk?: boolean
 }
 export type VerificationFinding = {
   claimId: number
@@ -262,7 +268,18 @@ async function confirmOwnedReports(
       attempt_id:
         research.execution?.attempt_id ?? research.reportIdentity?.attemptId ?? turn.runId,
     })
-    reports.push({
+    const invalidHistory =
+      !!version.review_history?.length && version.review_history.at(-1) === undefined
+    const unconfirmedSummary =
+      !review && (invalidHistory || !!version.review) && version.report_review_summary
+        ? {
+            ...version.report_review_summary,
+            status: 'unavailable' as const,
+            issues: undefined,
+            reason: 'review_result_invalid' as const,
+          }
+        : version.report_review_summary
+    const report: ConfirmedReport = {
       text: version.text,
       reportSha256: version.report_sha256,
       runId: version.run_id,
@@ -274,7 +291,13 @@ async function confirmOwnedReports(
       versionId: version.version_id,
       revisionProgress: version.revision_progress ?? review?.revision_progress,
       retentionReason: version.retention_reason,
-    })
+      reportPolicyVersion: version.report_policy_version ?? research.config.report_policy_version,
+      reportReviewSummary: unconfirmedSummary,
+      parentReportSha256: version.parent_report_sha256,
+      sourceRisk: version.source_risk,
+    }
+    if (lightReportSummary(report)) report.revisionProgress = undefined
+    reports.push(report)
   }
   const hasVersionLedger = reports.length > 0
   if (research.report && validReportBody(research.report)) {
@@ -303,6 +326,7 @@ async function confirmOwnedReports(
     if (existing) {
       existing.published =
         published &&
+        !lightReportSummary(existing) &&
         !!identity &&
         existing.runId === identity.runId &&
         existing.turnId === identity.turnId &&
@@ -311,13 +335,17 @@ async function confirmOwnedReports(
     } else
       reports.push({
         text: research.report,
-        published,
+        published:
+          published &&
+          research.config.report_policy_version !== 2 &&
+          !(review && 'review_strategy' in review && review.review_strategy === 'light'),
         reportSha256: hash,
         runId: identity?.runId ?? turn.runId ?? '',
         turnId: identity?.turnId ?? turn.id,
         attemptId: identity?.attemptId,
         writingAttemptId: identity?.writingAttemptId ?? review?.writing_attempt_id ?? '',
         review,
+        reportPolicyVersion: research.config.report_policy_version,
       })
   }
   for (const stream of [...(research.reportStreams ?? [])].reverse()) {
@@ -352,19 +380,26 @@ async function confirmOwnedReports(
       if (terminal && latestReview && !matching && !hasVersionLedger) continue
       const draft = writingDrafts(stream).find((item) => item.id === candidate.writingAttemptId)
       if (draft?.failedAfterFinish && !matching) continue
-      if (
-        !reports.some(
-          (item) =>
-            item.writingAttemptId === candidate.writingAttemptId &&
-            item.reportSha256 === candidate.reportSha256,
-        )
-      )
+      if (!reports.some((item) => item.reportSha256 === candidate.reportSha256))
         reports.push({
           ...candidate,
           review: matching,
           revisionProgress: matching?.revision_progress,
+          reportPolicyVersion: research.config.report_policy_version,
         })
     }
+  }
+  const execution = research.execution
+  if (turn.submissionVersion === 1 && execution?.status === 'accepted') {
+    // The original managed reader confirms its current complete manuscript
+    // through the terminal receipt and checkpoint. Drafts remain in the stream.
+    return reports.filter(
+      (report) =>
+        !!lightReportSummary(report) ||
+        report.runId !== execution.run_id ||
+        report.turnId !== execution.turn_id ||
+        (report.attemptId ?? execution.attempt_id) !== execution.attempt_id,
+    )
   }
   return reports
 }
@@ -380,6 +415,7 @@ export async function reportVerification(
   sources?: ResearchSource[],
   research?: LiveResearch,
 ): Promise<ReportVerification> {
+  if (lightReportSummary(report)) return { findings: [] }
   const review = report.review
   if (
     !review ||

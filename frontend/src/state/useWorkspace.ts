@@ -27,7 +27,14 @@ export const STORAGE_KEY = WORKSPACE_STORAGE_KEY
 type Action =
   | { type: 'scope-draft'; turnId: string; selection: ScopeSelection }
   | { type: 'live-config'; selection: RunSelection }
-  | { type: 'report-select'; researchId: string; reportSha256: string }
+  | {
+      type: 'report-select'
+      researchId: string
+      reportSha256: string
+      automatic?: boolean
+      expectedRunId?: string
+      expectedPreferredReportSha256?: string
+    }
   | { type: 'config'; config: Partial<Config> }
   | { type: 'theme'; theme: Workspace['theme'] }
   | { type: 'draft'; text: string }
@@ -129,8 +136,21 @@ function reducer(state: Workspace, action: Action): Workspace {
     threads: state.threads.map((t) => (t.id === next.id ? next : t)),
   })
   switch (action.type) {
-    case 'report-select':
+    case 'report-select': {
       if (!thread.live || !/^[a-f0-9]{64}$/.test(action.reportSha256)) return state
+      const readingResearch = thread.live.researches.find(
+        (research) => research.id === action.researchId,
+      )
+      if (
+        action.automatic &&
+        (!readingResearch ||
+          readingResearch.status === 'running' ||
+          !!readingResearch.selectedReportSha256 ||
+          readingResearch.turns.at(-1)?.runId !== action.expectedRunId ||
+          readingResearch.reportSelection?.preferred_report_sha256 !==
+            action.expectedPreferredReportSha256)
+      )
+        return state
       return update({
         ...thread,
         live: {
@@ -142,6 +162,7 @@ function reducer(state: Workspace, action: Action): Workspace {
           ),
         },
       })
+    }
     case 'live-config':
       if (
         !thread.live ||

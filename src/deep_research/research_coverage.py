@@ -10,8 +10,9 @@ from copy import deepcopy
 import hashlib
 import json
 import re
+from urllib.parse import urlsplit
 
-from deep_research.accepted_research_scope import scope_for
+from deep_research.accepted_research_scope import scope_for, object_names
 from deep_research.research_requirements import allowed_sources, constraints_for, extract_urls, normalized_url
 from deep_research.source_evidence import research_evidence_inventory, task_material_record, validate_evidence_record
 
@@ -246,6 +247,9 @@ def _normalize(value, owner, direction_ids):
               "source_urls": urls, "support": _unique(support), **issues,
               "after": _strings(value.get("after", [])), "resolves": _strings(value.get("resolves", [])),
               "invalid_reasons": sorted(set(errors))}
+    signature = value.get("material_request_sha256")
+    if isinstance(signature, str) and re.fullmatch(r"[a-f0-9]{64}", signature):
+        result["material_request_sha256"] = signature
     result["observation_id"] = "observation-" + _digest(_canonical(result))[:24]
     return result
 
@@ -282,6 +286,97 @@ def _archives(state, owner):
             and not record["truncated"] and record["start"] == 0
             and record["end"] == record["body_characters"] and record["text"].strip()]
     return urls, materials, full
+
+
+def visible_materials(state):
+    """Build a deterministic view whose IDs bind only visible same-version text."""
+    owner = state.get("active_research_id") or state.get("research_id") or ""
+    _, _, archives = _archives(state, owner or None)
+    values = {}
+    for record, task in archives:
+        if _directory(record):
+            continue
+        body = record["text"]
+        if len(body) <= 1200:
+            spans = [(0, len(body))]
+        else:
+            # Local selection keeps substantive conditions and exceptions; it
+            # never invokes a model or replaces the full source archive.
+            matches = list(re.finditer(r"(?m)^.*(?:仅|条件|例外|不支持|unless|except|only|supports|require).*$", body, re.I))
+            spans = [(max(0, match.start() - 160), min(len(body), match.start() + 1040)) for match in matches[:3]]
+            if not spans:
+                spans = [(0, min(1000, len(body)))]
+        for start, end in spans:
+            excerpt = body[start:end]
+            if not excerpt.strip():
+                continue
+            ref = {"url": normalized_url(record["url"]), "body_sha256": record["body_sha256"],
+                   "start": start, "end": end, "text_sha256": _digest(excerpt)}
+            identity = "material-" + _digest(_canonical([owner, ref]))[:16]
+            entry = values.setdefault(identity, {"id": identity, "url": ref["url"], "title": record.get("title", ""),
+                                                "text": excerpt, "reference": ref, "task_ids": []})
+            if task and task.get("task_id") and task["task_id"] not in entry["task_ids"]:
+                entry["task_ids"].append(task["task_id"])
+    from deep_research.research_budget import policy_for
+    policy = policy_for(state)
+    limit = min(1800, policy["supervisor_context_chars"] // 6) if policy else 1800
+    selected, used = [], 0
+    for key in sorted(values):
+        row = values[key]
+        row["text"] = row["text"][:480]
+        row["reference"].update(end=row["reference"]["start"] + len(row["text"]),
+                                text_sha256=_digest(row["text"]))
+        size = len(_canonical({k: row[k] for k in ("id", "url", "title", "text")}))
+        if used + size + 1 > limit:
+            continue
+        selected.append(row)
+        used += size + 1
+    return selected
+
+
+def _bind_visible_findings(state, findings, requirements):
+    if (state.get("effective_config") or {}).get("report_policy_version") != 2:
+        return findings
+    catalog = {row["id"]: row for row in visible_materials(state)}
+    requirement_table = {row["id"]: row for row in requirements}
+    bound = []
+    for raw in findings:
+        value = deepcopy(_plain(raw))
+        if not isinstance(value, dict):
+            bound.append(value)
+            continue
+        raw_support = value.get("support", [])
+        uses_short_refs = any(isinstance(ref, str) for item in (raw_support if isinstance(raw_support, list) else [])
+                              if isinstance(item, dict) and isinstance(item.get("evidence"), list)
+                              for ref in item["evidence"])
+        if uses_short_refs:
+            signature = _digest(_canonical(value))
+            saved = next((row for row in (state.get("research_coverage") or {}).get("observations", [])
+                          if isinstance(row, dict) and row.get("material_request_sha256") == signature), None)
+            if saved:
+                # Resolve an old short-ID request only against the first
+                # visible snapshot, even after new sources arrive on replay.
+                bound.append(deepcopy(saved))
+                continue
+            value["material_request_sha256"] = signature
+        requirement = requirement_table.get(value.get("direction_id"), {})
+        dimensions = requirement.get("dimensions") or [requirement.get("text", "")]
+        if not value.get("decision_id") and value.get("judgment"):
+            value["decision_id"] = "decision-" + _digest(_canonical(value))[:24]
+        support = value.get("support", [])
+        for item in support if isinstance(support, list) else []:
+            if not isinstance(item, dict):
+                continue
+            if item.get("dimension_id"):
+                item["dimension"] = requirement.get("dimension_ids", {}).get(item["dimension_id"], "")
+            elif not item.get("dimension") and len(dimensions) == 1:
+                item["dimension"] = dimensions[0]
+            refs = item.get("evidence", [])
+            if isinstance(refs, list):
+                item["evidence"] = [deepcopy(catalog[ref]["reference"]) if isinstance(ref, str) and ref in catalog
+                                    else {} if isinstance(ref, str) else ref for ref in refs]
+        bound.append(value)
+    return bound
 
 
 def _contains(text, term):
@@ -331,9 +426,19 @@ def _reference(ref, object_id, objects, archives, excluded, excluded_names=()):
                 continue
             locator = {normalized_url(value) for value in obj.get("urls", [])}
             title = record.get("title", "")
-            named = _contains(record["text"][start:end], obj.get("name", "")) or (
-                _contains(title, obj.get("name", ""))
-                and not any(_contains(title, name) for name in excluded_names))
+            named = (_contains(record["text"][start:end], obj.get("name", ""))
+                     and not any(_contains(title, name) for name in excluded_names))
+            if not named:
+                context = record["text"][:1200]
+                parsed = urlsplit(url)
+                origins = [urlsplit(value) for value in locator if value]
+                same_origin = any(parsed.hostname == origin.hostname and (
+                    parsed.hostname not in {"github.com", "gitlab.com"} or
+                    parsed.path.strip("/").split("/")[:2] == origin.path.strip("/").split("/")[:2])
+                    for origin in origins)
+                named = bool(same_origin and any(_contains(title, name) and _contains(context, name)
+                             for name in object_names(obj)) and not any(_contains(title + "\n" + context, name)
+                             for name in excluded_names))
             # A legal task/direction assignment cannot change the identity of
             # an unrelated or separately named project's page.
             if url not in locator and not named:
@@ -347,7 +452,7 @@ def _required_pairs(requirement):
     objects = requirement.get("object_ids") or [None]
     dimensions = requirement.get("dimensions") or [requirement.get("text", "")]
     mapped = requirement.get("object_dimensions")
-    if isinstance(mapped, dict):
+    if isinstance(mapped, dict) and objects != [None]:
         return {(object_id, dimension)
                 for object_id, values in mapped.items()
                 if object_id in objects
@@ -355,12 +460,19 @@ def _required_pairs(requirement):
     return {(obj, dimension) for obj in objects for dimension in dimensions}
 
 
+def _support_identity(item):
+    return _digest(_canonical({key: item.get(key) for key in ("object_id", "dimension", "judgment", "evidence")}))
+
+
 def _evaluate(observation, pairs, objects, archives, excluded, materials, *, require_observed=False,
               excluded_names=()):
     support, invalid = [], bool(observation["invalid_reasons"])
     if any(url not in materials for url in observation["source_urls"]):
         invalid = True
+    globally_invalid = invalid
     for item in observation["support"]:
+        if require_observed and "observed_support" in observation and _support_identity(item) not in observation["observed_support"]:
+            continue
         if ((item["object_id"], item["dimension"]) not in pairs or not item["judgment"]
                 or _UNKNOWN.search(item["judgment"]) or not item["evidence"]):
             invalid = True
@@ -372,7 +484,7 @@ def _evaluate(observation, pairs, objects, archives, excluded, materials, *, req
             continue
         support.append({**item, "evidence": _unique(references), "decision_id": observation["decision_id"]})
     judged = bool(observation["decision_id"] and observation["judgment"]
-                  and not _UNKNOWN.search(observation["judgment"]) and support and not invalid)
+                  and not _UNKNOWN.search(observation["judgment"]) and support and not globally_invalid)
     if require_observed:
         judged = judged and observation.get("evidence_observed") is True
     return {"observation": observation, "support": _unique(support), "judged": judged,
@@ -546,7 +658,7 @@ def rebuild_coverage(state, findings, requirements, required_pages):
     missing_pages = sorted(set(required_pages) - full_urls)
     old = state.get("research_coverage")
     old = old if isinstance(old, dict) else {}
-    incoming = list(findings or [])
+    incoming = list(_bind_visible_findings(state, findings or [], requirements))
     saved_observations = []
     snapshots = _saved_coverages(state, owner)
     for snapshot in snapshots:
@@ -573,6 +685,11 @@ def rebuild_coverage(state, findings, requirements, required_pages):
                     and value.get("observation_id") == observation["observation_id"])
         previous = observations_by_id.get(observation["observation_id"])
         observation["evidence_observed"] = observed and (previous is None or previous["evidence_observed"])
+        if isinstance(value.get("observed_support"), list):
+            support_ids = [item for item in value["observed_support"] if isinstance(item, str) and re.fullmatch(r"[a-f0-9]{64}", item)]
+            if previous is not None and "observed_support" in previous:
+                support_ids = sorted(set(support_ids) & set(previous["observed_support"]))
+            observation["observed_support"] = support_ids
         observations_by_id[observation["observation_id"]] = observation
     for value in incoming:
         observation = _normalize(value, owner, ids)
@@ -585,6 +702,7 @@ def rebuild_coverage(state, findings, requirements, required_pages):
         # A later capture or duplicate delivery cannot validate a premature
         # judgment; a later independent decision may assess the new material.
         observation["evidence_observed"] = evaluated["judged"]
+        observation["observed_support"] = sorted({_support_identity(item) for item in evaluated["support"]})
         observations_by_id[observation["observation_id"]] = observation
     observations = _unique(observations_by_id.values())
     saved_by_id = {}

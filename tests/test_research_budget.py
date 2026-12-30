@@ -204,6 +204,14 @@ def accepted_coverage_state():
                  research_constraints=constraints, sources=fixture["pages"],
                  source_evidence=fixture["pages"], task_records=fixture["tasks"],
                  effective_config=budgeted_state()["effective_config"])
+    # The strict compatibility case reads an explicitly stored two-dimension
+    # snapshot. Reconstructing it from today's natural-language projection
+    # would test a different protocol and silently remove the second dimension.
+    from copy import deepcopy
+    state["coverage_requirements"] = deepcopy(constraints["accepted_scope"]["directions"])
+    main = state["coverage_requirements"][0]
+    main["dimensions"] = ["定位", "运行形态"]
+    main["object_dimensions"] = {key: main["dimensions"] for key in main["object_ids"]}
     return state
 
 
@@ -322,7 +330,7 @@ def test_followup_checks_concrete_gap_before_actual_search(tmp_path, monkeypatch
     assert len(sent) == (1 if reason == "valid" else 0)
     assert usage["new_queries"] == (1 if reason == "valid" else 0)
     assert usage["model_requests"] == 0
-    assert status == ("completed" if reason == "valid" else "failed")
+    assert status == ("completed" if reason == "valid" else "rejected")
     if reason != "valid":
         researcher.assert_not_awaited()
 

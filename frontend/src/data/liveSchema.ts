@@ -246,6 +246,8 @@ export const reportReviewSchema = z
     ...verificationMetadata,
     status: z.literal('completed'),
     passed: z.literal(true),
+    review_strategy: z.never().optional(),
+    report_review_summary: z.never().optional(),
     writing_attempt_id: z.string().min(1),
     report_sha256: digestSchema,
     claim_parser_version: z.number().int().positive().optional(),
@@ -310,29 +312,86 @@ export const reportReviewSchema = z
     }
   })
 export type ReportReview = z.infer<typeof reportReviewSchema>
-const lightReportReviewSchema = z.object({
-  ...reviewFeedback,
-  ...verificationMetadata,
-  status: z.literal('completed'),
-  passed: z.literal(true),
-  review_strategy: z.literal('light'),
-  writing_attempt_id: z.string().min(1),
-  report_sha256: digestSchema,
-  issues: z.array(z.string()).max(0),
-  light_issues: z.array(z.object({
-    category: z.enum(['coverage', 'fact', 'logic', 'citation', 'quality']),
-    severity: z.enum(['important', 'general', 'suggestion']),
-    problem: z.string().min(1),
-    suggestion: z.string().min(1),
-    location: z.string().min(1),
-    source_refs: z.array(z.number().int().positive()).max(8),
-  })).max(20).optional(),
+export const lightReviewIssueSchema = z.object({
+  category: z.enum(['coverage', 'fact', 'logic', 'citation', 'quality']),
+  severity: z.enum(['important', 'general', 'suggestion']),
+  problem: z.string().trim().min(1).max(2000),
+  suggestion: z.string().trim().min(1).max(2000),
+  location: z.string().max(1000).optional().catch(undefined),
+  source_refs: z.array(z.number().int().positive()).max(8).optional().catch(undefined),
 })
+export const lightReviewSummarySchema = z
+  .object({
+    version: z.literal(2),
+    status: z.enum(['pending', 'running', 'completed', 'unavailable']),
+    report_sha256: digestSchema,
+    writing_attempt_id: z
+      .string()
+      .min(1)
+      .refine((value) => !!value.trim()),
+    review_attempt_id: z
+      .string()
+      .min(1)
+      .refine((value) => !!value.trim()),
+    issues: z.array(lightReviewIssueSchema).max(200).optional(),
+    reason: z
+      .enum(['review_ownership_unavailable', 'review_result_invalid', 'review_unavailable'])
+      .optional()
+      .catch(undefined),
+  })
+  .superRefine((summary, ctx) => {
+    if (summary.status === 'completed' && summary.issues === undefined)
+      ctx.addIssue({ code: 'custom', message: '审阅意见列表缺失' })
+  })
+export type LightReviewSummary = z.infer<typeof lightReviewSummarySchema>
+const lightReportReviewSchema = z
+  .object({
+    ...reviewFeedback,
+    ...verificationMetadata,
+    status: z.literal('completed'),
+    passed: z
+      .unknown()
+      .optional()
+      .transform(() => undefined),
+    review_strategy: z.literal('light').optional(),
+    review_attempt_id: z.string().optional().catch(undefined),
+    writing_attempt_id: z.string().min(1),
+    report_sha256: digestSchema,
+    issues: z.array(z.string()).optional().catch(undefined),
+    light_issues: z.array(lightReviewIssueSchema).max(200).optional(),
+    report_review_summary: lightReviewSummarySchema.optional(),
+  })
+  .superRefine((review, ctx) => {
+    const summary = review.report_review_summary
+    if (
+      (!summary && review.review_strategy !== 'light') ||
+      (summary
+        ? summary.status !== 'completed' ||
+          summary.report_sha256 !== review.report_sha256 ||
+          summary.writing_attempt_id !== review.writing_attempt_id
+        : review.light_issues === undefined)
+    )
+      ctx.addIssue({ code: 'custom', message: '审阅结果与本稿不一致' })
+  })
+  .transform((review) => ({
+    ...review,
+    review_strategy: 'light' as const,
+    issues: [],
+    revision_advice: undefined,
+    revision_progress: undefined,
+    verification_summary: undefined,
+    claim_locations: undefined,
+    verified_claim_support: undefined,
+    rejected_source_support: undefined,
+    repaired_claim_ids: undefined,
+    reused_claim_ids: undefined,
+  }))
 export type LightReportReview = z.infer<typeof lightReportReviewSchema>
 const reportReviewUnavailableSchema = z.object({
   ...reviewIdentity,
   status: z.literal('unavailable'),
   review_strategy: z.literal('light').optional(),
+  report_review_summary: lightReviewSummarySchema.optional().catch(undefined),
   revision_advice: revisionAdviceSchema.optional().catch(undefined),
   revision_progress: revisionProgressSchema.optional().catch(undefined),
   writing_attempt_id: z.string().min(1),
@@ -369,6 +428,46 @@ const reportReviewUnavailableSchema = z.object({
     .optional()
     .catch(undefined),
 })
+const unavailableLightReportSchema = z
+  .object({
+    ...verificationMetadata,
+    status: z.unknown().optional(),
+    review_strategy: z.literal('light').optional(),
+    review_attempt_id: z.string().optional().catch(undefined),
+    writing_attempt_id: z.string().min(1),
+    report_sha256: digestSchema,
+    report_review_summary: z.unknown().optional(),
+  })
+  .refine(
+    (review) => review.review_strategy === 'light' || review.report_review_summary !== undefined,
+  )
+  .transform((review) => {
+    const parsed = lightReviewSummarySchema.safeParse(review.report_review_summary)
+    const summary: LightReviewSummary | undefined =
+      review.report_review_summary === undefined
+        ? undefined
+        : parsed.success && parsed.data.status === review.status
+          ? parsed.data
+          : {
+              version: 2,
+              status: 'unavailable',
+              report_sha256: review.report_sha256,
+              writing_attempt_id: review.writing_attempt_id,
+              review_attempt_id: parsed.success ? parsed.data.review_attempt_id : '',
+              reason: 'review_result_invalid',
+            }
+    return {
+      ...review,
+      status: 'unavailable' as const,
+      review_strategy: 'light' as const,
+      report_review_summary: summary,
+      passed: undefined,
+      revision_advice: undefined,
+      revision_progress: undefined,
+      error_type: 'ReportReviewFormatError' as const,
+      diagnostics: undefined,
+    }
+  })
 const invalidReportReviewIdentitySchema = z.object({
   ...reviewIdentity,
   writing_attempt_id: z.string().min(1),
@@ -394,6 +493,8 @@ const invalidOwnedReportReviewSchema = invalidReportReviewIdentitySchema
 export const reportReviewResultSchema = z
   .union([
     lightReportReviewSchema,
+    reportReviewUnavailableSchema,
+    unavailableLightReportSchema,
     reportReviewSchema,
     z.object({
       ...reviewFeedback,
@@ -429,7 +530,6 @@ export const reportReviewResultSchema = z
       report_sha256: digestSchema,
       issues: z.array(z.string()).min(1).max(12),
     }),
-    reportReviewUnavailableSchema,
     // An invalid latest decision with a recognizable owner must keep that slot.
     invalidOwnedReportReviewSchema,
   ])
@@ -441,7 +541,13 @@ export const reportReviewResultSchema = z
       : review,
   )
 export type ReportReviewResult = z.infer<typeof reportReviewResultSchema>
-export const reportVersionSchema = z.object({
+const reportReviewResultsSchema = z.array(z.unknown()).transform((reviews) =>
+  reviews.map((review) => {
+    const parsed = reportReviewResultSchema.safeParse(review)
+    return parsed.success ? parsed.data : undefined
+  }),
+)
+const reportVersionFieldsSchema = z.object({
   version_id: digestSchema,
   report_sha256: digestSchema,
   parent_report_sha256: digestSchema.nullable(),
@@ -453,9 +559,34 @@ export const reportVersionSchema = z.object({
   complete: z.literal(true),
   text: z.string().min(1).max(1000000),
   review: reportReviewResultSchema.optional().catch(undefined),
+  report_policy_version: z.literal(2).optional().catch(undefined),
+  report_review_summary: z.unknown().optional(),
+  review_history: reportReviewResultsSchema.optional().catch(undefined),
+  source_risk: z.boolean().optional().catch(undefined),
   revision_progress: revisionProgressSchema.optional().catch(undefined),
   retention_reason: z.string().optional(),
 })
+function normalizeVersionSummary<
+  T extends { report_review_summary?: unknown; report_sha256: string; writing_attempt_id: string },
+>(version: T): Omit<T, 'report_review_summary'> & { report_review_summary?: LightReviewSummary } {
+  const parsed = lightReviewSummarySchema.safeParse(version.report_review_summary)
+  const summary: LightReviewSummary | undefined =
+    version.report_review_summary === undefined
+      ? undefined
+      : parsed.success
+        ? parsed.data
+        : {
+            version: 2,
+            status: 'unavailable',
+            report_sha256: version.report_sha256,
+            writing_attempt_id: version.writing_attempt_id,
+            review_attempt_id: '',
+            reason: 'review_result_invalid',
+          }
+  const { report_review_summary: _raw, ...owned } = version
+  return { ...owned, ...(summary ? { report_review_summary: summary } : {}) }
+}
+export const reportVersionSchema = reportVersionFieldsSchema.transform(normalizeVersionSummary)
 const reportVersionsSchema = z.array(z.unknown()).transform((versions) =>
   versions.flatMap((version) => {
     const parsed = reportVersionSchema.safeParse(version)
@@ -463,7 +594,9 @@ const reportVersionsSchema = z.array(z.unknown()).transform((versions) =>
   }),
 )
 // Native checkpoints retain manuscript identities while the managed archive owns bodies.
-const reportVersionReferenceSchema = reportVersionSchema.partial({ text: true })
+const reportVersionReferenceSchema = reportVersionFieldsSchema
+  .partial({ text: true })
+  .transform(normalizeVersionSummary)
 const reportVersionReferencesSchema = z.array(z.unknown()).transform((versions) =>
   versions.flatMap((version) => {
     const parsed = reportVersionReferenceSchema.safeParse(version)
@@ -705,6 +838,10 @@ export const submissionReceiptSchema = z.object({
     allowed: z.boolean(),
     reason: z.string(),
     report_sha256: digestSchema.optional().catch(undefined),
+    report_policy_version: z.literal(2).optional(),
+    report_action: z
+      .enum(['revise_report', 'retry_report_review', 'add_report_evidence'])
+      .optional(),
     checkpoint_id: z.string().optional(),
     node: z
       .enum([
@@ -742,11 +879,13 @@ export const turnSchema = z.object({
       reportSourceUrl: z.string().optional(),
       reportSha256: digestSchema.optional(),
       reportAction: z.string().optional(),
+      reportPolicyVersion: z.literal(2).optional(),
     })
     .optional(),
   transport: z.enum(['sending', 'accepted', 'uncertain', 'rejected']),
 })
 export const liveResearchSchema = z.object({
+  reportReaderPolicyVersion: z.literal(2).optional(),
   id: z.string(),
   prompt: z.string(),
   createdAt: z.string(),
@@ -763,10 +902,7 @@ export const liveResearchSchema = z.object({
   report: z.string(),
   reportReview: reportReviewSchema.optional().catch(undefined),
   reportReviewResult: reportReviewResultSchema.optional().catch(undefined),
-  reportReviews: z
-    .array(reportReviewResultSchema.nullish().transform((review) => review ?? undefined))
-    .optional()
-    .catch(undefined),
+  reportReviews: reportReviewResultsSchema.optional().catch(undefined),
   reportVersions: reportVersionsSchema.optional().catch(undefined),
   reportSelection: reportSelectionSchema.optional().catch(undefined),
   selectedReportSha256: digestSchema.optional().catch(undefined),
@@ -826,18 +962,8 @@ export const graphValuesSchema = z.object({
   research_coverage: researchCoverageSchema.optional().catch(undefined),
   research_brief: z.string().nullish(),
   final_report: z.string().optional(),
-  report_reviews: z
-    .array(z.unknown())
-    .transform((reviews) =>
-      reviews.map((review) => {
-        const parsed = reportReviewResultSchema.safeParse(review)
-        // Keep the slot of an invalid last decision. Filtering it out would
-        // silently attach the preceding draft's decision to this terminal run.
-        return parsed.success ? parsed.data : undefined
-      }),
-    )
-    .optional()
-    .catch(undefined),
+  // Keep invalid terminal slots rather than falling back to older decisions.
+  report_reviews: reportReviewResultsSchema.optional().catch(undefined),
   notes: z.array(z.string()).optional(),
   sources: z.array(sourceSchema).optional(),
   research_errors: z.array(errorSchema).optional(),

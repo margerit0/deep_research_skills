@@ -2,10 +2,13 @@ import { expect, test } from '@playwright/test'
 import type { APIRequestContext, Page, Request as BrowserRequest, TestInfo } from '@playwright/test'
 import { spawn } from 'node:child_process'
 import type { ChildProcess } from 'node:child_process'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { join, resolve } from 'node:path'
+import { offlineBrowserLaunchArgs, sameFixture, validFixtureIdentity } from './isolationProxy'
+import type { FixtureIdentity } from './isolationProxy'
 import sample from '../../tests/fixtures/super-agent-acceptance.json' with { type: 'json' }
 import { interruptedReview } from '../src/data/executionRecovery'
 import type {
@@ -20,16 +23,44 @@ if (process.env.ATLAS_NATIVE_NETLOG_DIR) {
   test.use({
     launchOptions: {
       channel: 'chrome',
-      args: [`--log-net-log=${join(resolve(process.env.ATLAS_NATIVE_NETLOG_DIR), `browser-${process.pid}.json`)}`],
+      args: [...offlineBrowserLaunchArgs(Number(process.env.ATLAS_TEST_PORT ?? 5177)), `--log-net-log=${join(resolve(process.env.ATLAS_NATIVE_NETLOG_DIR), `browser-${process.pid}.json`)}`],
     },
   })
 }
-test.beforeEach(() => {
+test.beforeEach(async ({ context, baseURL }, info) => {
   test.skip(
     process.env.ATLAS_SUBMISSION_API !== '1',
     'Opt in to the isolated 1B native fault tests.',
   )
   test.setTimeout(180000)
+  await context.route('**/*', async (route) => {
+    const url = new URL(route.request().url())
+    if (url.origin === baseURL || url.protocol === 'data:' || url.protocol === 'blob:') {
+      return route.continue()
+    }
+    await route.abort('blockedbyclient')
+    throw new Error('offline_browser_target_blocked')
+  })
+  if (/^(1B native:|configuration native:|report native:)/.test(info.title)) {
+    // These assertions describe the original reader protocol. A legacy
+    // reader never negotiates report v2; new acceptance has separate titles.
+    await context.route('**/api/atlas/config', async (route) => {
+      const response = await route.fetch()
+      // A controlled backend restart can produce Vite's empty 500 response.
+      // Preserve that transport failure for the workbench; only adapt a
+      // successful catalog into the original reader's capability shape.
+      if (!response.ok()) return route.fulfill({ response })
+      const body = await response.json()
+      delete body.report_policy_version
+      await route.fulfill({ response, json: body })
+    })
+    await context.route('**/api/atlas/threads/*/submissions/*', async (route) => {
+      if (route.request().method() !== 'GET') return route.continue()
+      const url = new URL(route.request().url())
+      url.searchParams.delete('report_policy_version')
+      await route.continue({ url: url.toString() })
+    })
+  }
 })
 
 async function fixture(
@@ -41,14 +72,18 @@ async function fixture(
   supplement = false,
   externalWorkerSearchPort?: number,
   scope = false,
+  stabilize?: 'H3' | 'H4',
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
   const base = `http://127.0.0.1:${port}`
   const id = crypto.randomUUID()
-  const parent = join(root, '.local', 'atlas-submission-api')
-  await mkdir(parent, { recursive: true })
-  const directory = await mkdtemp(join(parent, 'case-'))
+  const directory = await mkdtemp(join(tmpdir(), 'atlas-submission-'))
+  await writeFile(join(directory, 'fixture-owner'), id)
+  if (stabilize) await writeFile(join(directory, 'stabilize-fixture'), stabilize)
+  if (/^(1B native:|configuration native:|report native:)/.test(info.title)) {
+    await writeFile(join(directory, 'legacy-report-policy'), '1')
+  }
   if(scope) await writeFile(join(directory,'scope-fixture'),'1')
   if (configuration) await writeFile(join(directory, 'configuration-fixture'), '1')
   if (streaming) await writeFile(join(directory, 'report-streaming-fixture'), '1')
@@ -67,6 +102,8 @@ async function fixture(
   let child: ChildProcess | undefined
   let logs = ''
   let instance = ''
+  let acceptedIdentity: FixtureIdentity | undefined
+  const identityChecks: { fixture_id: string; instance_id: string; storage_id: string }[] = []
   const instances: string[] = []
   const workers: ChildProcess[] = []
   const observedRuns = new Map<string, { run_id: string; status: string }[]>()
@@ -94,7 +131,7 @@ async function fixture(
       {
         cwd: root,
         windowsHide: true,
-        env: { ...process.env, PYTHONUTF8: '1', NO_PROXY: '*' },
+        env: { ...process.env, PYTHONUTF8: '1' },
         stdio: ['ignore', 'pipe', 'pipe'],
       },
     )
@@ -125,10 +162,22 @@ async function fixture(
       )
       .toBe(id)
     const body = await identity()
+    expect(validFixtureIdentity(body), 'Backend credentials, storage and external substitutes must be isolated').toBe(true)
     expect(body.substitutes).toBe(true)
     expect(body.submission_contract).toBe(true)
     expect(instances).not.toContain(instance)
     instances.push(instance)
+    const activation = await request.post('/__atlas-test/activate', {
+      data: body,
+      headers: { 'x-atlas-isolation-token': process.env.ATLAS_ISOLATION_TOKEN! },
+      maxRetries: 0,
+    })
+    expect(activation.ok(), 'The actual Vite proxy must activate this same fixture instance').toBe(true)
+    const proxy = await request.get('/api/atlas-fixture/identity', { maxRetries: 0 })
+    expect(proxy.ok(), 'Stop before any business write when the actual proxy is wrong').toBe(true)
+    expect(sameFixture(body, await proxy.json())).toBe(true)
+    acceptedIdentity = body
+    identityChecks.push({ fixture_id: body.fixture_id, instance_id: body.instance_id, storage_id: body.storage_id })
   }
   const stopProcess = async (handle?: ChildProcess) => {
     if (handle && handle.exitCode === null && handle.signalCode === null) {
@@ -183,9 +232,23 @@ async function fixture(
       )
       .toBe(instance)
   }
-  const post = (path: string, data: unknown) =>
-    request.post(`${base}${path}`, { data, timeout: 25000, maxRetries: 0 })
-  const get = (path: string) => request.get(`${base}${path}`, { maxRetries: 2 })
+  const verify = async () => {
+    const direct = await identity()
+    const proxy = await (await request.get('/api/atlas-fixture/identity', { maxRetries: 0 })).json()
+    expect(acceptedIdentity && sameFixture(direct, acceptedIdentity) && sameFixture(direct, proxy),
+      'Recheck direct and actual proxy identity before each business write').toBe(true)
+    return {
+      'x-atlas-fixture-id': direct.fixture_id,
+      'x-atlas-instance-id': direct.instance_id,
+      'x-atlas-storage-id': direct.storage_id,
+    }
+  }
+  const post = async (path: string, data: unknown) =>
+    request.post(`${base}${path}`, { data, headers: await verify(), timeout: 25000, maxRetries: 0 })
+  const remove = async (path: string) =>
+    request.delete(`${base}${path}`, { headers: await verify(), maxRetries: 0 })
+  const get = async (path: string) =>
+    request.get(`${base}${path}`, { headers: await verify(), maxRetries: 2 })
   const counts = async (): Promise<Record<string, number>> => (await identity()).calls
   const newSubmission = async (text = '比较 Python 3.13 free-threaded 与默认构建。') => {
     const thread = crypto.randomUUID(),
@@ -209,12 +272,25 @@ async function fixture(
   }
   const completed = async (path: string) => {
     await expect
-      .poll(async () => (await (await get(path)).json()).status, { timeout: 25000 })
+      .poll(async () => {
+        try {
+          return (await (await get(path)).json()).status
+        } catch (error) {
+          // A busy local runtime can temporarily time out its identity read.
+          // Keep the existing read-only polling budget; every retry still
+          // verifies the exact instance before reading the business receipt.
+          if (error instanceof Error && /apiRequestContext\.get: (?:Timeout \d+ms exceeded|connect ECONNREFUSED|read ECONNRESET|socket hang up)/.test(error.message)) {
+            return 'identity_read_pending'
+          }
+          throw error
+        }
+      }, { timeout: 25000 })
       .toBe('completed')
     return (await (await get(path)).json()) as SubmissionReceipt
   }
   const finish = async () => {
     const finalCounts = child?.exitCode === null ? await counts().catch(() => ({})) : {}
+    const isolation = child?.exitCode === null ? await identity().catch(() => undefined) : undefined
     await Promise.all([stop(), ...workers.map(stopProcess)])
     const evidence = info.outputPath('native-evidence.json')
     const log = info.outputPath('native-fixture.log')
@@ -227,6 +303,9 @@ async function fixture(
           calls: finalCounts,
           observedRuns: Object.fromEntries(observedRuns),
           modelAndSearchSubstitutes: true,
+          identityChecks,
+          isolation,
+          realExternalRequests: isolation?.real_external_requests ?? null,
         },
         null,
         2,
@@ -238,6 +317,12 @@ async function fixture(
       path: evidence,
     })
     await info.attach('native-fixture-log', { contentType: 'text/plain', path: log })
+    if (isolation) {
+      expect.soft(isolation.real_external_requests).toBe(0)
+      expect.soft(isolation.blocked_connections, 'Unexpected outgoing request indicates a missing substitute').toBe(0)
+      expect.soft(isolation.blocked_storage_attempts, 'Unexpected personal-store access must fail the case').toBe(0)
+      expect.soft(isolation.blocked_storage_attempts, 'Unexpected storage attempt indicates an unsafe fixture path').toBe(0)
+    }
   }
   try {
     await start()
@@ -256,6 +341,9 @@ async function fixture(
     release,
     entered,
     post,
+    remove,
+    verify,
+    directory,
     get,
     counts,
     newSubmission,
@@ -284,6 +372,357 @@ async function assertBrowserSubmissionAccepted(request: BrowserRequest) {
     research_id: request.postDataJSON().research_id,
   })
 }
+
+async function stabilizeCache(page: Page): Promise<LiveThread> {
+  return page.evaluate(async () => {
+    const path = '/src/data/workspaceStorage.ts'
+    const { readWorkspace } = await import(/* @vite-ignore */ path)
+    const workspace = readWorkspace()
+    return workspace.threads.find((item: { id: string }) => item.id === workspace.activeThreadId).live
+  })
+}
+
+async function openHistoricalSession(page: Page, f: Awaited<ReturnType<typeof fixture>>, seed: {
+  thread_id: string; turn_id: string; research_id: string; run_id: string; prompt: string
+}, configuration: BackendConfig) {
+  await page.goto('/')
+  await page.evaluate(({ seed, configuration }) => {
+    const workspace = JSON.parse(localStorage.getItem('atlas-workspace:v1')!)
+    const item = workspace.threads.find((item: { id: string }) => item.id === workspace.activeThreadId)
+    item.source = 'live'
+    item.title = '合成历史候选稿'
+    item.live = {
+      threadId: seed.thread_id, serverUrl: '/api',
+      researches: [{
+        id: seed.research_id, prompt: seed.prompt, createdAt: new Date().toISOString(),
+        config: configuration, turns: [{id: seed.turn_id, text: seed.prompt, runId: seed.run_id,
+          submissionVersion: 1, transport: 'accepted', submittedAt: new Date().toISOString(), expectedTurnId: null}],
+        status: 'partial', phase: 'complete', brief: '', report: '', messages: [], notes: [], sources: [],
+        errors: [], observations: [],
+      }],
+    }
+    // Only the known local conversation identity is restored. Drafts and all
+    // permissions must arrive through the real GET and native checkpoint APIs.
+    localStorage.setItem('atlas-workspace:v1', JSON.stringify(workspace))
+  }, {seed, configuration})
+  await page.reload()
+  expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(f.id)
+}
+
+for (const name of ['H3', 'H4'] as const) {
+  test(`stabilize native: ${name} real receipt click revision recheck and restart`, async ({ page }, info) => {
+    const f = await fixture(page.request, info, false, false, false, false, undefined, name === 'H4', name)
+    const observations: Record<string, unknown> = {}
+    let path = ''
+    try {
+      if (name === 'H3') {
+        const response = await f.post('/atlas-fixture/seed-legacy', {})
+        expect(response.ok(), await response.text()).toBe(true)
+        const seed = await response.json()
+        path = `/atlas/threads/${seed.thread_id}/submissions/${seed.turn_id}`
+        const legacy = await (await f.get(path)).json()
+        expect(legacy.recovery.allowed).toBe(false)
+        const modern = await (await f.get(`${path}?report_policy_version=2`)).json()
+        expect(modern.recovery).toMatchObject({allowed: true, reason: 'revise_report', report_policy_version: 2,
+          report_action: 'revise_report', report_sha256: seed.report_sha256})
+        expect(modern.configuration.report_policy_version).toBeUndefined()
+        expect(modern.report_versions[0].review.verification_summary.verified_ids).toHaveLength(44)
+        expect(modern.report_versions[0].review.verification_summary.pending_ids).toHaveLength(9)
+        observations.legacy = {legacy, modern, seed}
+        await openHistoricalSession(page, f, seed, modern.configuration)
+      } else {
+        await f.pause('stabilize-review')
+        await page.goto('/')
+        const input = page.getByRole('textbox', {name: '研究问题或补充要求'})
+        await input.fill('比较 Alpha 与 Beta ADE 的定位和功能；仅选择 Beta Desktop，排除成本与同名终端。')
+        await page.getByRole('button', {name: '发送消息'}).click()
+        const card = page.getByRole('region', {name: '研究范围提案'})
+        await expect(card.getByRole('button', {name: '确认并开始研究'})).toBeEnabled({timeout: 30000})
+        await expect(card).toContainText('比较定位')
+        await expect(card).toContainText('比较功能')
+        const sent = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/submissions/'))
+        await card.getByRole('button', {name: '确认并开始研究'}).click()
+        const request = await sent
+        await assertBrowserSubmissionAccepted(request)
+        path = new URL(request.url()).pathname.replace(/^\/api/, '')
+        expect(request.postDataJSON().report_policy_version).toBe(2)
+        await f.entered('stabilize-review')
+        const pending = await (await f.get(`${path}?report_policy_version=2`)).json()
+        expect(pending.status).toBe('accepted')
+        expect(pending.report_versions[0].complete).toBe(true)
+        const report = page.getByTestId('live-report')
+        await expect(report).toContainText('图形化 diff', {timeout: 20000})
+        await expect(report).toContainText('移动端会话管理')
+        const [download] = await Promise.all([page.waitForEvent('download'), report.getByRole('button', {name: '下载 Markdown'}).click()])
+        expect(await readFile((await download.path())!, 'utf8')).toContain('图形化 diff')
+        observations.beforeReview = pending
+        expect((await f.counts())['light-review'] ?? 0).toBe(0)
+        await f.release('stabilize-review')
+        await f.completed(path)
+      }
+      const read = async () => (await (await f.get(`${path}?report_policy_version=2`)).json()) as SubmissionReceipt
+      const original = await read()
+      const parentHash = original.recovery.report_sha256!
+      expect(original.recovery).toMatchObject({allowed: true, reason: 'revise_report', report_action: 'revise_report', report_policy_version: 2})
+      const report = page.getByTestId('live-report')
+      await expect(report).toBeVisible({timeout: 20000})
+      await expect(page.getByRole('button', {name: '修订报告', exact: true})).toBeEnabled({timeout: 20000})
+      if (name === 'H4') {
+        await expect(report).toContainText('2 条重要审阅意见')
+        await report.getByText('查看详情', {exact: true}).first().click()
+        await expect(report).toContainText('Mobile session management')
+        expect(JSON.stringify(original.report_versions)).not.toContain('"passed":true')
+      }
+      const before = await f.counts()
+      const invalid = {research_id: original.research_id, parent_run_id: original.run_id, checkpoint_id: original.recovery.checkpoint_id,
+        report_sha256: parentHash, report_action: 'revise_report', report_policy_version: 2}
+      const refusals: {status: number; reason?: string}[] = []
+      for (const body of [
+        {...invalid, report_sha256: '0'.repeat(64)}, {...invalid, parent_run_id: crypto.randomUUID()},
+        {...invalid, report_action: 'retry_report_review'}, {...invalid, report_policy_version: 3},
+        {research_id: original.research_id, parent_run_id: original.run_id, checkpoint_id: original.recovery.checkpoint_id,
+          report_policy_version: 2, report_action: 'revise_report'},
+      ]) {
+        const rejected = await f.post(`${path}/recoveries/${crypto.randomUUID()}`, body)
+        expect(rejected.ok()).toBe(false)
+        refusals.push({status: rejected.status(), ...(await rejected.json())})
+      }
+      observations.refusals = refusals
+      expect(await f.counts()).toEqual(before)
+      // H3 interrupts after a saved different draft and before its review.
+      // H4 interrupts before writing. Each resumes the original accepted action.
+      const pause = name === 'H3' ? 'stabilize-recheck' : 'stabilize-write'
+      await f.pause(pause)
+      const sent = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/recoveries/'))
+      await page.getByRole('button', {name: '修订报告', exact: true}).click()
+      const request = await sent
+      const recoveryBody = request.postDataJSON()
+      const recoveryPath = new URL(request.url()).pathname.replace(/^\/api/, '')
+      expect(recoveryBody).toMatchObject(invalid)
+      const accepted = await request.response()
+      expect(accepted?.ok()).toBe(true)
+      await f.entered(pause)
+      const during = await read()
+      const duringCounts = await f.counts()
+      expect(duringCounts.writer).toBe((before.writer ?? 0) + (name === 'H3' ? 1 : 0))
+      expect(duringCounts['light-review'] ?? 0).toBe(before['light-review'] ?? 0)
+      if (name === 'H3') {
+        expect(during.report_versions).toHaveLength(2)
+        expect(during.report_selection?.preferred_report_sha256).toBe(parentHash)
+      }
+      const duplicate = await f.post(recoveryPath, recoveryBody)
+      expect(duplicate.ok()).toBe(true)
+      expect(await f.counts()).toEqual(duringCounts)
+      await f.stop()
+      await f.release(pause)
+      await f.start()
+      const interrupted = await read()
+      observations.interrupted = interrupted
+      await page.reload()
+      await expect(report).toBeVisible({timeout: 20000})
+      const resume = page.getByRole('button', {name: /继续审核报告|继续生成报告|重试恢复请求|重试同一提交/}).first()
+      await expect(resume).toBeEnabled({timeout: 20000})
+      await resume.click()
+      const completed = await f.completed(path)
+      const result = await read()
+      await expect.poll(async () => (await stabilizeCache(page)).researches.at(-1)?.execution?.status, {timeout: 20000}).toBe('completed')
+      await expect.poll(async () => (await stabilizeCache(page)).researches.at(-1)?.execution?.run_id, {timeout: 20000}).toBe(result.run_id)
+      const local = await stabilizeCache(page)
+      expect(local.threadId).toBe(original.thread_id)
+      expect(local.researches.at(-1)?.config).toEqual(original.configuration)
+      expect(completed.status).toBe('completed')
+      expect(result.report_versions).toHaveLength(2)
+      expect(result.report_selection?.preferred_report_sha256).not.toBe(parentHash)
+      const revised = result.report_versions!.find(row => row.report_sha256 !== parentHash)!
+      expect(revised.text).toContain('修订后保留条件')
+      expect(revised.report_review_summary).toMatchObject({status: 'completed', issues: []})
+      expect(result.report_selection?.action_report_sha256).toBeNull()
+      await expect(report.getByLabel('阅读报告版本')).toHaveValue(revised.report_sha256, {timeout: 20000})
+      if (await report.getByRole('button', {name: '展开全文', exact: true}).count())
+        await report.getByRole('button', {name: '展开全文', exact: true}).click()
+      await expect(report).toContainText('修订后保留条件', {timeout: 20000})
+      await expect(report).toContainText('本次审阅未发现明显问题')
+      const after = await f.counts()
+      expect(after.writer).toBe((before.writer ?? 0) + 1)
+      expect(after['light-review']).toBe((before['light-review'] ?? 0) + 1)
+      for (const key of ['search', 'scope-search', 'supervisor', 'researcher', 'compression', 'review', 'excerpt-review', 'condition-selection'])
+        expect(after[key] ?? 0).toBe(before[key] ?? 0)
+      const inputs = (await readFile(join(f.directory, 'stabilize-inputs.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+      const actualWrite = inputs.filter(row => row.kind === 'writer' && row.parent_sha256)
+      expect(actualWrite).toHaveLength(1)
+      expect(actualWrite[0].source_characters).toBeLessThanOrEqual(48000)
+      if (name === 'H4') expect(actualWrite[0].key_passages).toHaveLength(5)
+      observations.revision = {original, during, before, duringCounts, after, result, recoveryBody, inputs}
+      await f.stop()
+      await f.start()
+      const replay = await f.post(recoveryPath, recoveryBody)
+      expect(replay.ok()).toBe(true)
+      expect((await replay.json()).run_id).toBe(result.run_id)
+      expect(await f.counts()).toEqual(after)
+      const expired = await f.post(`${path}/recoveries/${crypto.randomUUID()}`, recoveryBody)
+      expect(expired.status()).toBe(409)
+      expect(await f.counts()).toEqual(after)
+      observations.expired = {status: expired.status(), ...(await expired.json())}
+      await page.reload()
+      await expect(report).toBeVisible({timeout: 20000})
+      await expect(report.getByLabel('阅读报告版本')).toHaveValue(revised.report_sha256, {timeout: 20000})
+      if (await report.getByRole('button', {name: '展开全文', exact: true}).count())
+        await report.getByRole('button', {name: '展开全文', exact: true}).click()
+      await expect(report).toContainText('修订后保留条件', {timeout: 20000})
+      observations.final = await read()
+      await report.getByLabel('阅读报告版本').scrollIntoViewIfNeeded()
+      await page.screenshot({path: info.outputPath(`stabilize-${name}-complete.png`), animations: 'disabled'})
+    } finally {
+      await info.attach(`stabilize-${name}-acceptance`, {contentType: 'application/json', body: JSON.stringify(observations, null, 2)})
+      await f.finish()
+    }
+  })
+}
+
+test('stabilize native: H3 competing tabs and unknown write never resend', async ({page}, info) => {
+  const f = await fixture(page.request, info, false, false, false, false, undefined, false, 'H3')
+  const observations: Record<string, unknown> = {}
+  const second = await page.context().newPage()
+  try {
+    const seedResponse = await f.post('/atlas-fixture/seed-legacy', {})
+    expect(seedResponse.ok()).toBe(true)
+    const seed = await seedResponse.json()
+    const path = `/atlas/threads/${seed.thread_id}/submissions/${seed.turn_id}`
+    const original = await (await f.get(`${path}?report_policy_version=2`)).json()
+    await openHistoricalSession(page, f, seed, original.configuration)
+    await expect(page.getByRole('button', {name: '修订报告', exact: true})).toBeEnabled({timeout: 20000})
+    await second.goto('/')
+    await expect(second.getByRole('button', {name: '修订报告', exact: true})).toBeEnabled({timeout: 20000})
+    await writeFile(join(f.directory, 'stabilize-unknown-write'), '1')
+    await f.pause('stabilize-unknown-write')
+    // Hold the two real same-parent GET responses until both readers have
+    // obtained them. The responses and permissions are never fabricated.
+    let release!: () => void
+    const barrier = new Promise<void>(done => {release = done})
+    let readers = 0
+    for (const view of [page, second]) {
+      let first = true
+      await view.route(`**/api${path}*`, async route => {
+        if (!first || route.request().method() !== 'GET') return route.continue()
+        first = false
+        const response = await route.fetch()
+        readers += 1
+        if (readers === 2) release()
+        await barrier
+        await route.fulfill({response})
+      })
+    }
+    const sends = [page, second].map(view => view.waitForRequest(request =>
+      request.method() === 'POST' && request.url().includes('/recoveries/')))
+    await Promise.all([page, second].map(view => view.getByRole('button', {name: '修订报告', exact: true}).click()))
+    const requests = await Promise.all(sends)
+    const responses = await Promise.all(requests.map(request => request.response()))
+    expect(responses.map(response => response!.status()).sort()).toEqual([200, 409])
+    const winner = responses.findIndex(response => response!.ok())
+    const recoveryPath = new URL(requests[winner].url()).pathname.replace(/^\/api/, '')
+    const body = requests[winner].postDataJSON()
+    await f.entered('stabilize-unknown-write')
+    const sentCounts = await f.counts()
+    expect(sentCounts.writer).toBe(1)
+    expect(sentCounts['light-review'] ?? 0).toBe(0)
+    const duplicate = await f.post(recoveryPath, body)
+    expect(duplicate.ok()).toBe(true)
+    expect(await f.counts()).toEqual(sentCounts)
+    await f.stop()
+    await f.release('stabilize-unknown-write')
+    await f.start()
+    const interrupted = await (await f.get(`${path}?report_policy_version=2`)).json()
+    expect(interrupted.status).toBe('interrupted')
+    const view = [page, second][winner]
+    await view.reload()
+    await expect(view.getByTestId('live-report')).toBeVisible({timeout: 20000})
+    const resume = view.getByRole('button', {name: /继续审核报告|继续生成报告|重试恢复请求|重试同一提交/}).first()
+    await expect(resume).toBeEnabled({timeout: 20000})
+    await resume.click()
+    await f.completed(path)
+    const result = await (await f.get(`${path}?report_policy_version=2`)).json()
+    expect(result.report_versions).toHaveLength(1)
+    expect(result.report_versions[0].report_sha256).toBe(seed.report_sha256)
+    expect(result.usage_summary.research_totals.unknown_requests).toBeGreaterThanOrEqual(1)
+    expect(result.recovery.allowed).toBe(false)
+    expect(result.report_selection.stop_reason).toBe('request_receipt_unknown')
+    const after = await f.counts()
+    expect(after.writer).toBe(1)
+    expect(after['light-review'] ?? 0).toBe(0)
+    const replay = await f.post(recoveryPath, body)
+    expect(replay.ok()).toBe(true)
+    expect(await f.counts()).toEqual(after)
+    observations.competingAndUnknown = {original, statuses: responses.map(response => response!.status()), body, interrupted, result,
+      sentCounts, after, callsNotRepeated: true}
+  } finally {
+    await info.attach('stabilize-native-unknown', {contentType: 'application/json', body: JSON.stringify(observations, null, 2)})
+    await second.close()
+    await f.finish()
+  }
+})
+
+test('stabilize native: H3 unknown recheck keeps both manuscripts without a new send', async ({page}, info) => {
+  const f = await fixture(page.request, info, false, false, false, false, undefined, false, 'H3')
+  const observations: Record<string, unknown> = {}
+  try {
+    const seedResponse = await f.post('/atlas-fixture/seed-legacy', {})
+    expect(seedResponse.ok()).toBe(true)
+    const seed = await seedResponse.json()
+    const path = `/atlas/threads/${seed.thread_id}/submissions/${seed.turn_id}`
+    const read = async () => (await (await f.get(`${path}?report_policy_version=2`)).json()) as SubmissionReceipt
+    const original = await read()
+    await openHistoricalSession(page, f, seed, original.configuration!)
+    await expect(page.getByRole('button', {name: '修订报告', exact: true})).toBeEnabled({timeout: 20000})
+    await writeFile(join(f.directory, 'stabilize-unknown-review'), '1')
+    await f.pause('stabilize-unknown-review')
+    const sent = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/recoveries/'))
+    await page.getByRole('button', {name: '修订报告', exact: true}).click()
+    const request = await sent
+    const body = request.postDataJSON()
+    const recoveryPath = new URL(request.url()).pathname.replace(/^\/api/, '')
+    expect((await request.response())!.ok()).toBe(true)
+    await f.entered('stabilize-unknown-review')
+    const during = await read()
+    expect(during.report_versions).toHaveLength(2)
+    expect(during.report_selection?.preferred_report_sha256).toBe(seed.report_sha256)
+    const sentCounts = await f.counts()
+    expect(sentCounts.writer).toBe(1)
+    expect(sentCounts['light-review']).toBe(1)
+    const duplicate = await f.post(recoveryPath, body)
+    expect(duplicate.ok()).toBe(true)
+    expect(await f.counts()).toEqual(sentCounts)
+    await f.stop()
+    await f.release('stabilize-unknown-review')
+    await f.start()
+    const interrupted = await read()
+    expect(interrupted.status).toBe('interrupted')
+    await page.reload()
+    await expect(page.getByTestId('live-report')).toBeVisible({timeout: 20000})
+    const resume = page.getByRole('button', {name: /继续审核报告|继续生成报告|重试恢复请求|重试同一提交/}).first()
+    await expect(resume).toBeEnabled({timeout: 20000})
+    await resume.click()
+    await f.completed(path)
+    const result = await read()
+    expect(result.report_versions).toHaveLength(2)
+    expect(result.report_selection?.preferred_report_sha256).toBe(seed.report_sha256)
+    const latest = result.report_versions!.find(row => row.report_sha256 !== seed.report_sha256)!
+    expect(latest.report_review_summary?.status).toBe('unavailable')
+    expect(latest.text).toContain('修订后保留条件')
+    expect(result.recovery.allowed).toBe(false)
+    expect(result.usage_summary!.research_totals.unknown_requests).toBeGreaterThanOrEqual(1)
+    const after = await f.counts()
+    expect(after.writer).toBe(1)
+    expect(after['light-review']).toBe(1)
+    const replay = await f.post(recoveryPath, body)
+    expect(replay.ok()).toBe(true)
+    expect(await f.counts()).toEqual(after)
+    observations.unknownRecheck = {original, body, during, interrupted, result, sentCounts, after,
+      bothManuscriptsReadable: true, newCommandDisallowed: true}
+  } finally {
+    await info.attach('stabilize-native-unknown-review', {contentType: 'application/json', body: JSON.stringify(observations, null, 2)})
+    await f.finish()
+  }
+})
 
 test('native proposal requests object clues before offering direction edits', async ({ page }, info) => {
   const f = await fixture(page.request, info, false, false, false, false, undefined, true)
@@ -2200,7 +2639,7 @@ test('1B native: an interrupted research tool and a missing server thread cannot
     expect(await f.runs(s.thread)).toHaveLength(1)
     expect((await f.counts()).search).toBe(1)
     expect((await f.counts()).writer ?? 0).toBe(0)
-    expect((await request.delete(`${f.base}/threads/${s.thread}`)).ok()).toBe(true)
+    expect((await f.remove(`/threads/${s.thread}`)).ok()).toBe(true)
     const missing = await (await f.get(s.path)).json()
     expect(missing.status).toBe('blocked')
     expect(missing.reason).toBe('thread_missing')

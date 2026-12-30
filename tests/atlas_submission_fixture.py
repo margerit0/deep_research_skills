@@ -13,6 +13,7 @@ from langchain_core.messages import AIMessage, AIMessageChunk, HumanMessage, Too
 from openai import InternalServerError
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
@@ -23,6 +24,8 @@ from deep_research.atlas_api import app as atlas_app
 from deep_research.atlas_runtime import submissions_enabled
 from deep_research.event_journal import INSTANCE_ID
 from deep_research.source_evidence import capture_source_evidence, record_source_evidence
+from deep_research.usage_accounting import require_dispatch_metering, mark_usage_dispatched
+from tests.offline_native_app import FixtureWriteBoundary, isolation_identity
 
 directory = Path(os.environ["ATLAS_SUBMISSION_FIXTURE_DIR"])
 audit_path = directory / "calls.sqlite3"
@@ -34,6 +37,9 @@ with sqlite3.connect(audit_path) as db:
 
 
 def count(name):
+    if name in {"clarify", "brief", "supervisor", "researcher", "compression", "writer",
+                "review", "condition-selection", "excerpt-review", "light-review"}:
+        mark_usage_dispatched()
     with sqlite3.connect(audit_path, timeout=10) as db:
         db.execute("PRAGMA synchronous=FULL")
         db.execute("INSERT INTO calls VALUES (?, ?)", (name, time.time()))
@@ -191,6 +197,11 @@ def compress(messages):
 
 
 async def write(messages):
+    require_dispatch_metering()
+    if messages[0].content.startswith("对完整报告做一次整体审阅"):
+        count("light-review")
+        return AIMessage(content='{"issues":[]}', response_metadata={"finish_reason": "stop"},
+                         usage_metadata={"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})
     if (directory / "parallel-fixture").exists():
         if supplement_revision_fixture():
             prompt = messages[-1].content
@@ -361,6 +372,7 @@ async def parallel_worker(state):
 
 
 async def stream_write(messages):
+    require_dispatch_metering()
     count("writer")
     response = await original_write(messages)
     text = response.content
@@ -392,6 +404,7 @@ async def identity(request):
             "submission_contract": submissions_enabled(),
             "substitutes": True,
             "calls": counts,
+            **isolation_identity(),
         }
     )
 
@@ -418,5 +431,11 @@ if not getattr(fixture, "_atlas_submission_instrumented", False):
         from tests.atlas_configuration_fixture import install
 
         install(fixture, count, structured, plan, research, search, compress, write)
+    if (directory / "stabilize-fixture").exists():
+        from tests.atlas_stabilize_fixture import install
+        fixture._atlas_stabilize_routes = install(fixture, directory, count, apause)
 agent = fixture.agent
-app = Starlette(routes=[*atlas_app.routes, Route("/atlas-fixture/identity", identity)])
+app = Starlette(
+    routes=[*atlas_app.routes, Route("/atlas-fixture/identity", identity), *getattr(fixture, "_atlas_stabilize_routes", [])],
+    middleware=[Middleware(FixtureWriteBoundary)],
+)

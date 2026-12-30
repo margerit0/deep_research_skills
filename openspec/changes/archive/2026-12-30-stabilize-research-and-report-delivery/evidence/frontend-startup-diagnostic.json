@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "test": "live-submissions.spec.ts:1118 backend preferred-version update keeps the manuscript already being read",
+  "trace": "frontend/test-results/stabilize-reading-and-actions-final/live-submissions-versions--1fcd5-nuscript-already-being-read/trace.zip",
+  "observation_date_utc": "2026-12-30",
+  "document": [
+    {
+      "path": "/",
+      "status": 200,
+      "at": "2026-12-30T07:01:44.362Z"
+    },
+    {
+      "path": "/",
+      "status": 101,
+      "at": "2026-12-30T07:01:44.480Z"
+    }
+  ],
+  "successful_entry_modules": [
+    {
+      "path": "/src/main.tsx",
+      "status": 200
+    },
+    {
+      "path": "/@vite/client",
+      "status": 200
+    },
+    {
+      "path": "/src/App.tsx",
+      "status": 200
+    }
+  ],
+  "failed_dependency_requests": [
+    {
+      "path": "/src/data/reportVersions.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.684Z"
+    },
+    {
+      "path": "/src/data/workflowSchema.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.687Z"
+    },
+    {
+      "path": "/src/api/submissions.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.690Z"
+    },
+    {
+      "path": "/src/api/researchStream.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.690Z"
+    },
+    {
+      "path": "/src/api/eventReplay.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.690Z"
+    },
+    {
+      "path": "/src/api/reportReplay.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.690Z"
+    },
+    {
+      "path": "/src/api/workflowEvents.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.690Z"
+    },
+    {
+      "path": "/src/api/workflows.ts",
+      "status": -1,
+      "failure_text": "net::ERR_NETWORK_CHANGED",
+      "at": "2026-12-30T07:01:44.690Z"
+    }
+  ],
+  "captured_console": [
+    {
+      "type": "debug",
+      "text": "[vite] connecting...",
+      "path": "/@vite/client"
+    },
+    {
+      "type": "debug",
+      "text": "[vite] connected.",
+      "path": "/@vite/client"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/data/reportVersions.ts"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/data/workflowSchema.ts"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/api/submissions.ts"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/api/researchStream.ts"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/api/eventReplay.ts"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/api/reportReplay.ts"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/api/workflowEvents.ts"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: net::ERR_NETWORK_CHANGED",
+      "path": "/src/api/workflows.ts"
+    }
+  ],
+  "business_api_requests": 0,
+  "post_requests": 0,
+  "screenshot": "frontend/test-results/stabilize-reading-and-actions-final/live-submissions-versions--1fcd5-nuscript-already-being-read/test-failed-1.png",
+  "screenshot_observation": "人工查看：1024×962 页面完全空白，未出现工作台或研究输入框。",
+  "test_outcome": "首次发送前定位研究输入框30秒超时，未进入业务；原用例随后必要复核通过。",
+  "interpretation": "八个ESM依赖请求未完成且控制台明确报net::ERR_NETWORK_CHANGED，应用未挂载。追踪未确定该浏览器网络变化的底层原因；不归因为源代码、后端、供应商或一般环境。"
+}

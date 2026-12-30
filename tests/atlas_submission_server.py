@@ -22,21 +22,31 @@ def main():
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", args.port))
     root = Path(__file__).resolve().parents[1]
-    source = Path(os.environ.get("ATLAS_SUBMISSION_BACKEND_ROOT", root)).resolve()
+    source = root
     if not (source / "src/deep_research/submission_api.py").is_file():
-        parser.error("ATLAS_SUBMISSION_BACKEND_ROOT must contain the backend source")
-    parent = root / ".local" / "atlas-submission-api"
-    parent.mkdir(parents=True, exist_ok=True)
+        parser.error("the current checkout must contain the backend source")
     directory = (
         args.directory.resolve()
         if args.directory
-        else Path(tempfile.mkdtemp(prefix="case-", dir=parent))
+        else Path(tempfile.mkdtemp(prefix="atlas-submission-"))
     )
-    if not directory.is_relative_to(parent.resolve()) or directory == parent.resolve():
+    temporary = Path(tempfile.gettempdir()).resolve()
+    if not directory.is_relative_to(temporary) or not directory.name.startswith("atlas-submission-"):
         parser.error(
-            "directory must be a case directory under .local/atlas-submission-api"
+            "directory must be an independently created atlas-submission-* system temporary directory"
         )
-    directory.mkdir(parents=True, exist_ok=True)
+    owner_file = directory / "fixture-owner"
+    if args.directory:
+        if not owner_file.is_file() or owner_file.read_text(encoding="utf-8").strip() != args.fixture_id:
+            parser.error("fixture directory belongs to another or unconfirmed acceptance case")
+    else:
+        owner_file.write_text(args.fixture_id, encoding="utf-8")
+    sys.path[:0] = [str(root), str(source / "src")]
+    from tests.offline_isolation import configure_environment, allow_local_port
+
+    configure_environment(directory, native=True)
+    if (directory / "external-worker-search-port").exists():
+        allow_local_port(int((directory / "external-worker-search-port").read_text()))
     if (directory / "configuration-fixture").exists():
         os.environ["ATLAS_CONFIG_FIXTURE"] = "1"
         revision_file = directory / "configuration-revision"
@@ -46,13 +56,15 @@ def main():
     environment = {
         "LANGGRAPH_DISABLE_FILE_PERSISTENCE": "false",
         "LANGSMITH_TRACING": "false",
-        "NO_PROXY": "*",
         "ATLAS_SUBMISSIONS_ENABLED": "true",
         "ATLAS_SCOPING_PROPOSAL_ENABLED": "true" if (directory / "scope-fixture").exists() else "false",
         "ATLAS_EVENT_DB": str(directory / "events.sqlite3"),
         "ATLAS_SUBMISSION_DB": str(directory / "submissions.sqlite3"),
         "ATLAS_SUBMISSION_FIXTURE_DIR": str(directory),
         "ATLAS_SUBMISSION_FIXTURE_ID": args.fixture_id,
+        # Original native assertions exercise the pre-budget strict protocol.
+        # New report-policy tests use their own unmarked fixture and budget.
+        "ATLAS_RESEARCH_BUDGET": "0" if (directory / "legacy-report-policy").exists() else "1",
     }
     if (directory / "external-worker-search-port").exists():
         environment.update(
@@ -61,7 +73,6 @@ def main():
             ATLAS_RESEARCH_MANAGER="0",
         )
     os.environ.update(environment)
-    sys.path[:0] = [str(root), str(source / "src")]
     os.chdir(directory)
     if args.worker:
         importlib.import_module("tests.atlas_submission_fixture")

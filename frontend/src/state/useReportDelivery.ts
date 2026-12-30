@@ -9,6 +9,7 @@ import {
 import { presentReport, type ReportPresentation } from '../data/reportPresentation'
 import {
   reportReviewMatchesOwner,
+  reportReadingSelection,
   selectReportReview,
   selectReportVersionReview,
 } from '../data/reportVersions'
@@ -29,7 +30,8 @@ function load(research: LiveResearch, thread?: LiveThread) {
   if (!result) {
     result = confirmResearchReports(research, thread).then(async (reports) => {
       const selected =
-        research.selectedReportSha256 ?? research.reportSelection?.preferred_report_sha256
+        research.selectedReportSha256 ??
+        reportReadingSelection(research.reportSelection, reports)?.preferred_report_sha256
       const report = reports.find((item) => item.reportSha256 === selected) ?? reports[0]
       if (!report) return
       return {
@@ -51,8 +53,16 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
     () => !!research?.report && validReportBody(research.report),
     [research?.report],
   )
+  const hasLightReview =
+    !!research?.reportReviewResult &&
+    'review_strategy' in research.reportReviewResult &&
+    research.reportReviewResult.review_strategy === 'light'
   const published: ConfirmedReport | undefined =
-    research && validPublished && !research.errors.some((error) => error.code === 'state_mismatch')
+    research &&
+    validPublished &&
+    research.config.report_policy_version !== 2 &&
+    !hasLightReview &&
+    !research.errors.some((error) => error.code === 'state_mismatch')
       ? {
           text: research.report,
           published: true,
@@ -119,10 +129,14 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
   const retained = version
     ? version.research_id === research.id &&
       version.text === report.text &&
-      version.run_id === report.runId &&
-      version.turn_id === report.turnId &&
-      version.attempt_id === report.attemptId &&
-      version.writing_attempt_id === report.writingAttemptId
+      (research.turns.some(
+        (turn) => turn.id === version.turn_id && turn.runId === version.run_id,
+      ) ||
+        (version.turn_id === research.turns.at(-1)?.id &&
+          research.execution?.attempts.some(
+            (attempt) =>
+              attempt.run_id === version.run_id && attempt.attempt_id === version.attempt_id,
+          )))
     : report.published
       ? research.report === report.text &&
         JSON.stringify(research.reportIdentity) === JSON.stringify(saved.research.reportIdentity)
@@ -148,6 +162,12 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
             ),
         )
   if (!retained) return fallback
+  const ownerChanged =
+    !!version &&
+    (version.run_id !== report.runId ||
+      version.turn_id !== report.turnId ||
+      version.attempt_id !== report.attemptId ||
+      version.writing_attempt_id !== report.writingAttemptId)
   const currentReview = version
     ? selectReportVersionReview(version, research.reportReviews, {
         research_id: research.id,
@@ -175,12 +195,33 @@ export function useReportDelivery(research?: LiveResearch, thread?: LiveThread) 
           }),
       )
   if (
-    currentReview !== report.review &&
-    JSON.stringify(currentReview) !== JSON.stringify(report.review)
+    ownerChanged ||
+    (currentReview !== report.review &&
+      JSON.stringify(currentReview) !== JSON.stringify(report.review)) ||
+    JSON.stringify(version?.report_review_summary) !== JSON.stringify(report.reportReviewSummary)
   ) {
-    const updated = { ...report, review: currentReview }
+    const updated = {
+      ...report,
+      ...(ownerChanged && version
+        ? {
+            runId: version.run_id,
+            turnId: version.turn_id,
+            attemptId: version.attempt_id,
+            writingAttemptId: version.writing_attempt_id,
+            published: false,
+            revisionProgress: version.revision_progress ?? currentReview?.revision_progress,
+          }
+        : {}),
+      review: currentReview,
+      reportReviewSummary: version?.report_review_summary,
+      reportPolicyVersion: version?.report_policy_version ?? report.reportPolicyVersion,
+      sourceRisk: version?.source_risk ?? report.sourceRisk,
+    }
     return {
       report: updated,
+      reports: saved.delivery?.reports?.map((item) =>
+        item.reportSha256 === updated.reportSha256 ? updated : item,
+      ),
       verification: { findings: [] },
       presentation: presentReport(research, updated),
     }

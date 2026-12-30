@@ -1,0 +1,189 @@
+{
+  "schema_version": 1,
+  "data_kind": "脱敏离线实际执行结果",
+  "baseline_commit": "f28015c",
+  "python": {
+    "command": "uv run --locked --extra dev pytest tests/test_offline_isolation.py tests/test_run_configuration.py tests/test_tavily_transport.py -q --tb=short",
+    "result": "93 passed in 18.50s（含存储尝试强制计数的最终隔离入口）",
+    "isolation_tests": 9,
+    "normal_library_reads_or_writes": 0,
+    "unexpected_storage_attempts_in_positive_tests": 0,
+    "real_external_requests": 0,
+    "original_failures_and_repairs": [
+      {
+        "observation": "56 setup errors: pytest 枚举共享 Windows pytest-of-ml 目录时 PermissionError",
+        "repair": "公共入口将 basetemp 固定为本进程新建 atlas-offline-* 隔离目录的子目录；未修改共享目录权限，未跳过用例"
+      },
+      {
+        "observation": "3 startup_reasoning_priority 用例失败: model_configuration_unknown",
+        "repair": "不在公共入口创建各角色 API_KEY，使用替换后的安全全局凭据，恢复同模型修订共享；原断言保留"
+      },
+      {
+        "observation": "test_run_configuration 的原 Tavily 七个失败用例可能继承 SOCKS 路径而绕过 requests 替身",
+        "repair": "测试采集前清除进程继承的代理；代理专项自行配置受控 MockTransport，所有原用例复跑通过"
+      }
+    ]
+  },
+  "controlled_proxy": {
+    "command": "cd frontend; node --experimental-strip-types --test tests/isolationProxy.node.test.mjs",
+    "result": "8 passed, 0 failed, 0 skipped",
+    "controls": [
+      "直连身份200、错误代理404，在首次业务写入前停止；错误目标写入0",
+      "错误fixture/instance/storage身份、隔离存储/替身/追踪失效、未知私有令牌拒绝",
+      "正常存储/环境尝试已被阻断后，身份计数不为零仍拒绝放行；业务捕获拒绝不使正例通过",
+      "激活后实例变化关闭通路，显式接管正确新实例后继续",
+      "代理身份检查至实际写入之间发生实例变化，由后端实例头校验拒绝",
+      "成功检查后身份404拒绝，不回退默认目标",
+      "暂时无法读取身份时本次拒绝；同一实例重新核对后继续。确证其它实例时撤销激活，必须明确接管",
+      "正确隔离实例实际收到一次业务写入",
+      "浏览器背景请求通过本轮受控前端拒绝代理；该前端拒绝绝对HTTP目标与CONNECT，不能转发外网"
+    ],
+    "wrong_target_business_writes": 0,
+    "real_external_requests": 0
+  },
+  "native_browser": {
+    "command": "$env:ATLAS_SUBMISSION_API='1'\n$env:ATLAS_TEST_PORT='5187'\n$env:ATLAS_SUBMISSION_PORT='2047'\n$env:ATLAS_BACKEND_URL='http://127.0.0.1:2047'\nnpm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep 'report native: supplement revision after-write-restart|report native: persisted partial stream|1B native: lost response' --workers=1 --output test-results/stabilize-native-final-source",
+    "result": "最终冻结源码（同稿阅读修复与native envDir=false）三例3 passed (2.4m), 0 skipped；C10 37.8s，网络与存储尝试计数均0",
+    "test": "1B native: lost response, completed duplicates and competing tabs create no extra runs or tool calls",
+    "browser": "真实 Chrome，由 Playwright 在新浏览器上下文运行正式工作台",
+    "storage": "系统临时目录下新建 atlas-submission-*，不使用个人库",
+    "identities": {
+      "fixture_id": "b963e4d0-a919-436e-a6dd-14e36fbeef68",
+      "instances": [
+        "9b008dea-1b40-4aa4-8759-1c7f3f8ed1c2",
+        "39a268e1-f774-4f5c-998b-6193aa70a99b"
+      ],
+      "storage_id": "5494e5f87fc101300bf30ddecc01f60f20ed3a3854ba31efe26fa83c22a213cd",
+      "direct_and_actual_proxy_match": true,
+      "restart_explicitly_reactivated": true
+    },
+    "observed": {
+      "legitimate_runs": 2,
+      "search": 2,
+      "writer": 2,
+      "compression": 2,
+      "native_created": 2,
+      "duplicate_and_restart_extra_requests": 0,
+      "blocked_connections": 0,
+      "blocked_storage_attempts": 0,
+      "real_external_requests": 0
+    },
+    "repairs_before_pass": [
+      "CLI PyPI更新探测在DNS前被阻断。定位到 _check_newer_version，设置 LANGGRAPH_NO_VERSION_CHECK=true 关闭该无关探测；不放开网络",
+      "旧1B读者自动协商轻量策略与新预算，与旧成功状态和调用断言冲突。该原生兼容组明确模拟未声明报告能力的旧读者，并用独立legacy-report-policy标记保留旧无预算快照；新H3/H4组继续标准预算和策略2，未改旧断言",
+      "最后复核Vite内部自动loadEnv路径：native返回配置显式envDir=false，禁用所有自动环境文件加载；最终C10及受影响旧两例重新实际通过"
+    ],
+    "evidence_file": "frontend/test-results/stabilize-native-final-source/submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls/native-evidence.json",
+    "run_records": [
+      {
+        "run_id": "9060d84e-7a83-4d2f-804c-500ffe7176eb",
+        "status": "success"
+      },
+      {
+        "run_id": "a9e376bb-782a-4544-b4eb-1b802c317a2e",
+        "status": "success"
+      }
+    ],
+    "same_run_legacy_regression": "evidence/native-legacy-regression.json: 最终源码受影响两例通过；前置完整九项通过及两轮8/2保留"
+  },
+  "unverified": [
+    "线上模型质量、供应商行为、费用和延迟",
+    "个人研究库和真实凭据均未读取、未探测"
+  ],
+  "behavior_baseline_commit": "7d87f2a",
+  "prior_native_browser_runs": [
+    {
+      "command": "$env:ATLAS_SUBMISSION_API='1'; $env:ATLAS_TEST_PORT='5187'; $env:ATLAS_SUBMISSION_PORT='2047'; $env:ATLAS_BACKEND_URL='http://127.0.0.1:2047'; npm --prefix frontend test -- tests/submission-api.spec.ts --grep '1B native: lost response|report native:' --workers=1 --output test-results/stabilize-native-final-verified",
+      "result": "C10 passed (1.7m)，含网络/存储尝试强制计数；同轮旧组仍有两个只读poll失败，未记联合验收通过",
+      "test": "1B native: lost response, completed duplicates and competing tabs create no extra runs or tool calls",
+      "browser": "真实 Chrome，由 Playwright 在新浏览器上下文运行正式工作台",
+      "storage": "系统临时目录下新建 atlas-submission-*，不使用个人库",
+      "identities": {
+        "fixture_id": "1583a35a-369b-4b4d-aef8-37a8558feca1",
+        "instances": [
+          "5424001a-3081-4f6b-9379-7a0b77afad48",
+          "2514b8ad-b626-41ac-afc9-e7eb6288da8e"
+        ],
+        "storage_id": "1c14ab0cb00c3c2a2679ccc7c50fd32eb4f7f21e77cfa126f6b97d876c088fb7",
+        "direct_and_actual_proxy_match": true,
+        "restart_explicitly_reactivated": true
+      },
+      "observed": {
+        "legitimate_runs": 2,
+        "search": 2,
+        "writer": 2,
+        "compression": 2,
+        "native_created": 2,
+        "duplicate_and_restart_extra_requests": 0,
+        "blocked_connections": 0,
+        "real_external_requests": 0,
+        "blocked_storage_attempts": 0
+      },
+      "repairs_before_pass": [
+        "CLI PyPI更新探测在DNS前被阻断。定位到 _check_newer_version，设置 LANGGRAPH_NO_VERSION_CHECK=true 关闭该无关探测；不放开网络",
+        "旧1B读者自动协商轻量策略与新预算，与旧成功状态和调用断言冲突。该原生兼容组明确模拟未声明报告能力的旧读者，并用独立legacy-report-policy标记保留旧无预算快照；新H3/H4组继续标准预算和策略2，未改旧断言"
+      ]
+    },
+    {
+      "command": "$env:ATLAS_SUBMISSION_API='1'\n$env:ATLAS_TEST_PORT='5187'\n$env:ATLAS_SUBMISSION_PORT='2047'\n$env:ATLAS_BACKEND_URL='http://127.0.0.1:2047'\nnpm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep '1B native: lost response|report native:' --workers=1 --output test-results/stabilize-native-complete",
+      "result": "完整旧九例+C10：10 passed (8.9m), 0 skipped；C10 41.1s，网络与存储尝试计数均为零",
+      "test": "1B native: lost response, completed duplicates and competing tabs create no extra runs or tool calls",
+      "browser": "真实 Chrome，由 Playwright 在新浏览器上下文运行正式工作台",
+      "storage": "系统临时目录下新建 atlas-submission-*，不使用个人库",
+      "identities": {
+        "fixture_id": "6ab80710-edf4-42d0-b57d-937489f7363c",
+        "instances": [
+          "8c541a5f-2ef8-487a-9ddd-0cc3574e3b63",
+          "07cfcf65-2c97-41a2-8113-492ab9dde351"
+        ],
+        "storage_id": "bc9802f3a4fe504e94441f53d66890f3462dd3c5c49cc675091657502ef1fca7",
+        "direct_and_actual_proxy_match": true,
+        "restart_explicitly_reactivated": true
+      },
+      "observed": {
+        "legitimate_runs": 2,
+        "search": 2,
+        "writer": 2,
+        "compression": 2,
+        "native_created": 2,
+        "duplicate_and_restart_extra_requests": 0,
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      "repairs_before_pass": [
+        "CLI PyPI更新探测在DNS前被阻断。定位到 _check_newer_version，设置 LANGGRAPH_NO_VERSION_CHECK=true 关闭该无关探测；不放开网络",
+        "旧1B读者自动协商轻量策略与新预算，与旧成功状态和调用断言冲突。该原生兼容组明确模拟未声明报告能力的旧读者，并用独立legacy-report-policy标记保留旧无预算快照；新H3/H4组继续标准预算和策略2，未改旧断言"
+      ],
+      "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls/native-evidence.json",
+      "run_records": [
+        {
+          "run_id": "e62d0a23-85c5-4b81-9406-45fe056aa7d3",
+          "status": "success"
+        },
+        {
+          "run_id": "3bd8e4c6-fdf4-4473-9109-bfc640669795",
+          "status": "success"
+        }
+      ],
+      "same_run_legacy_regression": "evidence/native-legacy-regression.json: 完整九项通过，前两轮8/2保留，不以C10单例通过代替兼容验收"
+    }
+  ],
+  "acceptance_status": "passed",
+  "post_configuration_followup": {
+    "status": "passed",
+    "reason": "Vite native返回envDir=false，关闭自定义配置返回后的自动环境文件读取；实际resolveConfig和最终C10均通过",
+    "resolved_config_check": {
+      "command": "cd frontend; $env:ATLAS_SUBMISSION_API='1'; $env:ATLAS_BACKEND_URL='http://127.0.0.1:2047'; $env:ATLAS_ISOLATION_TOKEN='configuration-check-only'; node --input-type=module -e \"import { resolveConfig } from 'vite'; const config = await resolveConfig({ configFile: 'vite.config.ts' }, 'serve'); if (config.envDir !== false) throw new Error('Vite native environment loading remains enabled'); console.log(JSON.stringify({ nativeEnvDir: config.envDir, automaticEnvFiles: false, fixedTarget: 'http://127.0.0.1:2047' }));\"",
+      "result": {
+        "nativeEnvDir": false,
+        "automaticEnvFiles": false,
+        "fixedTarget": "http://127.0.0.1:2047"
+      }
+    },
+    "normal_environment_file_content_read_by_agent": false,
+    "native_followup_result": "3 passed (2.4m)",
+    "required_test": "1B native: lost response, completed duplicates and competing tabs create no extra runs or tool calls"
+  },
+  "scope_note": "A0隔离对照、最终native环境禁读、C10实际提交与重启通过；不代表全部联合验收完成"
+}

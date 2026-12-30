@@ -105,13 +105,17 @@ def test_s4_c2_fixed_report_survives_confirmation_manual_write_and_process_resta
 
     journal = submission_journal.SubmissionJournal(tmp_path / "accepted.sqlite3")
     thread_id = "fixed-report-thread"
+    # This integration fixture restores the original strict protocol. Service
+    # capability advertisement is not an accepted report-policy upgrade.
+    original_configuration = full.public_model_config(include_catalog=False)
+    original_configuration.pop("report_policy_version", None)
     proposal_record = journal.reserve(thread_id, scope.proposal_turn_id, {
         "research_id": source_state["active_research_id"], "text": topic, "expected_turn_id": None,
-    }, configuration=full.public_model_config(include_catalog=False))
+    }, configuration=original_configuration)
     proposal_attempt = proposal_record["attempts"][-1]
     record = journal.reserve(thread_id, source_state["active_turn_id"], {
         "research_id": source_state["active_research_id"], "text": CONFIRM, "expected_turn_id": scope.proposal_turn_id,
-    }, configuration=full.public_model_config(include_catalog=False))
+    }, configuration=original_configuration)
     parent = record["attempts"][-1]
     config = {"configurable": {"thread_id": thread_id, "run_id": proposal_attempt["run_id"]},
               "metadata": {"atlas_attempt_id": proposal_attempt["attempt_id"]}}

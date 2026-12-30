@@ -58,6 +58,7 @@ class AgentState(MessagesState):
     research_status: ResearchStatus
     research_phase: ResearchPhase
     research_iterations: int
+    research_stop_reason: NotRequired[str]
     supervisor_status: str
     research_errors: list[ResearchError]
     sources: list[ResearchSource]

@@ -1,0 +1,1576 @@
+{
+  "schema_version": 1,
+  "data_kind": "脱敏实际本地后端与Chrome执行结果，外发端为计数替身",
+  "baseline_commit": "f28015c",
+  "behavior_baseline_commit": "7d87f2a",
+  "command": "$env:ATLAS_SUBMISSION_API='1'\n$env:ATLAS_TEST_PORT='5177'\n$env:ATLAS_SUBMISSION_PORT='2027'\n$env:ATLAS_BACKEND_URL='http://127.0.0.1:2027'\n$env:PLAYWRIGHT_JSON_OUTPUT_NAME='test-results/stabilize-native-modern-final-results.json'\nnpm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep 'stabilize native:' --output=test-results/stabilize-native-modern-final --reporter=list,json",
+  "result": "4 passed (3.5m), 0 skipped, 0 unexpected, 0 flaky",
+  "stats": {
+    "startTime": "2026-12-30T07:15:39.801Z",
+    "duration": 207646.74399999998,
+    "expected": 4,
+    "skipped": 0,
+    "unexpected": 0,
+    "flaky": 0
+  },
+  "vite_native_envDir": false,
+  "cases": [
+    {
+      "title": "stabilize native: H3 real receipt click revision recheck and restart",
+      "status": "passed",
+      "duration_ms": 63364,
+      "isolation": {
+        "fixture_id": "e6d25516-eee6-42f1-9180-7cf386bcbd03",
+        "instance_id": "34b8da4a-a8e1-4dc8-9d9b-2cf785e4df51",
+        "storage_id": "24935147370c82cae16a064c47ac0f914b64ced88d16d3ecd50e1142fe30c3fa",
+        "substitutes": true,
+        "storage_isolated": true,
+        "network_guard": true,
+        "tracing_disabled": true,
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      "instances": [
+        "5cb4bdd0-c2c6-4edf-80e5-12a2074ab80c",
+        "18f0e4b2-2b7f-4978-8473-b740c977530e",
+        "34b8da4a-a8e1-4dc8-9d9b-2cf785e4df51"
+      ],
+      "identity_checks": [
+        {
+          "fixture_id": "e6d25516-eee6-42f1-9180-7cf386bcbd03",
+          "instance_id": "5cb4bdd0-c2c6-4edf-80e5-12a2074ab80c",
+          "storage_id": "24935147370c82cae16a064c47ac0f914b64ced88d16d3ecd50e1142fe30c3fa"
+        },
+        {
+          "fixture_id": "e6d25516-eee6-42f1-9180-7cf386bcbd03",
+          "instance_id": "18f0e4b2-2b7f-4978-8473-b740c977530e",
+          "storage_id": "24935147370c82cae16a064c47ac0f914b64ced88d16d3ecd50e1142fe30c3fa"
+        },
+        {
+          "fixture_id": "e6d25516-eee6-42f1-9180-7cf386bcbd03",
+          "instance_id": "34b8da4a-a8e1-4dc8-9d9b-2cf785e4df51",
+          "storage_id": "24935147370c82cae16a064c47ac0f914b64ced88d16d3ecd50e1142fe30c3fa"
+        }
+      ],
+      "direct_and_proxy_checked_each_instance": true,
+      "model_and_search_substitutes": true,
+      "original": {
+        "thread_id": "80af51e8-36ad-4e40-a0f7-87c60322c8ac",
+        "turn_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "1e15563e-9888-447d-ab44-3084c6534eef",
+        "attempt_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+        "status": "completed",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f20420e-074a-66d3-8000-f9e7e93c3af9",
+          "node": "final_report_generation",
+          "reason": "revise_report",
+          "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "report_policy_version": 2,
+          "report_action": "revise_report"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "action_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "reason": "first_complete_report",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "aed81bdd-bb28-4fef-aeea-8c43a18d5ee0",
+            "run_id": "1e15563e-9888-447d-ab44-3084c6534eef",
+            "attempt_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          }
+        ]
+      },
+      "during": {
+        "thread_id": "80af51e8-36ad-4e40-a0f7-87c60322c8ac",
+        "turn_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "6f56fc3c-ae19-4cbe-bb6c-219ac4392d3b",
+        "attempt_id": "fbba0a70-e620-41bd-b1eb-e56b092422f9",
+        "status": "accepted",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "action_report_sha256": null,
+          "reason": "review_unavailable",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "aed81bdd-bb28-4fef-aeea-8c43a18d5ee0",
+            "run_id": "1e15563e-9888-447d-ab44-3084c6534eef",
+            "attempt_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          },
+          {
+            "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+            "parent_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "complete": true,
+            "writing_attempt_id": "8b276880-b45c-4463-b1c8-2b587ee04bb4",
+            "run_id": "6f56fc3c-ae19-4cbe-bb6c-219ac4392d3b",
+            "attempt_id": "fbba0a70-e620-41bd-b1eb-e56b092422f9",
+            "characters": 9926,
+            "utf8_bytes": 10022,
+            "review_strategy": "light",
+            "review_status": "running",
+            "independent_review_status": "running",
+            "independent_review_attempt_id": "10d9f17e-a7bf-562a-9a19-e04366c52611",
+            "independent_issue_count": null,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "interrupted": {
+        "thread_id": "80af51e8-36ad-4e40-a0f7-87c60322c8ac",
+        "turn_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "6f56fc3c-ae19-4cbe-bb6c-219ac4392d3b",
+        "attempt_id": "fbba0a70-e620-41bd-b1eb-e56b092422f9",
+        "status": "interrupted",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f20420e-074a-66d3-8000-f9e7e93c3af9",
+          "node": "final_report_generation",
+          "reason": "model_call_may_repeat"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "action_report_sha256": null,
+          "reason": "review_unavailable",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "aed81bdd-bb28-4fef-aeea-8c43a18d5ee0",
+            "run_id": "1e15563e-9888-447d-ab44-3084c6534eef",
+            "attempt_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          },
+          {
+            "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+            "parent_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "complete": true,
+            "writing_attempt_id": "8b276880-b45c-4463-b1c8-2b587ee04bb4",
+            "run_id": "6f56fc3c-ae19-4cbe-bb6c-219ac4392d3b",
+            "attempt_id": "fbba0a70-e620-41bd-b1eb-e56b092422f9",
+            "characters": 9926,
+            "utf8_bytes": 10022,
+            "review_strategy": "light",
+            "review_status": "running",
+            "independent_review_status": "running",
+            "independent_review_attempt_id": "10d9f17e-a7bf-562a-9a19-e04366c52611",
+            "independent_issue_count": null,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "unknown_interrupted": null,
+      "result": {
+        "thread_id": "80af51e8-36ad-4e40-a0f7-87c60322c8ac",
+        "turn_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "b627d9e2-1326-4756-9fcf-7ddf537b5c56",
+        "attempt_id": "09eedbab-b530-4648-9233-10656fbb749f",
+        "status": "completed",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": false,
+          "reason": "already_completed"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "latest_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "action_report_sha256": null,
+          "reason": "review_completed_without_important_issues",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "aed81bdd-bb28-4fef-aeea-8c43a18d5ee0",
+            "run_id": "1e15563e-9888-447d-ab44-3084c6534eef",
+            "attempt_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          },
+          {
+            "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+            "parent_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "complete": true,
+            "writing_attempt_id": "a9d4f4e4-52b6-4145-b87e-d7b6cef7cdfe",
+            "run_id": "b627d9e2-1326-4756-9fcf-7ddf537b5c56",
+            "attempt_id": "09eedbab-b530-4648-9233-10656fbb749f",
+            "characters": 9926,
+            "utf8_bytes": 10022,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "10d9f17e-a7bf-562a-9a19-e04366c52611",
+            "independent_issue_count": 0,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "final_restart_read": {
+        "thread_id": "80af51e8-36ad-4e40-a0f7-87c60322c8ac",
+        "turn_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "b627d9e2-1326-4756-9fcf-7ddf537b5c56",
+        "attempt_id": "09eedbab-b530-4648-9233-10656fbb749f",
+        "status": "completed",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": false,
+          "reason": "already_completed"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "latest_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "action_report_sha256": null,
+          "reason": "review_completed_without_important_issues",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "aed81bdd-bb28-4fef-aeea-8c43a18d5ee0",
+            "run_id": "1e15563e-9888-447d-ab44-3084c6534eef",
+            "attempt_id": "c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          },
+          {
+            "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+            "parent_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "complete": true,
+            "writing_attempt_id": "a9d4f4e4-52b6-4145-b87e-d7b6cef7cdfe",
+            "run_id": "b627d9e2-1326-4756-9fcf-7ddf537b5c56",
+            "attempt_id": "09eedbab-b530-4648-9233-10656fbb749f",
+            "characters": 9926,
+            "utf8_bytes": 10022,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "10d9f17e-a7bf-562a-9a19-e04366c52611",
+            "independent_issue_count": 0,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "browser_post_body": {
+        "research_id": "synthetic-legacy-candidate",
+        "parent_run_id": "1e15563e-9888-447d-ab44-3084c6534eef",
+        "checkpoint_id": "1f20420e-074a-66d3-8000-f9e7e93c3af9",
+        "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+        "report_policy_version": 2,
+        "report_action": "revise_report"
+      },
+      "reader_get": "/atlas/threads/80af51e8-36ad-4e40-a0f7-87c60322c8ac/submissions/c2dfa684-14e2-47af-b6fc-ddd55ec1aeb2?report_policy_version=2",
+      "calls_at_phase": {},
+      "phase": "before explicit click",
+      "calls_after": {
+        "light-review": 1,
+        "native-created": 2,
+        "writer": 1
+      },
+      "operation_or_recovery_delta": {
+        "writer": 1,
+        "light-review": 1,
+        "search": 0,
+        "scope-search": 0,
+        "supervisor": 0,
+        "researcher": 0,
+        "compression": 0,
+        "review": 0,
+        "excerpt-review": 0,
+        "condition-selection": 0
+      },
+      "final_calls": {
+        "light-review": 1,
+        "native-created": 2,
+        "writer": 1
+      },
+      "captured_model_inputs": [
+        {
+          "kind": "writer",
+          "input_sha256": "cbe94eb399eaf194511cd59673ed6713c1d1f3af3012fae34c024cced4a36910",
+          "source_characters": 47021,
+          "key_passages": [],
+          "parent_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "optional_coordinates_required": false
+        },
+        {
+          "kind": "light-review",
+          "input_sha256": "62e769088d67aeb1d024052ba06a9d970777830112e1b9e6386b35e00a49e83b",
+          "source_characters": 48000,
+          "key_passages": [],
+          "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c"
+        }
+      ],
+      "refusals": [
+        {
+          "status": 409,
+          "reason": "recovery_report_changed"
+        },
+        {
+          "status": 409,
+          "reason": "recovery_checkpoint_changed"
+        },
+        {
+          "status": 409,
+          "reason": "report_action_mismatch"
+        },
+        {
+          "status": 400,
+          "reason": "invalid_submission"
+        },
+        {
+          "status": 409,
+          "reason": "report_action_requires_policy_version"
+        }
+      ],
+      "expired": {
+        "status": 409,
+        "reason": "recovery_not_available"
+      },
+      "competing_post_statuses": null,
+      "calls_not_repeated": null,
+      "both_manuscripts_readable": null,
+      "new_command_disallowed": null,
+      "before_review": null,
+      "source_report": "frontend/test-results/stabilize-native-modern-final-results.json"
+    },
+    {
+      "title": "stabilize native: H4 real receipt click revision recheck and restart",
+      "status": "passed",
+      "duration_ms": 61382,
+      "isolation": {
+        "fixture_id": "991254a7-fe98-4395-a5d8-064ea22bc445",
+        "instance_id": "92a259bb-323b-4128-8bca-ca2b13294bf5",
+        "storage_id": "b9f84ae314fadf39eba5f618a106d838f746494118d02cb3b5acc61cc2f71a4f",
+        "substitutes": true,
+        "storage_isolated": true,
+        "network_guard": true,
+        "tracing_disabled": true,
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      "instances": [
+        "3c0b1e74-813a-4537-8916-be51e3c9de1d",
+        "eeadbbb0-8d76-43b0-9f45-f1a8ee5d2ad8",
+        "92a259bb-323b-4128-8bca-ca2b13294bf5"
+      ],
+      "identity_checks": [
+        {
+          "fixture_id": "991254a7-fe98-4395-a5d8-064ea22bc445",
+          "instance_id": "3c0b1e74-813a-4537-8916-be51e3c9de1d",
+          "storage_id": "b9f84ae314fadf39eba5f618a106d838f746494118d02cb3b5acc61cc2f71a4f"
+        },
+        {
+          "fixture_id": "991254a7-fe98-4395-a5d8-064ea22bc445",
+          "instance_id": "eeadbbb0-8d76-43b0-9f45-f1a8ee5d2ad8",
+          "storage_id": "b9f84ae314fadf39eba5f618a106d838f746494118d02cb3b5acc61cc2f71a4f"
+        },
+        {
+          "fixture_id": "991254a7-fe98-4395-a5d8-064ea22bc445",
+          "instance_id": "92a259bb-323b-4128-8bca-ca2b13294bf5",
+          "storage_id": "b9f84ae314fadf39eba5f618a106d838f746494118d02cb3b5acc61cc2f71a4f"
+        }
+      ],
+      "direct_and_proxy_checked_each_instance": true,
+      "model_and_search_substitutes": true,
+      "original": {
+        "thread_id": "2ee45c49-d962-4e8b-b15c-e39c5553c2b4",
+        "turn_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "research_id": "8911cd04-7018-45cb-8417-2e901da2f64b",
+        "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+        "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "status": "completed",
+        "configuration_sha256": "67ccee4fdd17a5b5d7efb26fd07936d8e6a6f4e4093245aa5f99b4f75dce1988",
+        "original_report_policy_version": 2,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f204210-9130-662e-8009-f1a839613dda",
+          "node": "final_report_generation",
+          "reason": "revise_report",
+          "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "report_policy_version": 2,
+          "report_action": "revise_report"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "latest_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "action_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "reason": "latest_same_report_review",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "d010ae57-bf44-4fb8-9f5f-f17a32dcb2d4",
+            "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+            "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+            "characters": 6956,
+            "utf8_bytes": 12255,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "e721a18a-d60f-4720-90b0-10cf80af02c2",
+            "independent_issue_count": 4,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "during": {
+        "thread_id": "2ee45c49-d962-4e8b-b15c-e39c5553c2b4",
+        "turn_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "research_id": "8911cd04-7018-45cb-8417-2e901da2f64b",
+        "run_id": "114b7307-480d-4746-9429-d0d9f11687fd",
+        "attempt_id": "872109b0-b24a-4c74-bbbf-26005b55ef22",
+        "status": "accepted",
+        "configuration_sha256": "67ccee4fdd17a5b5d7efb26fd07936d8e6a6f4e4093245aa5f99b4f75dce1988",
+        "original_report_policy_version": 2,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "latest_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "action_report_sha256": null,
+          "reason": "latest_same_report_review",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "d010ae57-bf44-4fb8-9f5f-f17a32dcb2d4",
+            "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+            "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+            "characters": 6956,
+            "utf8_bytes": 12255,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "e721a18a-d60f-4720-90b0-10cf80af02c2",
+            "independent_issue_count": 4,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "interrupted": {
+        "thread_id": "2ee45c49-d962-4e8b-b15c-e39c5553c2b4",
+        "turn_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "research_id": "8911cd04-7018-45cb-8417-2e901da2f64b",
+        "run_id": "114b7307-480d-4746-9429-d0d9f11687fd",
+        "attempt_id": "872109b0-b24a-4c74-bbbf-26005b55ef22",
+        "status": "interrupted",
+        "configuration_sha256": "67ccee4fdd17a5b5d7efb26fd07936d8e6a6f4e4093245aa5f99b4f75dce1988",
+        "original_report_policy_version": 2,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f204210-9130-662e-8009-f1a839613dda",
+          "node": "final_report_generation",
+          "reason": "model_call_may_repeat"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "latest_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "action_report_sha256": null,
+          "reason": "latest_same_report_review",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "d010ae57-bf44-4fb8-9f5f-f17a32dcb2d4",
+            "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+            "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+            "characters": 6956,
+            "utf8_bytes": 12255,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "e721a18a-d60f-4720-90b0-10cf80af02c2",
+            "independent_issue_count": 4,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "unknown_interrupted": null,
+      "result": {
+        "thread_id": "2ee45c49-d962-4e8b-b15c-e39c5553c2b4",
+        "turn_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "research_id": "8911cd04-7018-45cb-8417-2e901da2f64b",
+        "run_id": "bb73d557-da0e-4c62-b231-92ba686d2018",
+        "attempt_id": "aa4da780-7911-4386-bd2f-c5b55c0613d5",
+        "status": "completed",
+        "configuration_sha256": "67ccee4fdd17a5b5d7efb26fd07936d8e6a6f4e4093245aa5f99b4f75dce1988",
+        "original_report_policy_version": 2,
+        "recovery": {
+          "allowed": false,
+          "reason": "already_completed"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "114062e1e20c8c4213c42dc3e419dbee9cc7a87cb2d4e0bd0c9e2079e0bf1f76",
+          "latest_report_sha256": "114062e1e20c8c4213c42dc3e419dbee9cc7a87cb2d4e0bd0c9e2079e0bf1f76",
+          "action_report_sha256": null,
+          "reason": "review_completed_without_important_issues",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "d010ae57-bf44-4fb8-9f5f-f17a32dcb2d4",
+            "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+            "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+            "characters": 6956,
+            "utf8_bytes": 12255,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "e721a18a-d60f-4720-90b0-10cf80af02c2",
+            "independent_issue_count": 4,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          },
+          {
+            "report_sha256": "114062e1e20c8c4213c42dc3e419dbee9cc7a87cb2d4e0bd0c9e2079e0bf1f76",
+            "parent_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "complete": true,
+            "writing_attempt_id": "9604dbb5-823b-47d9-b133-563e7ec80230",
+            "run_id": "bb73d557-da0e-4c62-b231-92ba686d2018",
+            "attempt_id": "aa4da780-7911-4386-bd2f-c5b55c0613d5",
+            "characters": 6991,
+            "utf8_bytes": 12356,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "f951b9f5-7238-5e06-825a-e52e48d66ade",
+            "independent_issue_count": 0,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "final_restart_read": {
+        "thread_id": "2ee45c49-d962-4e8b-b15c-e39c5553c2b4",
+        "turn_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "research_id": "8911cd04-7018-45cb-8417-2e901da2f64b",
+        "run_id": "bb73d557-da0e-4c62-b231-92ba686d2018",
+        "attempt_id": "aa4da780-7911-4386-bd2f-c5b55c0613d5",
+        "status": "completed",
+        "configuration_sha256": "67ccee4fdd17a5b5d7efb26fd07936d8e6a6f4e4093245aa5f99b4f75dce1988",
+        "original_report_policy_version": 2,
+        "recovery": {
+          "allowed": false,
+          "reason": "already_completed"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "114062e1e20c8c4213c42dc3e419dbee9cc7a87cb2d4e0bd0c9e2079e0bf1f76",
+          "latest_report_sha256": "114062e1e20c8c4213c42dc3e419dbee9cc7a87cb2d4e0bd0c9e2079e0bf1f76",
+          "action_report_sha256": null,
+          "reason": "review_completed_without_important_issues",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "d010ae57-bf44-4fb8-9f5f-f17a32dcb2d4",
+            "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+            "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+            "characters": 6956,
+            "utf8_bytes": 12255,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "e721a18a-d60f-4720-90b0-10cf80af02c2",
+            "independent_issue_count": 4,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          },
+          {
+            "report_sha256": "114062e1e20c8c4213c42dc3e419dbee9cc7a87cb2d4e0bd0c9e2079e0bf1f76",
+            "parent_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "complete": true,
+            "writing_attempt_id": "9604dbb5-823b-47d9-b133-563e7ec80230",
+            "run_id": "bb73d557-da0e-4c62-b231-92ba686d2018",
+            "attempt_id": "aa4da780-7911-4386-bd2f-c5b55c0613d5",
+            "characters": 6991,
+            "utf8_bytes": 12356,
+            "review_strategy": "light",
+            "review_status": "completed",
+            "independent_review_status": "completed",
+            "independent_review_attempt_id": "f951b9f5-7238-5e06-825a-e52e48d66ade",
+            "independent_issue_count": 0,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "browser_post_body": {
+        "research_id": "8911cd04-7018-45cb-8417-2e901da2f64b",
+        "parent_run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+        "checkpoint_id": "1f204210-9130-662e-8009-f1a839613dda",
+        "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+        "report_policy_version": 2,
+        "report_action": "revise_report"
+      },
+      "reader_get": "/atlas/threads/2ee45c49-d962-4e8b-b15c-e39c5553c2b4/submissions/62b77c9b-69b1-4ec0-803e-457f5fe40611?report_policy_version=2",
+      "calls_at_phase": {
+        "brief": 1,
+        "compression": 2,
+        "light-review": 1,
+        "native-created": 2,
+        "researcher": 1,
+        "scope-model": 2,
+        "scope-search": 1,
+        "search": 1,
+        "supervisor": 2,
+        "writer": 1
+      },
+      "phase": "before explicit click",
+      "calls_after": {
+        "brief": 1,
+        "compression": 2,
+        "light-review": 2,
+        "native-created": 4,
+        "researcher": 1,
+        "scope-model": 2,
+        "scope-search": 1,
+        "search": 1,
+        "supervisor": 2,
+        "writer": 2
+      },
+      "operation_or_recovery_delta": {
+        "writer": 1,
+        "light-review": 1,
+        "search": 0,
+        "scope-search": 0,
+        "supervisor": 0,
+        "researcher": 0,
+        "compression": 0,
+        "review": 0,
+        "excerpt-review": 0,
+        "condition-selection": 0
+      },
+      "final_calls": {
+        "brief": 1,
+        "compression": 2,
+        "light-review": 2,
+        "native-created": 4,
+        "researcher": 1,
+        "scope-model": 2,
+        "scope-search": 1,
+        "search": 1,
+        "supervisor": 2,
+        "writer": 2
+      },
+      "captured_model_inputs": [
+        {
+          "kind": "supervisor",
+          "input_sha256": "5571f9a07da869e03f8a6aa33d2c124a4b3ee42c4b3b3fb8fbf3cde27a3f5e37"
+        },
+        {
+          "kind": "researcher",
+          "input_sha256": "a467d6b1d097047f8ec3a629b20621230977335cdfaeff61f46ee5d6707bc23c"
+        },
+        {
+          "kind": "compression",
+          "input_sha256": "4716b7e34bef125763eaa9d69336969d7815254a2a729ae6dc2d1cf7776f5d8b"
+        },
+        {
+          "kind": "compression",
+          "input_sha256": "7fda62c2c8f3adb4e2589c96670b7f2aacd3eeed57e936d859fa21a279c7963a"
+        },
+        {
+          "kind": "supervisor",
+          "input_sha256": "05987419506569448c595ed13fbfd9a4a10ee99e22c725572930fc1a06c17a0d"
+        },
+        {
+          "kind": "writer",
+          "input_sha256": "6586e3c6ae134ce87aa13e6abfc169b2001e9d008dd1870e1680c16fc2b75055"
+        },
+        {
+          "kind": "light-review",
+          "input_sha256": "d66d356a7b84a1ead0fcd1bb9562dae2da62d8588085326d15bd82501e800b07",
+          "source_characters": 48000,
+          "key_passages": [
+            "Graphical diff displays the local patch before acceptance; unsupported agents require a separate check.",
+            "The graphical diff view does not perform cross-agent review or Git repository management.",
+            "Mobile session management is described by an independent third-party author, not the desktop vendor.",
+            "Mobile session management requires browser sign-in and an already connected desktop session.",
+            "Mobile sessions cannot automatically take over an unsupported desktop agent."
+          ],
+          "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602"
+        },
+        {
+          "kind": "writer",
+          "input_sha256": "4a469f9754d60eb652b205734e5f2bc93006a3bcd85a00a3f13d3f304ab68377",
+          "source_characters": 47032,
+          "key_passages": [
+            "Graphical diff displays the local patch before acceptance; unsupported agents require a separate check.",
+            "The graphical diff view does not perform cross-agent review or Git repository management.",
+            "Mobile session management is described by an independent third-party author, not the desktop vendor.",
+            "Mobile session management requires browser sign-in and an already connected desktop session.",
+            "Mobile sessions cannot automatically take over an unsupported desktop agent."
+          ],
+          "parent_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "optional_coordinates_required": false
+        },
+        {
+          "kind": "light-review",
+          "input_sha256": "809277ba08df3284ae47fb7c98921a391d66ced55a5e13011349081b61ee35dc",
+          "source_characters": 48000,
+          "key_passages": [
+            "Graphical diff displays the local patch before acceptance; unsupported agents require a separate check.",
+            "The graphical diff view does not perform cross-agent review or Git repository management.",
+            "Mobile session management is described by an independent third-party author, not the desktop vendor.",
+            "Mobile session management requires browser sign-in and an already connected desktop session.",
+            "Mobile sessions cannot automatically take over an unsupported desktop agent."
+          ],
+          "report_sha256": "114062e1e20c8c4213c42dc3e419dbee9cc7a87cb2d4e0bd0c9e2079e0bf1f76"
+        }
+      ],
+      "refusals": [
+        {
+          "status": 409,
+          "reason": "recovery_report_changed"
+        },
+        {
+          "status": 409,
+          "reason": "recovery_checkpoint_changed"
+        },
+        {
+          "status": 409,
+          "reason": "report_action_mismatch"
+        },
+        {
+          "status": 400,
+          "reason": "invalid_submission"
+        },
+        {
+          "status": 409,
+          "reason": "report_action_requires_policy_version"
+        }
+      ],
+      "expired": {
+        "status": 409,
+        "reason": "recovery_not_available"
+      },
+      "competing_post_statuses": null,
+      "calls_not_repeated": null,
+      "both_manuscripts_readable": null,
+      "new_command_disallowed": null,
+      "before_review": {
+        "thread_id": "2ee45c49-d962-4e8b-b15c-e39c5553c2b4",
+        "turn_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "research_id": "8911cd04-7018-45cb-8417-2e901da2f64b",
+        "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+        "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+        "status": "accepted",
+        "configuration_sha256": "67ccee4fdd17a5b5d7efb26fd07936d8e6a6f4e4093245aa5f99b4f75dce1988",
+        "original_report_policy_version": 2,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "latest_report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+          "action_report_sha256": null,
+          "reason": "first_complete_report",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "4423eaeacee4bd95d373af9e3ee1cdfe7d8cd734d2d76dc0016ee5a84d392602",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "d010ae57-bf44-4fb8-9f5f-f17a32dcb2d4",
+            "run_id": "0f25e912-19d5-4593-b789-65df7ab49b28",
+            "attempt_id": "62b77c9b-69b1-4ec0-803e-457f5fe40611",
+            "characters": 6956,
+            "utf8_bytes": 12255,
+            "review_strategy": "light",
+            "review_status": "running",
+            "independent_review_status": "running",
+            "independent_review_attempt_id": "e721a18a-d60f-4720-90b0-10cf80af02c2",
+            "independent_issue_count": null,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "source_report": "frontend/test-results/stabilize-native-modern-final-results.json"
+    },
+    {
+      "title": "stabilize native: H3 competing tabs and unknown write never resend",
+      "status": "passed",
+      "duration_ms": 37295,
+      "isolation": {
+        "fixture_id": "7f569631-1198-4ede-8ab4-7436af4ed2de",
+        "instance_id": "6128f171-3570-42b9-a430-ad86298a950f",
+        "storage_id": "cdc39cf3833433271ef5d59316124def9eef1159b4fe8e263e0c309f8880b334",
+        "substitutes": true,
+        "storage_isolated": true,
+        "network_guard": true,
+        "tracing_disabled": true,
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      "instances": [
+        "6b109eef-f184-4310-8e28-d89a7b6c116d",
+        "6128f171-3570-42b9-a430-ad86298a950f"
+      ],
+      "identity_checks": [
+        {
+          "fixture_id": "7f569631-1198-4ede-8ab4-7436af4ed2de",
+          "instance_id": "6b109eef-f184-4310-8e28-d89a7b6c116d",
+          "storage_id": "cdc39cf3833433271ef5d59316124def9eef1159b4fe8e263e0c309f8880b334"
+        },
+        {
+          "fixture_id": "7f569631-1198-4ede-8ab4-7436af4ed2de",
+          "instance_id": "6128f171-3570-42b9-a430-ad86298a950f",
+          "storage_id": "cdc39cf3833433271ef5d59316124def9eef1159b4fe8e263e0c309f8880b334"
+        }
+      ],
+      "direct_and_proxy_checked_each_instance": true,
+      "model_and_search_substitutes": true,
+      "original": {
+        "thread_id": "304e3c52-fc06-4c41-81be-a50f3b6485dd",
+        "turn_id": "3408d4f2-dcdc-4097-8ced-a2efb43a8d28",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "3a1bd7aa-18a7-415e-85e6-83aa025aa434",
+        "attempt_id": "3408d4f2-dcdc-4097-8ced-a2efb43a8d28",
+        "status": "completed",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f204212-6618-633e-8000-dbb4091ec949",
+          "node": "final_report_generation",
+          "reason": "revise_report",
+          "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "report_policy_version": 2,
+          "report_action": "revise_report"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "action_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "reason": "first_complete_report",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "263d0318-40cc-4296-ba0a-a5fa05bb5471",
+            "run_id": "3a1bd7aa-18a7-415e-85e6-83aa025aa434",
+            "attempt_id": "3408d4f2-dcdc-4097-8ced-a2efb43a8d28",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          }
+        ]
+      },
+      "during": null,
+      "interrupted": null,
+      "unknown_interrupted": {
+        "thread_id": "304e3c52-fc06-4c41-81be-a50f3b6485dd",
+        "turn_id": "3408d4f2-dcdc-4097-8ced-a2efb43a8d28",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "a0c64f05-7d0f-4800-818f-651958db4df6",
+        "attempt_id": "806f4c6f-17ae-4429-b3b2-9e355093ee84",
+        "status": "interrupted",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f204212-6618-633e-8000-dbb4091ec949",
+          "node": "final_report_generation",
+          "reason": "model_call_may_repeat"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "action_report_sha256": null,
+          "reason": "first_complete_report",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "263d0318-40cc-4296-ba0a-a5fa05bb5471",
+            "run_id": "3a1bd7aa-18a7-415e-85e6-83aa025aa434",
+            "attempt_id": "3408d4f2-dcdc-4097-8ced-a2efb43a8d28",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          }
+        ]
+      },
+      "result": {
+        "thread_id": "304e3c52-fc06-4c41-81be-a50f3b6485dd",
+        "turn_id": "3408d4f2-dcdc-4097-8ced-a2efb43a8d28",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "205d4177-64fb-4cb9-845d-d519158c942f",
+        "attempt_id": "deac7f26-ffb4-4ed0-a16b-caa88234718f",
+        "status": "completed",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": false,
+          "reason": "already_completed"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "action_report_sha256": null,
+          "reason": "first_complete_report",
+          "stop_reason": "request_receipt_unknown"
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "263d0318-40cc-4296-ba0a-a5fa05bb5471",
+            "run_id": "3a1bd7aa-18a7-415e-85e6-83aa025aa434",
+            "attempt_id": "3408d4f2-dcdc-4097-8ced-a2efb43a8d28",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          }
+        ]
+      },
+      "final_restart_read": null,
+      "browser_post_body": {
+        "research_id": "synthetic-legacy-candidate",
+        "parent_run_id": "3a1bd7aa-18a7-415e-85e6-83aa025aa434",
+        "checkpoint_id": "1f204212-6618-633e-8000-dbb4091ec949",
+        "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+        "report_policy_version": 2,
+        "report_action": "revise_report"
+      },
+      "reader_get": "/atlas/threads/304e3c52-fc06-4c41-81be-a50f3b6485dd/submissions/3408d4f2-dcdc-4097-8ced-a2efb43a8d28?report_policy_version=2",
+      "calls_at_phase": {
+        "native-created": 1,
+        "writer": 1
+      },
+      "phase": "physical send with unknown result",
+      "calls_after": {
+        "native-created": 2,
+        "writer": 1
+      },
+      "operation_or_recovery_delta": {
+        "writer": 0,
+        "light-review": 0,
+        "search": 0,
+        "scope-search": 0,
+        "supervisor": 0,
+        "researcher": 0,
+        "compression": 0,
+        "review": 0,
+        "excerpt-review": 0,
+        "condition-selection": 0
+      },
+      "final_calls": {
+        "native-created": 2,
+        "writer": 1
+      },
+      "captured_model_inputs": null,
+      "refusals": null,
+      "expired": null,
+      "competing_post_statuses": [
+        200,
+        409
+      ],
+      "calls_not_repeated": true,
+      "both_manuscripts_readable": null,
+      "new_command_disallowed": null,
+      "before_review": null,
+      "source_report": "frontend/test-results/stabilize-native-modern-final-results.json"
+    },
+    {
+      "title": "stabilize native: H3 unknown recheck keeps both manuscripts without a new send",
+      "status": "passed",
+      "duration_ms": 35499,
+      "isolation": {
+        "fixture_id": "2a895b2e-f4ae-417c-bfbe-e7d3dcc03352",
+        "instance_id": "79de0714-1cde-4e71-a429-2837d73eeda7",
+        "storage_id": "5160aceb4859ebf8713798720aaeb1d8dd36727f8381bd1129ae7c6f41270f9c",
+        "substitutes": true,
+        "storage_isolated": true,
+        "network_guard": true,
+        "tracing_disabled": true,
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      "instances": [
+        "8d6f9152-b0c2-4272-a2dc-e372128dc281",
+        "79de0714-1cde-4e71-a429-2837d73eeda7"
+      ],
+      "identity_checks": [
+        {
+          "fixture_id": "2a895b2e-f4ae-417c-bfbe-e7d3dcc03352",
+          "instance_id": "8d6f9152-b0c2-4272-a2dc-e372128dc281",
+          "storage_id": "5160aceb4859ebf8713798720aaeb1d8dd36727f8381bd1129ae7c6f41270f9c"
+        },
+        {
+          "fixture_id": "2a895b2e-f4ae-417c-bfbe-e7d3dcc03352",
+          "instance_id": "79de0714-1cde-4e71-a429-2837d73eeda7",
+          "storage_id": "5160aceb4859ebf8713798720aaeb1d8dd36727f8381bd1129ae7c6f41270f9c"
+        }
+      ],
+      "direct_and_proxy_checked_each_instance": true,
+      "model_and_search_substitutes": true,
+      "original": {
+        "thread_id": "2bd8461e-0fef-4fac-8ad5-ebe5fb785443",
+        "turn_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "bd03d241-8bd7-4c52-a7de-3f853ee02eb1",
+        "attempt_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+        "status": "completed",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f204213-c434-6568-8000-1b72bbbe4245",
+          "node": "final_report_generation",
+          "reason": "revise_report",
+          "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "report_policy_version": 2,
+          "report_action": "revise_report"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "action_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "reason": "first_complete_report",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "82fdf72d-4d52-492d-8a91-011ed1ba8620",
+            "run_id": "bd03d241-8bd7-4c52-a7de-3f853ee02eb1",
+            "attempt_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          }
+        ]
+      },
+      "during": {
+        "thread_id": "2bd8461e-0fef-4fac-8ad5-ebe5fb785443",
+        "turn_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "a700d62e-7494-4977-9674-d27d5547827a",
+        "attempt_id": "44781b40-d00b-4ff5-8251-d5c628c47c0f",
+        "status": "accepted",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "action_report_sha256": null,
+          "reason": "review_unavailable",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "82fdf72d-4d52-492d-8a91-011ed1ba8620",
+            "run_id": "bd03d241-8bd7-4c52-a7de-3f853ee02eb1",
+            "attempt_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          },
+          {
+            "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+            "parent_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "complete": true,
+            "writing_attempt_id": "cb4d1aee-aa9f-4b6c-8e17-85251ad88c0a",
+            "run_id": "a700d62e-7494-4977-9674-d27d5547827a",
+            "attempt_id": "44781b40-d00b-4ff5-8251-d5c628c47c0f",
+            "characters": 9926,
+            "utf8_bytes": 10022,
+            "review_strategy": "light",
+            "review_status": "running",
+            "independent_review_status": "running",
+            "independent_review_attempt_id": "918522d5-2364-594e-a58a-97256835cd1c",
+            "independent_issue_count": null,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "interrupted": null,
+      "unknown_interrupted": {
+        "thread_id": "2bd8461e-0fef-4fac-8ad5-ebe5fb785443",
+        "turn_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "a700d62e-7494-4977-9674-d27d5547827a",
+        "attempt_id": "44781b40-d00b-4ff5-8251-d5c628c47c0f",
+        "status": "interrupted",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": true,
+          "checkpoint_id": "1f204213-c434-6568-8000-1b72bbbe4245",
+          "node": "final_report_generation",
+          "reason": "model_call_may_repeat"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "action_report_sha256": null,
+          "reason": "review_unavailable",
+          "stop_reason": null
+        },
+        "native_run_status": "running",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "82fdf72d-4d52-492d-8a91-011ed1ba8620",
+            "run_id": "bd03d241-8bd7-4c52-a7de-3f853ee02eb1",
+            "attempt_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          },
+          {
+            "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+            "parent_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "complete": true,
+            "writing_attempt_id": "cb4d1aee-aa9f-4b6c-8e17-85251ad88c0a",
+            "run_id": "a700d62e-7494-4977-9674-d27d5547827a",
+            "attempt_id": "44781b40-d00b-4ff5-8251-d5c628c47c0f",
+            "characters": 9926,
+            "utf8_bytes": 10022,
+            "review_strategy": "light",
+            "review_status": "running",
+            "independent_review_status": "running",
+            "independent_review_attempt_id": "918522d5-2364-594e-a58a-97256835cd1c",
+            "independent_issue_count": null,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "result": {
+        "thread_id": "2bd8461e-0fef-4fac-8ad5-ebe5fb785443",
+        "turn_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+        "research_id": "synthetic-legacy-candidate",
+        "run_id": "2405b7fd-130b-413d-8726-5511fa9f22bd",
+        "attempt_id": "47271a53-b761-4fa5-af93-2c940f0bddb6",
+        "status": "completed",
+        "configuration_sha256": "bd6c1458240963f21dafaf25964f07fb92eb650141691d1a1f4a406eec249b2c",
+        "original_report_policy_version": null,
+        "recovery": {
+          "allowed": false,
+          "reason": "already_completed"
+        },
+        "report_selection": {
+          "version": 1,
+          "preferred_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+          "latest_report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+          "action_report_sha256": null,
+          "reason": "review_unavailable",
+          "stop_reason": null
+        },
+        "native_run_status": "success",
+        "versions": [
+          {
+            "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "parent_report_sha256": null,
+            "complete": true,
+            "writing_attempt_id": "82fdf72d-4d52-492d-8a91-011ed1ba8620",
+            "run_id": "bd03d241-8bd7-4c52-a7de-3f853ee02eb1",
+            "attempt_id": "73e801ce-f711-453e-9ae3-0e2ef6edc5cb",
+            "characters": 9891,
+            "utf8_bytes": 9921,
+            "review_strategy": null,
+            "review_status": "completed",
+            "independent_review_status": null,
+            "independent_review_attempt_id": null,
+            "independent_issue_count": null,
+            "legacy_verified_count": 44,
+            "legacy_pending_count": 9
+          },
+          {
+            "report_sha256": "6ee937351dbf9313285cfa6e67b4d0a3a7b46d97858bed62593c25a0136e023c",
+            "parent_report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+            "complete": true,
+            "writing_attempt_id": "8f275b2d-3222-4184-b3af-7eddcf4d260d",
+            "run_id": "2405b7fd-130b-413d-8726-5511fa9f22bd",
+            "attempt_id": "47271a53-b761-4fa5-af93-2c940f0bddb6",
+            "characters": 9926,
+            "utf8_bytes": 10022,
+            "review_strategy": "light",
+            "review_status": "unavailable",
+            "independent_review_status": "unavailable",
+            "independent_review_attempt_id": "918522d5-2364-594e-a58a-97256835cd1c",
+            "independent_issue_count": null,
+            "legacy_verified_count": null,
+            "legacy_pending_count": null
+          }
+        ]
+      },
+      "final_restart_read": null,
+      "browser_post_body": {
+        "research_id": "synthetic-legacy-candidate",
+        "parent_run_id": "bd03d241-8bd7-4c52-a7de-3f853ee02eb1",
+        "checkpoint_id": "1f204213-c434-6568-8000-1b72bbbe4245",
+        "report_sha256": "e01d44cbc98e61dcf9b3546fb8ea9ba49a6c977dee5793db3ca01da7fad14f59",
+        "report_policy_version": 2,
+        "report_action": "revise_report"
+      },
+      "reader_get": "/atlas/threads/2bd8461e-0fef-4fac-8ad5-ebe5fb785443/submissions/73e801ce-f711-453e-9ae3-0e2ef6edc5cb?report_policy_version=2",
+      "calls_at_phase": {
+        "light-review": 1,
+        "native-created": 1,
+        "writer": 1
+      },
+      "phase": "physical send with unknown result",
+      "calls_after": {
+        "light-review": 1,
+        "native-created": 2,
+        "writer": 1
+      },
+      "operation_or_recovery_delta": {
+        "writer": 0,
+        "light-review": 0,
+        "search": 0,
+        "scope-search": 0,
+        "supervisor": 0,
+        "researcher": 0,
+        "compression": 0,
+        "review": 0,
+        "excerpt-review": 0,
+        "condition-selection": 0
+      },
+      "final_calls": {
+        "light-review": 1,
+        "native-created": 2,
+        "writer": 1
+      },
+      "captured_model_inputs": null,
+      "refusals": null,
+      "expired": null,
+      "competing_post_statuses": null,
+      "calls_not_repeated": null,
+      "both_manuscripts_readable": true,
+      "new_command_disallowed": true,
+      "before_review": null,
+      "source_report": "frontend/test-results/stabilize-native-modern-final-results.json"
+    }
+  ],
+  "prior_round": {
+    "repaired_and_rerun": true,
+    "failures": [
+      "H3 same-SHA card reading collapsed during writer identity refresh",
+      "H4 readonly identity polling before controlled retry fix",
+      "unknown writer cause wrapped as writing_failed instead of request_receipt_unknown"
+    ],
+    "result": "1 passed / 3 failed",
+    "source": "frontend/test-results/stabilize-native-modern-results.json"
+  },
+  "omitted": "完整合成正文、原始fixture日志、原始9MB报告器载荷、内部私有映射及个人路径不提交",
+  "unverified": [
+    "线上模型语义质量",
+    "真实供应商效果/延迟/价格/账单",
+    "个人历史库",
+    "生产部署"
+  ],
+  "supplemental_browser_capture": {
+    "command": "npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep 'stabilize native: H[34] real receipt' --output=test-results/stabilize-native-visual --reporter=list,json",
+    "result": "2 passed (1.5m)",
+    "purpose": "The element screenshot was too tall to show the complete header; capture the actual viewport after scrolling the reading selector into view. Original positive assertions remain unchanged.",
+    "source_report": "frontend/test-results/stabilize-native-visual-results.json",
+    "stats": {
+      "startTime": "2026-12-30T07:27:32.5Z",
+      "duration": 92580.358,
+      "expected": 2,
+      "skipped": 0,
+      "unexpected": 0,
+      "flaky": 0
+    },
+    "cases": [
+      {
+        "title": "stabilize native: H3 real receipt click revision recheck and restart",
+        "status": "passed",
+        "duration_ms": 31447,
+        "isolation": {
+          "fixture_id": "3a22f6e0-6031-45a7-acc3-8de14d7b2692",
+          "instance_id": "507817e7-9488-46dd-b2b5-f79b7e772433",
+          "storage_id": "667df1ed6290af68fe481d5b7542938053cd3ec1c08b76bd09480e6b365ed186",
+          "substitutes": true,
+          "storage_isolated": true,
+          "network_guard": true,
+          "tracing_disabled": true,
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        "instances": [
+          "ea7d9e6c-c8ec-4d0c-b5c5-e336d6da03a9",
+          "38ecda87-af7e-420f-9c0e-8507ed07ccf5",
+          "507817e7-9488-46dd-b2b5-f79b7e772433"
+        ],
+        "identity_checks": [
+          {
+            "fixture_id": "3a22f6e0-6031-45a7-acc3-8de14d7b2692",
+            "instance_id": "ea7d9e6c-c8ec-4d0c-b5c5-e336d6da03a9",
+            "storage_id": "667df1ed6290af68fe481d5b7542938053cd3ec1c08b76bd09480e6b365ed186"
+          },
+          {
+            "fixture_id": "3a22f6e0-6031-45a7-acc3-8de14d7b2692",
+            "instance_id": "38ecda87-af7e-420f-9c0e-8507ed07ccf5",
+            "storage_id": "667df1ed6290af68fe481d5b7542938053cd3ec1c08b76bd09480e6b365ed186"
+          },
+          {
+            "fixture_id": "3a22f6e0-6031-45a7-acc3-8de14d7b2692",
+            "instance_id": "507817e7-9488-46dd-b2b5-f79b7e772433",
+            "storage_id": "667df1ed6290af68fe481d5b7542938053cd3ec1c08b76bd09480e6b365ed186"
+          }
+        ],
+        "calls": {
+          "light-review": 1,
+          "native-created": 2,
+          "writer": 1
+        }
+      },
+      {
+        "title": "stabilize native: H4 real receipt click revision recheck and restart",
+        "status": "passed",
+        "duration_ms": 57889,
+        "isolation": {
+          "fixture_id": "c5efca3b-1af5-4d1d-8d97-e791a16fab58",
+          "instance_id": "5dc13df8-4315-44af-b5ee-dc62e0ca57d8",
+          "storage_id": "a4fd1b613fe17b0f8981a246ff59f0a19177fa686aadb47822575684bdba7d24",
+          "substitutes": true,
+          "storage_isolated": true,
+          "network_guard": true,
+          "tracing_disabled": true,
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        "instances": [
+          "aff282b7-6c0d-46ce-95e7-6e2b89521ced",
+          "bbf148ec-c554-4e69-8a71-29c05d365684",
+          "5dc13df8-4315-44af-b5ee-dc62e0ca57d8"
+        ],
+        "identity_checks": [
+          {
+            "fixture_id": "c5efca3b-1af5-4d1d-8d97-e791a16fab58",
+            "instance_id": "aff282b7-6c0d-46ce-95e7-6e2b89521ced",
+            "storage_id": "a4fd1b613fe17b0f8981a246ff59f0a19177fa686aadb47822575684bdba7d24"
+          },
+          {
+            "fixture_id": "c5efca3b-1af5-4d1d-8d97-e791a16fab58",
+            "instance_id": "bbf148ec-c554-4e69-8a71-29c05d365684",
+            "storage_id": "a4fd1b613fe17b0f8981a246ff59f0a19177fa686aadb47822575684bdba7d24"
+          },
+          {
+            "fixture_id": "c5efca3b-1af5-4d1d-8d97-e791a16fab58",
+            "instance_id": "5dc13df8-4315-44af-b5ee-dc62e0ca57d8",
+            "storage_id": "a4fd1b613fe17b0f8981a246ff59f0a19177fa686aadb47822575684bdba7d24"
+          }
+        ],
+        "calls": {
+          "brief": 1,
+          "compression": 2,
+          "light-review": 2,
+          "native-created": 4,
+          "researcher": 1,
+          "scope-model": 2,
+          "scope-search": 1,
+          "search": 1,
+          "supervisor": 2,
+          "writer": 2
+        }
+      }
+    ],
+    "images": [
+      "native-H3-complete.png",
+      "native-H4-complete.png"
+    ]
+  }
+}

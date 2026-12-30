@@ -209,10 +209,20 @@ def coverage_prompt(state):
               "消解须用 after 指向已见决策、resolves 指向原 gap_id 或决策，并提供同对象维度的可核对依据。"
               "全部方向确认且必读页满足、无未决事项时用 ResearchComplete 提前收束。"
               "以下为有界视图，完整身份和历史另存；未展示不代表已解决。\n")
+    light = (state.get("effective_config") or {}).get("report_policy_version") == 2
+    if light:
+        header = ("\n在本轮判断已确认对象和必要条件能否回答。资料足够或没有实质下一步时收尾；"
+                  "pending 是待判断，不代表没有来源。用 coverage 的 judgment 和 support 引用下方材料短标识，"
+                  "程序回查来源位置；不要生成哈希或偏移，不做逐句证明。仅当前可见材料可支持判断。"
+                  "gaps/conflicts 只写具体未解决条件，新增取证须引用有效 gap_id，格式补齐无需研究。\n")
     limit = min(4000, policy["supervisor_context_chars"] // 3)
     payload = {"version": 1, "details_version": 1, "complete": current["complete"],
                "source_count": current["source_count"], "required_pages_missing": [],
                "directions": [], "omitted": False}
+    if light:
+        from deep_research.research_coverage import visible_materials
+        payload["materials"] = [{key: row[key] for key in ("id", "url", "title", "text")}
+                                for row in visible_materials(state)]
 
     def render(value):
         return header + json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -228,6 +238,10 @@ def coverage_prompt(state):
                  "object_ids": row.get("object_ids", []), "dimensions": row.get("dimensions", [row.get("text", "")]),
                  "source_urls": [], "active_gaps": [],
                  "decision_ids": sorted({item["decision_id"] for item in row["judgments"] if item["decision_id"]})}
+        if light and row.get("object_dimensions"):
+            entry["object_dimensions"] = row["object_dimensions"]
+        if light and row.get("dimension_ids"):
+            entry["dimension_ids"] = row["dimension_ids"]
         candidate = {**payload, "directions": [*payload["directions"], entry]}
         if len(render(candidate)) > limit:
             entry = {"id": row["id"], "status": row["status"], "confirmed": row["confirmed"],

@@ -7,8 +7,8 @@
 | [研究会话与业务状态](specs/research-lifecycle/spec.md) | `research-lifecycle` | [test_full_workflow.py](../tests/test_full_workflow.py)、[live.spec.ts](../frontend/tests/live.spec.ts)、[recordings.spec.ts](../frontend/tests/recordings.spec.ts)、[recent-conversations.spec.ts](../frontend/tests/recent-conversations.spec.ts) |
 | [按次配置与模型调用](specs/run-configuration/spec.md) | `run-configuration` | [test_run_configuration.py](../tests/test_run_configuration.py)、[test_usage_accounting.py](../tests/test_usage_accounting.py)、[test_research_agent_scope.py](../tests/test_research_agent_scope.py)、[test_structured_output_stream.py](../tests/test_structured_output_stream.py) |
 | [研究约束与证据采集](specs/evidence-collection/spec.md) | `evidence-collection` | [test_research_requirements.py](../tests/test_research_requirements.py)、[test_research_agent_skills.py](../tests/test_research_agent_skills.py)、[test_source_evidence.py](../tests/test_source_evidence.py)、[test_research_material_cache.py](../tests/test_research_material_cache.py) |
-| [研究委派与独立 Worker](specs/task-coordination/spec.md) | `task-coordination` | [test_full_workflow.py](../tests/test_full_workflow.py)、[test_research_budget.py](../tests/test_research_budget.py)、[test_research_worker_queue.py](../tests/test_research_worker_queue.py)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
-| [幂等受理与执行恢复](specs/submission-recovery/spec.md) | `submission-recovery` | [test_submission_journal.py](../tests/test_submission_journal.py)、[test_atlas_native_checkpoints.py](../tests/test_atlas_native_checkpoints.py)、[live-submissions.spec.ts](../frontend/tests/live-submissions.spec.ts)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
+| [研究委派与独立 Worker](specs/task-coordination/spec.md) | `task-coordination` | [test_full_workflow.py](../tests/test_full_workflow.py)、[test_research_scope_closure.py](../tests/test_research_scope_closure.py)、[test_research_budget.py](../tests/test_research_budget.py)、[test_research_worker_queue.py](../tests/test_research_worker_queue.py)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
+| [幂等受理与执行恢复](specs/submission-recovery/spec.md) | `submission-recovery` | [test_submission_journal.py](../tests/test_submission_journal.py)、[test_stabilize_report_actions.py](../tests/test_stabilize_report_actions.py)、[test_legacy_report_stream_reconciliation.py](../tests/test_legacy_report_stream_reconciliation.py)、[test_atlas_native_checkpoints.py](../tests/test_atlas_native_checkpoints.py)、[live-submissions.spec.ts](../frontend/tests/live-submissions.spec.ts)、[live-recovery.spec.ts](../frontend/tests/live-recovery.spec.ts) |
 | [实时进度与事件回放](specs/event-replay/spec.md) | `event-replay` | [test_event_journal.py](../tests/test_event_journal.py)、[test_report_streaming.py](../tests/test_report_streaming.py)、[live-events.spec.ts](../frontend/tests/live-events.spec.ts)、[live-report.spec.ts](../frontend/tests/live-report.spec.ts) |
 | [报告核验与补证](specs/report-review/spec.md) | `report-review` | [test_report_review.py](../tests/test_report_review.py)、[test_report_review_support.py](../tests/test_report_review_support.py)、[test_report_repair.py](../tests/test_report_repair.py)、[test_report_presentation_protocol.py](../tests/test_report_presentation_protocol.py)、[test_submission_journal.py](../tests/test_submission_journal.py)、[test_full_workflow.py](../tests/test_full_workflow.py) |
 | [流程编辑与版本管理](specs/workflow-management/spec.md) | `workflow-management` | [test_workflow_definition.py](../tests/test_workflow_definition.py)、[test_workflow_store.py](../tests/test_workflow_store.py)、[workflow-contract.spec.ts](../frontend/tests/workflow-contract.spec.ts)、[workflow-editor.spec.ts](../frontend/tests/workflow-editor.spec.ts) |
@@ -21,6 +21,18 @@
 完整报告提前交付、核验标记与带提示导出见 [report-delivery.spec.ts](../frontend/tests/report-delivery.spec.ts)，历史候选稿及逐项证明恢复见 [report-review-recovery.spec.ts](../frontend/tests/report-review-recovery.spec.ts)。后端的裁剪前核验摘要见 [test_review_batches.py](../tests/test_review_batches.py) 和 [test_report_revision_gates.py](../tests/test_report_revision_gates.py)。操作说明见 [报告阅读与证据核验](../frontend/docs/report-delivery.md)。
 
 当前默认报告交付策略由 `report_policy_version: 2` 协商。完整正文先交付，再进行一次独立整体轻量审阅；显式修订只允许一次整稿写作和一次复查。旧客户端省略该字段时保持历史审核路径。定向验证入口包括 `tests/test_research_agent_scope.py`、`tests/test_research_coverage.py`、`tests/test_report_streaming.py`、`frontend/tests/report-delivery.spec.ts` 和 `frontend/tests/evidence-control-protocol.spec.ts`。
+
+策略 2 的旧稿读者协商、提前持久交付、同稿新重审、一次整稿修订及默认版本保护见 [test_stabilize_report_actions.py](../tests/test_stabilize_report_actions.py)。确认范围、实际 Worker 检索、拒绝计划与四轮收束见 [test_research_scope_closure.py](../tests/test_research_scope_closure.py)。旧严格写作流的已收正文对账及未知回执禁重发见 [test_legacy_report_stream_reconciliation.py](../tests/test_legacy_report_stream_reconciliation.py)，该兼容路径不释放策略 2 的未知发送。
+
+H1–H4/N 公开脱敏输入与同输入旧行为对照见 [test_stabilize_delivery_fixtures.py](../tests/test_stabilize_delivery_fixtures.py) 和 [test_stabilize_delivery_materials.py](../tests/test_stabilize_delivery_materials.py)，材料、身份及单次 HTTP 发送说明见 [轻量报告材料与离线样本](../docs/stabilize-delivery-materials.md)。工作台的分级意见、错误通过字段、所选版本、导出及整体活动展示见 [stabilize-report-delivery.spec.ts](../frontend/tests/stabilize-report-delivery.spec.ts)。
+
+真实本地后端到浏览器点击、恢复 POST、写作、复查及重启回读的 H3/H4 用例位于 [submission-api.spec.ts](../frontend/tests/submission-api.spec.ts)，名称前缀为 `stabilize native:`。先按 [工作台契约的 1B 专用隔离入口](../frontend/docs/backend-contract.md#1b-受理与执行故障验收) 完成启动和身份核对，再在仓库根目录执行：
+
+```powershell
+npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --grep '^stabilize native:'
+```
+
+原 `report native:` 兼容组继续使用未协商策略 2 的旧读者和原配置，保留旧断言；新版原生用例另行验证，不能用按钮出现、空调用或旧组通过代替 H3/H4 的真实受理与输入证据。规范结构校验、替身执行及线上模型效果分别记录。
 
 作者推断说明和混合问题的部分局部修订见 [作者说明与局部修订验收](../docs/report-revision-progress-verification.md)，包括双步骤说明确认、暂缓项保留、完整阻断证明禁复用及原107项报告的只读回归。
 

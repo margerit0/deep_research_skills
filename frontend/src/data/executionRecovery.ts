@@ -22,6 +22,8 @@ export function applyReceipt(
     server && values
       ? applySnapshot(research, server, values, receipt.attempt_id, receipt.attempts)
       : { ...research }
+  next.reportReaderPolicyVersion =
+    research.reportReaderPolicyVersion ?? research.config.report_policy_version
   if (receipt.configuration) next.config = receipt.configuration
   const owner = {
     turns: next.turns,
@@ -157,6 +159,14 @@ export function executionMessage(receipt: SubmissionReceipt): string {
     return '服务端缺少可验证的运行或检查点，暂时无法继续。已保留确认过的成果。'
   if (receipt.status === 'rejected')
     return '此会话的提交发生冲突。请读取最新状态，或新建研究并保留当前记录。'
+  if (receipt.recovery.allowed && receipt.recovery.report_policy_version === 2) {
+    if (receipt.recovery.reason === 'retry_report_review')
+      return '报告稿件已保存。重新审阅会对同稿执行一次独立审阅，复用已完成的研究结果。此次模型调用按本轮配置计费。'
+    if (receipt.recovery.reason === 'revise_report')
+      return '将按审阅意见执行一次整稿写作；仅在正文变化时复查新稿。复用现有来源和笔记，写作与复查模型调用按本轮配置计费。'
+    if (receipt.recovery.reason === 'add_report_evidence')
+      return '补充证据会读取你指定的合规页面，并对同稿执行一次独立审阅。页面读取及审阅模型调用按本轮配置计费。'
+  }
   if (receipt.recovery.allowed && receipt.recovery.reason === 'retry_report_review')
     return '报告稿件已保存。重新核验只审原稿，复用已完成的研究结果，不改写正文。剩余核验步骤会调用模型并按本轮配置计费。'
   if (receipt.recovery.allowed && receipt.recovery.reason === 'revise_report')

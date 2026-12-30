@@ -502,11 +502,14 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                 <StableReport
                   thread={thread.live!}
                   research={run}
-                  onSelectVersion={(sha256) =>
+                  onSelectVersion={(sha256, automatic) =>
                     controller.dispatch({
                       type: 'report-select',
                       researchId: run.id,
                       reportSha256: sha256,
+                      automatic,
+                      expectedRunId: run.turns.at(-1)?.runId,
+                      expectedPreferredReportSha256: run.reportSelection?.preferred_report_sha256,
                     })
                   }
                   replayState={
@@ -555,7 +558,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                                 }}
                               >
                                 <p>
-                                  将读取补充来源，必要时据此修订报告并核验。此操作会调用模型及检索服务，按本轮配置计费。
+                                  {receipt.recovery.report_policy_version === 2
+                                    ? '将读取你指定的合规页面，并对同稿执行一次独立审阅。页面读取及审阅模型调用按本轮配置计费。'
+                                    : '将读取补充来源，必要时据此修订报告并核验。此操作会调用模型及检索服务，按本轮配置计费。'}
                                 </p>
                                 <label>
                                   补充证据链接
@@ -572,7 +577,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                                   className="cw-quiet"
                                   disabled={recoveryDisabled}
                                 >
-                                  补充证据并核验
+                                  {receipt.recovery.report_policy_version === 2
+                                    ? '补充证据并审阅'
+                                    : '补充证据并核验'}
                                 </button>
                               </form>
                             )}
@@ -593,7 +600,9 @@ export function LiveConversation({ controller }: { controller: WorkspaceControll
                                 {run.turns.at(-1)?.recoveryRequest
                                   ? '重试恢复请求'
                                   : receipt.recovery.reason === 'retry_report_review'
-                                    ? '重新核验'
+                                    ? receipt.recovery.report_policy_version === 2
+                                      ? '重新审阅'
+                                      : '重新核验'
                                     : receipt.recovery.reason === 'revise_report'
                                       ? '修订报告'
                                       : receipt.recovery.reason === 'retry_report_generation'

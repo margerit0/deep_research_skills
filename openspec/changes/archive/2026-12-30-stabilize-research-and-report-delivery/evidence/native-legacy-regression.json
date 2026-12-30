@@ -1,0 +1,1495 @@
+{
+  "schema_version": 1,
+  "data_kind": "脱敏离线回归实际执行结果；保留前两轮失败及修复证据",
+  "baseline_commit": "f28015c",
+  "legacy_reader": "配置目录不声明策略2，GET不协商策略2；原受理快照使用历史无预算协议；原九项断言保留",
+  "fixture_data": "tests/fixtures/super-agent-acceptance.json；仅模型/搜索/页面读取外发端替换",
+  "latest_complete_run": {
+    "command": "npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep '1B native: lost response|report native:' --workers=1 --output test-results/stabilize-native-complete",
+    "environment": {
+      "ATLAS_SUBMISSION_API": "1",
+      "ATLAS_TEST_PORT": "5187",
+      "ATLAS_SUBMISSION_PORT": "2047",
+      "ATLAS_BACKEND_URL": "http://127.0.0.1:2047"
+    },
+    "result": "10 passed (8.9m)",
+    "output": "frontend/test-results/stabilize-native-complete",
+    "legacy_report_cases": 9,
+    "c10_cases": 1,
+    "failed": 0,
+    "skipped": 0,
+    "last_run_status": {
+      "status": "passed",
+      "failedTests": []
+    },
+    "isolation_evidence_validation": "10/10 非空预期模型/搜索调用、专属 fixture 与 storage、每次重启实例、替身与 guard、最终网络及存储计数均核验通过",
+    "cases": [
+      {
+        "case": "submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls",
+        "test": "1B native: lost response, completed duplicates and competing tabs create no extra runs or tool calls",
+        "result": "passed",
+        "duration_as_reported": "41.1s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "6ab80710-edf4-42d0-b57d-937489f7363c",
+            "instance_id": "8c541a5f-2ef8-487a-9ddd-0cc3574e3b63",
+            "storage_id": "bc9802f3a4fe504e94441f53d66890f3462dd3c5c49cc675091657502ef1fca7"
+          },
+          {
+            "fixture_id": "6ab80710-edf4-42d0-b57d-937489f7363c",
+            "instance_id": "07cfcf65-2c97-41a2-8113-492ab9dde351",
+            "storage_id": "bc9802f3a4fe504e94441f53d66890f3462dd3c5c49cc675091657502ef1fca7"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 2,
+          "clarify": 2,
+          "compression": 2,
+          "native-created": 2,
+          "researcher": 4,
+          "search": 2,
+          "supervisor": 4,
+          "writer": 2
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "e62d0a23-85c5-4b81-9406-45fe056aa7d3",
+            "status": "success"
+          },
+          {
+            "run_id": "3bd8e4c6-fdf4-4473-9109-bfc640669795",
+            "status": "success"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-460eb-rt-and-writer-only-recovery",
+        "test": "report native: persisted partial stream survives restart and writer-only recovery",
+        "result": "passed",
+        "duration_as_reported": "44.3s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-460eb-rt-and-writer-only-recovery/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "3b7a531d-58ea-4fda-a337-62e387d5080d",
+            "instance_id": "a3390b4d-8e40-4ed6-ba9c-1b0ff06e3960",
+            "storage_id": "e203942f0be92a3e9c37ab1e3b0c5128d261b4defb14e7e12ac8bf290656e1c0"
+          },
+          {
+            "fixture_id": "3b7a531d-58ea-4fda-a337-62e387d5080d",
+            "instance_id": "929ac842-92f4-4a28-a7c5-9c42ff7d0514",
+            "storage_id": "e203942f0be92a3e9c37ab1e3b0c5128d261b4defb14e7e12ac8bf290656e1c0"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 1,
+          "native-created": 2,
+          "researcher": 2,
+          "search": 1,
+          "supervisor": 2,
+          "writer": 2
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "c35dfc20-10b6-4037-9719-4c31f6d13fce",
+            "status": "success"
+          },
+          {
+            "run_id": "577da108-b34c-4204-83a6-158489a6b516",
+            "status": "interrupted"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-83c65--revision-mid-write-restart",
+        "test": "report native: supplement revision mid-write-restart",
+        "result": "passed",
+        "duration_as_reported": "1.1m",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-83c65--revision-mid-write-restart/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "91d3e2b8-1e96-47cf-a459-7bd610ac14db",
+            "instance_id": "51985364-f94f-4d95-b909-c79668597fef",
+            "storage_id": "f40f39345eef271ac84d494b4adeb9ae57e72fcfd5f0243ab6e1e96329444026"
+          },
+          {
+            "fixture_id": "91d3e2b8-1e96-47cf-a459-7bd610ac14db",
+            "instance_id": "52081400-61da-43fb-a5e9-95e30124c42a",
+            "storage_id": "f40f39345eef271ac84d494b4adeb9ae57e72fcfd5f0243ab6e1e96329444026"
+          },
+          {
+            "fixture_id": "91d3e2b8-1e96-47cf-a459-7bd610ac14db",
+            "instance_id": "1a13e7bb-fabf-4ab7-8825-e97ec0292d50",
+            "storage_id": "f40f39345eef271ac84d494b4adeb9ae57e72fcfd5f0243ab6e1e96329444026"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 2,
+          "excerpt-review": 1,
+          "native-created": 4,
+          "omit-supplemental-correction": 1,
+          "researcher": 4,
+          "review": 3,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "supplement-read": 1,
+          "supplement-revision": 1,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 1
+        },
+        "runs_helper_called": false,
+        "run_records": [],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-8b1a9--and-recover-the-same-draft",
+        "test": "report native: retry invalid JSON within limits and recover the same draft",
+        "result": "passed",
+        "duration_as_reported": "1.4m",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-8b1a9--and-recover-the-same-draft/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "9b0a9e85-1a19-4014-bef8-e5b15f0b2baf",
+            "instance_id": "499f73fb-3c2f-4fa7-ab15-b94182f37296",
+            "storage_id": "c103d430b6988d6b54226e24bd035419c487cfc88472f9de41e4b4a04025a6c4"
+          },
+          {
+            "fixture_id": "9b0a9e85-1a19-4014-bef8-e5b15f0b2baf",
+            "instance_id": "e92265ed-af37-489d-bbad-375294aabd17",
+            "storage_id": "c103d430b6988d6b54226e24bd035419c487cfc88472f9de41e4b4a04025a6c4"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 1,
+          "excerpt-review": 4,
+          "native-created": 3,
+          "researcher": 4,
+          "review": 1,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 1
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "05939df4-1f8a-4042-87b9-c890b7e4c85b",
+            "status": "success"
+          },
+          {
+            "run_id": "850c995f-2087-4948-8468-889dbcfc1f67",
+            "status": "success"
+          },
+          {
+            "run_id": "8947634e-4999-45d4-9024-d674d37a17b5",
+            "status": "success"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-8c954-upted-acceptance-and-replay",
+        "test": "report native: supplement survives source failure, interrupted acceptance and replay",
+        "result": "passed",
+        "duration_as_reported": "56.0s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-8c954-upted-acceptance-and-replay/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "f032c2b1-1332-4238-b27c-e6aea1d4937f",
+            "instance_id": "a7b7af82-6de2-4baa-ab13-746baff9ea5f",
+            "storage_id": "bb49ce0b8a8014fb70a17695e2e002d5513f733fca23a4b76de47246da421d7a"
+          },
+          {
+            "fixture_id": "f032c2b1-1332-4238-b27c-e6aea1d4937f",
+            "instance_id": "2a5b8c0e-0041-403a-b948-33ab2773dfbd",
+            "storage_id": "bb49ce0b8a8014fb70a17695e2e002d5513f733fca23a4b76de47246da421d7a"
+          },
+          {
+            "fixture_id": "f032c2b1-1332-4238-b27c-e6aea1d4937f",
+            "instance_id": "c79fd908-6cc2-4e7d-8520-f13b6d1888f3",
+            "storage_id": "bb49ce0b8a8014fb70a17695e2e002d5513f733fca23a4b76de47246da421d7a"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 2,
+          "excerpt-review": 2,
+          "native-created": 3,
+          "researcher": 4,
+          "review": 2,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "supplement-read": 2,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 1
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "e803408c-631d-4d65-a43a-be40472d89a3",
+            "status": "success"
+          },
+          {
+            "run_id": "683a7327-4330-45a7-a5b5-dca821bbeb85",
+            "status": "success"
+          },
+          {
+            "run_id": "8fe61532-d5f1-4aaf-a613-f453dd0c5886",
+            "status": "success"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-aad83-on-from-the-saved-candidate",
+        "test": "report native: recover review budget exhaustion from the saved candidate",
+        "result": "passed",
+        "duration_as_reported": "1.3m",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-aad83-on-from-the-saved-candidate/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "519db666-4fc3-43e1-8591-1574369dd4d9",
+            "instance_id": "4f48a997-bf59-4117-b445-606ab52f498a",
+            "storage_id": "dd720b2adb244837835c5dfaa02ac4f706839dc88009f3a93305026a33198d42"
+          },
+          {
+            "fixture_id": "519db666-4fc3-43e1-8591-1574369dd4d9",
+            "instance_id": "8df78890-b41a-48b8-be87-0a2d687a50e2",
+            "storage_id": "dd720b2adb244837835c5dfaa02ac4f706839dc88009f3a93305026a33198d42"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 1,
+          "excerpt-review": 2,
+          "native-created": 3,
+          "researcher": 4,
+          "review": 1,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 1
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "8f152f13-d644-4df2-a5f5-4e47b8d55874",
+            "status": "success"
+          },
+          {
+            "run_id": "5e440288-d2ea-4915-9c90-92551183356f",
+            "status": "success"
+          },
+          {
+            "run_id": "092be1ea-7cb2-499b-9f60-b26fe5af53f0",
+            "status": "success"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-b8f93-ut-rewriting-or-researching",
+        "test": "report native: resume a timed-out review without rewriting or researching",
+        "result": "passed",
+        "duration_as_reported": "30.1s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-b8f93-ut-rewriting-or-researching/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "6312b510-dabf-42b1-af22-fc5cb45d7fc7",
+            "instance_id": "2eb25dcc-f9c6-4e2a-8f0e-4913472bda87",
+            "storage_id": "002a1e2059a9e2706ec15d55fc2c03cb5ead82aa8a7518eb4950a3f56022be37"
+          },
+          {
+            "fixture_id": "6312b510-dabf-42b1-af22-fc5cb45d7fc7",
+            "instance_id": "7a0d28eb-c188-47c8-84ec-12b5c4af4092",
+            "storage_id": "002a1e2059a9e2706ec15d55fc2c03cb5ead82aa8a7518eb4950a3f56022be37"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 1,
+          "excerpt-review": 4,
+          "native-created": 3,
+          "researcher": 4,
+          "review": 1,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 1
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "ee303877-ad20-4e04-89d0-8febd915b84a",
+            "status": "success"
+          },
+          {
+            "run_id": "d257b6e8-3a1c-471c-98e9-17228be0db28",
+            "status": "success"
+          },
+          {
+            "run_id": "89e77217-99a8-44cb-9056-146d152764e0",
+            "status": "success"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-b99f0-n-without-researching-again",
+        "test": "report native: retry failed generation without researching again",
+        "result": "passed",
+        "duration_as_reported": "30.5s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-b99f0-n-without-researching-again/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "b4f4bb03-8019-44ae-8899-1c32a93d5863",
+            "instance_id": "3f804409-a4b7-4fa8-acdd-32948a4e3f4a",
+            "storage_id": "7710a31b1c011c1df388ebbc5b228666f92faff46505bc768d0e35d207aea7fc"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 1,
+          "native-created": 2,
+          "researcher": 2,
+          "search": 1,
+          "supervisor": 2,
+          "writer": 4
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "6b632fa2-fcb5-4c25-8f6e-c5249784addd",
+            "status": "success"
+          },
+          {
+            "run_id": "f199e855-e29f-49f4-a6f4-66498096b7bb",
+            "status": "success"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-effe8-evision-after-write-restart",
+        "test": "report native: supplement revision after-write-restart",
+        "result": "passed",
+        "duration_as_reported": "53.3s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-nati-effe8-evision-after-write-restart/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "e9ba5d4b-7705-4e11-8535-dbb7fde1334d",
+            "instance_id": "5eef9b6d-d531-433a-b9d3-ca7213f386be",
+            "storage_id": "f5e15b96632e580a2fb80829a71f52178a703fa99bdeeb00fed646a026be1def"
+          },
+          {
+            "fixture_id": "e9ba5d4b-7705-4e11-8535-dbb7fde1334d",
+            "instance_id": "fd6605e6-b364-4c99-a73e-ecc8487594c3",
+            "storage_id": "f5e15b96632e580a2fb80829a71f52178a703fa99bdeeb00fed646a026be1def"
+          },
+          {
+            "fixture_id": "e9ba5d4b-7705-4e11-8535-dbb7fde1334d",
+            "instance_id": "df9ac350-897b-417e-ba73-70cba47eaf4e",
+            "storage_id": "f5e15b96632e580a2fb80829a71f52178a703fa99bdeeb00fed646a026be1def"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 2,
+          "excerpt-review": 2,
+          "native-created": 4,
+          "omit-supplemental-correction": 1,
+          "researcher": 4,
+          "review": 4,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "supplement-read": 1,
+          "supplement-revision": 1,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 2
+        },
+        "runs_helper_called": false,
+        "run_records": [],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-native-supplement-revision-rejected",
+        "test": "report native: supplement revision rejected",
+        "result": "passed",
+        "duration_as_reported": "44.4s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-complete/submission-api-report-native-supplement-revision-rejected/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "7a5d9de1-1dfe-4247-9f3c-f9af266b2105",
+            "instance_id": "989633b6-96d6-46fb-937b-60e388fa8c27",
+            "storage_id": "760e1bc4979857144531cffd555b4a79f6bd7a2fe45b45086d9dcb892782f3cb"
+          },
+          {
+            "fixture_id": "7a5d9de1-1dfe-4247-9f3c-f9af266b2105",
+            "instance_id": "972e7373-b076-4049-86a0-433a984820e2",
+            "storage_id": "760e1bc4979857144531cffd555b4a79f6bd7a2fe45b45086d9dcb892782f3cb"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 2,
+          "excerpt-review": 1,
+          "native-created": 3,
+          "omit-supplemental-correction": 1,
+          "researcher": 4,
+          "review": 4,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "supplement-read": 1,
+          "supplement-revision": 1,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 2
+        },
+        "runs_helper_called": false,
+        "run_records": [],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      }
+    ]
+  },
+  "repairs_and_rechecks": [
+    {
+      "failure": "旧报告恢复仅发送report_action，未协商策略2，被409拒绝",
+      "repair": "新版字段仅在动作回执明确策略2时发送；原九项使用旧读者单独回归",
+      "final_complete_recheck": "10 passed (8.9m), 0 skipped",
+      "final_source_followup": "受影响旧两例及C10：3 passed (2.4m)，网络与存储阻断和真实外发均0"
+    },
+    {
+      "failure": "身份读取短暂超时后永久撤销原实例",
+      "repair": "当次请求拒绝，后续重验原实例；确证错实例仍撤销；8个受控Node专项通过",
+      "final_complete_recheck": "10 passed (8.9m), 0 skipped",
+      "final_source_followup": "受影响旧两例及C10：3 passed (2.4m)，网络与存储阻断和真实外发均0"
+    },
+    {
+      "failure": "旧生成流已收到持久正文，但发送仍未知且原生进程已终止",
+      "repair": "合法旧恢复中按终止run、精确存档及未完成正文对账，保留已发送及未知用量；24个专门测试通过；原生已观测writer2/search1/compression1",
+      "final_complete_recheck": "10 passed (8.9m), 0 skipped",
+      "final_source_followup": "受影响旧两例及C10：3 passed (2.4m)，网络与存储阻断和真实外发均0"
+    },
+    {
+      "failure": "受控重启返回空500，旧读者测试适配器强制JSON解析",
+      "repair": "非成功响应按原状传入工作台；最终完整十例通过，写作后重启53.3s",
+      "final_complete_recheck": "10 passed (8.9m), 0 skipped",
+      "final_source_followup": "受影响旧两例及C10：3 passed (2.4m)，网络与存储阻断和真实外发均0"
+    },
+    {
+      "failure": "旧恢复版本正文先可读，但浏览器primary report尚未同步可信终态",
+      "repair": "按旧策略可信completed检查点同步primary report，策略2保留提前交付；最终完整十例通过，旧持久流44.3s",
+      "final_complete_recheck": "10 passed (8.9m), 0 skipped",
+      "final_source_followup": "受影响旧两例及C10：3 passed (2.4m)，网络与存储阻断和真实外发均0"
+    },
+    {
+      "failure": "两个旧例在身份2秒超时后立即退出completed只读poll，未等可信完成回执",
+      "repair": "仅在明确本地GET timeout/ECONNRESET时继续原25秒只读poll；每次重验直连和代理；身份不符及隔离不可信仍立即失败；所有写入不重试",
+      "recheck": "两例修复烟测2 passed (1.5m)；最终完整10 passed (8.9m)，JSON和补证均通过",
+      "final_complete_recheck": "10 passed (8.9m), 0 skipped",
+      "final_source_followup": "受影响旧两例及C10：3 passed (2.4m)，网络与存储阻断和真实外发均0"
+    }
+  ],
+  "acceptance_status": "passed",
+  "post_frontend_followup": {
+    "status": "passed",
+    "reason": "整轮10/10通过后，前端已修复同稿阅读回调与运行切换竞态，Vite native配置已显式envDir=false；使用最终冻结源码复核受影响旧两例及C10均通过",
+    "command": "npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep 'report native: supplement revision after-write-restart|report native: persisted partial stream|1B native: lost response' --workers=1 --output test-results/stabilize-native-final-source",
+    "environment": {
+      "ATLAS_SUBMISSION_API": "1",
+      "ATLAS_TEST_PORT": "5187",
+      "ATLAS_SUBMISSION_PORT": "2047",
+      "ATLAS_BACKEND_URL": "http://127.0.0.1:2047"
+    },
+    "result": "3 passed (2.4m)",
+    "output": "frontend/test-results/stabilize-native-final-source",
+    "failed": 0,
+    "skipped": 0,
+    "last_run_status": {
+      "status": "passed",
+      "failedTests": []
+    },
+    "vite_native_environment_files_disabled": true,
+    "cases": [
+      {
+        "case": "submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls",
+        "test": "1B native: lost response, completed duplicates and competing tabs create no extra runs or tool calls",
+        "result": "passed",
+        "duration_as_reported": "37.8s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-final-source/submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "b963e4d0-a919-436e-a6dd-14e36fbeef68",
+            "instance_id": "9b008dea-1b40-4aa4-8759-1c7f3f8ed1c2",
+            "storage_id": "5494e5f87fc101300bf30ddecc01f60f20ed3a3854ba31efe26fa83c22a213cd"
+          },
+          {
+            "fixture_id": "b963e4d0-a919-436e-a6dd-14e36fbeef68",
+            "instance_id": "39a268e1-f774-4f5c-998b-6193aa70a99b",
+            "storage_id": "5494e5f87fc101300bf30ddecc01f60f20ed3a3854ba31efe26fa83c22a213cd"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 2,
+          "clarify": 2,
+          "compression": 2,
+          "native-created": 2,
+          "researcher": 4,
+          "search": 2,
+          "supervisor": 4,
+          "writer": 2
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "9060d84e-7a83-4d2f-804c-500ffe7176eb",
+            "status": "success"
+          },
+          {
+            "run_id": "a9e376bb-782a-4544-b4eb-1b802c317a2e",
+            "status": "success"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-460eb-rt-and-writer-only-recovery",
+        "test": "report native: persisted partial stream survives restart and writer-only recovery",
+        "result": "passed",
+        "duration_as_reported": "40.2s",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-final-source/submission-api-report-nati-460eb-rt-and-writer-only-recovery/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "b17f1b93-39d0-4a16-bfcb-d5a2071d129c",
+            "instance_id": "a9c15dbc-1cd7-4cfd-a4c6-2905b1c9ee96",
+            "storage_id": "0a5a3b0a6f973ead1d5734b3f363307535af5501b3ddfc145d6d74a515149825"
+          },
+          {
+            "fixture_id": "b17f1b93-39d0-4a16-bfcb-d5a2071d129c",
+            "instance_id": "06056c02-c6f3-4c33-ba0e-bbd85780bcc9",
+            "storage_id": "0a5a3b0a6f973ead1d5734b3f363307535af5501b3ddfc145d6d74a515149825"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 1,
+          "native-created": 2,
+          "researcher": 2,
+          "search": 1,
+          "supervisor": 2,
+          "writer": 2
+        },
+        "runs_helper_called": true,
+        "run_records": [
+          {
+            "run_id": "ff846eb8-4c9e-41f4-92b5-979da0b424fd",
+            "status": "success"
+          },
+          {
+            "run_id": "d48541ce-c2f9-4b24-9b18-01de974624c8",
+            "status": "interrupted"
+          }
+        ],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      },
+      {
+        "case": "submission-api-report-nati-effe8-evision-after-write-restart",
+        "test": "report native: supplement revision after-write-restart",
+        "result": "passed",
+        "duration_as_reported": "1.1m",
+        "evidence_present": true,
+        "evidence_file": "frontend/test-results/stabilize-native-final-source/submission-api-report-nati-effe8-evision-after-write-restart/native-evidence.json",
+        "identity_checks": [
+          {
+            "fixture_id": "32603616-b63f-4916-90d2-667aa593fe9e",
+            "instance_id": "e29b9a25-6736-4786-b3d1-78e6a9b208c3",
+            "storage_id": "0e17ce5b4cd24ab30a819350d92fa93525db69792678180d224d91fb887b9856"
+          },
+          {
+            "fixture_id": "32603616-b63f-4916-90d2-667aa593fe9e",
+            "instance_id": "45de8c18-5148-412b-90fe-4f63aca71d60",
+            "storage_id": "0e17ce5b4cd24ab30a819350d92fa93525db69792678180d224d91fb887b9856"
+          },
+          {
+            "fixture_id": "32603616-b63f-4916-90d2-667aa593fe9e",
+            "instance_id": "98d1ded9-a252-4688-ba2f-7f2f5d195874",
+            "storage_id": "0e17ce5b4cd24ab30a819350d92fa93525db69792678180d224d91fb887b9856"
+          }
+        ],
+        "direct_and_actual_proxy_match": true,
+        "substitutes_and_guards_verified": true,
+        "calls": {
+          "brief": 1,
+          "clarify": 1,
+          "compression": 2,
+          "condition-selection": 2,
+          "excerpt-review": 2,
+          "native-created": 4,
+          "omit-supplemental-correction": 1,
+          "researcher": 4,
+          "review": 4,
+          "search": 2,
+          "search-A": 1,
+          "search-B": 1,
+          "supervisor": 2,
+          "supplement-read": 1,
+          "supplement-revision": 1,
+          "worker-A": 1,
+          "worker-B": 2,
+          "writer": 2
+        },
+        "runs_helper_called": false,
+        "run_records": [],
+        "blocked_connections": 0,
+        "blocked_storage_attempts": 0,
+        "real_external_requests": 0
+      }
+    ]
+  },
+  "unverified": [
+    "线上模型效果、供应商行为、费用、延迟及账单均未测试",
+    "个人研究库和真实凭据均未读取、未探测"
+  ],
+  "prior_complete_runs": [
+    {
+      "command": "npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep '1B native: lost response|report native:' --workers=1 --output test-results/stabilize-native-final",
+      "result": "8 passed, 2 failed (6.6m)",
+      "output": "frontend/test-results/stabilize-native-final",
+      "cases": [
+        {
+          "case": "submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "c3cc725c-98f0-4770-8478-cbb0aa6227b4",
+          "identity_checks": [
+            {
+              "fixture_id": "c3cc725c-98f0-4770-8478-cbb0aa6227b4",
+              "instance_id": "2ae79b30-4cfa-4dc6-9d76-6df3af67226c",
+              "storage_id": "195b08e76f0e34dd373824551f3fca7d29208ea1c1dad0d0f039d4f18b79f0d9"
+            },
+            {
+              "fixture_id": "c3cc725c-98f0-4770-8478-cbb0aa6227b4",
+              "instance_id": "14a1f822-5c0c-47bb-97f6-d2a648e556a6",
+              "storage_id": "195b08e76f0e34dd373824551f3fca7d29208ea1c1dad0d0f039d4f18b79f0d9"
+            }
+          ],
+          "instance_count": 2,
+          "calls": {
+            "brief": 2,
+            "clarify": 2,
+            "compression": 2,
+            "native-created": 2,
+            "researcher": 4,
+            "search": 2,
+            "supervisor": 4,
+            "writer": 2
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-460eb-rt-and-writer-only-recovery",
+          "result": "failed",
+          "evidence_present": true,
+          "fixture_id": "c538dc85-aa28-4a12-bf9b-799a6bc9bef3",
+          "identity_checks": [
+            {
+              "fixture_id": "c538dc85-aa28-4a12-bf9b-799a6bc9bef3",
+              "instance_id": "65ed2c85-cd89-4991-99b1-007e851578a5",
+              "storage_id": "b70294690d430051ed8f33a6756fb4edb06f69781134cc326fc192e80bb41658"
+            },
+            {
+              "fixture_id": "c538dc85-aa28-4a12-bf9b-799a6bc9bef3",
+              "instance_id": "e51b3ce6-43c2-435e-9240-2c196e08a940",
+              "storage_id": "b70294690d430051ed8f33a6756fb4edb06f69781134cc326fc192e80bb41658"
+            }
+          ],
+          "instance_count": 2,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 1,
+            "native-created": 2,
+            "researcher": 2,
+            "search": 1,
+            "supervisor": 2,
+            "writer": 2
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-83c65--revision-mid-write-restart",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "603a97c1-429f-4b3e-834d-aee8379da55d",
+          "identity_checks": [
+            {
+              "fixture_id": "603a97c1-429f-4b3e-834d-aee8379da55d",
+              "instance_id": "1ebe0907-9f13-418e-a9b6-75931c8d993b",
+              "storage_id": "29bf9b6344667111faa5fdb650b2f4256a5f913c174a81c937671f5c3e55a5eb"
+            },
+            {
+              "fixture_id": "603a97c1-429f-4b3e-834d-aee8379da55d",
+              "instance_id": "67496514-c695-48f2-9a68-5234fb59e153",
+              "storage_id": "29bf9b6344667111faa5fdb650b2f4256a5f913c174a81c937671f5c3e55a5eb"
+            },
+            {
+              "fixture_id": "603a97c1-429f-4b3e-834d-aee8379da55d",
+              "instance_id": "34a8581e-6af2-48b6-a512-e5e0d03f4956",
+              "storage_id": "29bf9b6344667111faa5fdb650b2f4256a5f913c174a81c937671f5c3e55a5eb"
+            }
+          ],
+          "instance_count": 3,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 2,
+            "excerpt-review": 1,
+            "native-created": 4,
+            "omit-supplemental-correction": 1,
+            "researcher": 4,
+            "review": 3,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "supplement-read": 1,
+            "supplement-revision": 1,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-8b1a9--and-recover-the-same-draft",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "3eea4762-7ac3-4491-87fe-8dd0758a4337",
+          "identity_checks": [
+            {
+              "fixture_id": "3eea4762-7ac3-4491-87fe-8dd0758a4337",
+              "instance_id": "872b7f95-d252-4b71-9805-864b85aac998",
+              "storage_id": "64a433b0d5c6af931d2b6b386de1be82dc925bf2ce42d01b178230c9d1c735c4"
+            },
+            {
+              "fixture_id": "3eea4762-7ac3-4491-87fe-8dd0758a4337",
+              "instance_id": "58acb2c1-3dc1-4c73-9786-e80843df0b36",
+              "storage_id": "64a433b0d5c6af931d2b6b386de1be82dc925bf2ce42d01b178230c9d1c735c4"
+            }
+          ],
+          "instance_count": 2,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 1,
+            "excerpt-review": 4,
+            "native-created": 3,
+            "researcher": 4,
+            "review": 1,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-8c954-upted-acceptance-and-replay",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "67ae2126-d9ab-440a-8257-ee8b6dbd4dec",
+          "identity_checks": [
+            {
+              "fixture_id": "67ae2126-d9ab-440a-8257-ee8b6dbd4dec",
+              "instance_id": "8a9cc389-e6ea-407c-b5bb-e8d447088a0e",
+              "storage_id": "2203a8e2decf9751222e8f52e3975b831136d8d2acf5c24dc65fbbdaa52f4c95"
+            },
+            {
+              "fixture_id": "67ae2126-d9ab-440a-8257-ee8b6dbd4dec",
+              "instance_id": "4eacac9c-79d0-4c49-9734-42b609176605",
+              "storage_id": "2203a8e2decf9751222e8f52e3975b831136d8d2acf5c24dc65fbbdaa52f4c95"
+            },
+            {
+              "fixture_id": "67ae2126-d9ab-440a-8257-ee8b6dbd4dec",
+              "instance_id": "7cfcfe43-b701-48cc-9550-c1d3494aa954",
+              "storage_id": "2203a8e2decf9751222e8f52e3975b831136d8d2acf5c24dc65fbbdaa52f4c95"
+            }
+          ],
+          "instance_count": 3,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 2,
+            "excerpt-review": 2,
+            "native-created": 3,
+            "researcher": 4,
+            "review": 2,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "supplement-read": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-aad83-on-from-the-saved-candidate",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "d9ca8530-1d1e-4b33-a945-1297b79f37d3",
+          "identity_checks": [
+            {
+              "fixture_id": "d9ca8530-1d1e-4b33-a945-1297b79f37d3",
+              "instance_id": "84b07181-d63d-47d9-a86d-1b5867006d9e",
+              "storage_id": "857e770228ddef880eb02e244b386635c6cb67fe8fe8462c9de1d4b99dc2ec1a"
+            },
+            {
+              "fixture_id": "d9ca8530-1d1e-4b33-a945-1297b79f37d3",
+              "instance_id": "412ae0d0-15ce-4b10-b5eb-c190fc3eb35c",
+              "storage_id": "857e770228ddef880eb02e244b386635c6cb67fe8fe8462c9de1d4b99dc2ec1a"
+            }
+          ],
+          "instance_count": 2,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 1,
+            "excerpt-review": 2,
+            "native-created": 3,
+            "researcher": 4,
+            "review": 1,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-b8f93-ut-rewriting-or-researching",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "1de9d2d8-3ca6-4d8c-a41a-daee5b88aaee",
+          "identity_checks": [
+            {
+              "fixture_id": "1de9d2d8-3ca6-4d8c-a41a-daee5b88aaee",
+              "instance_id": "5a8f0209-fe61-4e5b-b6c9-be817ea6898b",
+              "storage_id": "ff5e50056b6dc6c25708b25d84c9cf26ee4dbb36145d661999078be0366b5f92"
+            },
+            {
+              "fixture_id": "1de9d2d8-3ca6-4d8c-a41a-daee5b88aaee",
+              "instance_id": "e5c90c4d-1754-4f1a-9c85-544dce25922f",
+              "storage_id": "ff5e50056b6dc6c25708b25d84c9cf26ee4dbb36145d661999078be0366b5f92"
+            }
+          ],
+          "instance_count": 2,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 1,
+            "excerpt-review": 4,
+            "native-created": 3,
+            "researcher": 4,
+            "review": 1,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-b99f0-n-without-researching-again",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "cf90aaa6-c104-4d71-a27d-b8647ae745d9",
+          "identity_checks": [
+            {
+              "fixture_id": "cf90aaa6-c104-4d71-a27d-b8647ae745d9",
+              "instance_id": "5b8c51b8-c14c-4127-bcda-39568d2d37fc",
+              "storage_id": "96c0d2b946205d6732fd95c665c3a51a1e19ac04fb93a2b159e0abf4f08fa486"
+            }
+          ],
+          "instance_count": 1,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 1,
+            "native-created": 2,
+            "researcher": 2,
+            "search": 1,
+            "supervisor": 2,
+            "writer": 4
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-effe8-evision-after-write-restart",
+          "result": "failed",
+          "evidence_present": false,
+          "fixture_id": null,
+          "identity_checks": [],
+          "instance_count": 0,
+          "calls": null,
+          "network_attempts": null,
+          "real_external_requests": null
+        },
+        {
+          "case": "submission-api-report-native-supplement-revision-rejected",
+          "result": "passed",
+          "evidence_present": true,
+          "fixture_id": "605b6be7-8061-4745-b54d-5dfb5c51c111",
+          "identity_checks": [
+            {
+              "fixture_id": "605b6be7-8061-4745-b54d-5dfb5c51c111",
+              "instance_id": "1f204831-08dd-4a41-8d10-aba92da5b98b",
+              "storage_id": "d47b668911c850b6d511273e1ea86f476425527ccaecfde5adb7ed2300bd655d"
+            },
+            {
+              "fixture_id": "605b6be7-8061-4745-b54d-5dfb5c51c111",
+              "instance_id": "e788e47c-57d8-4156-ba89-1f5a31446f78",
+              "storage_id": "d47b668911c850b6d511273e1ea86f476425527ccaecfde5adb7ed2300bd655d"
+            }
+          ],
+          "instance_count": 2,
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 2,
+            "excerpt-review": 1,
+            "native-created": 3,
+            "omit-supplemental-correction": 1,
+            "researcher": 4,
+            "review": 4,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "supplement-read": 1,
+            "supplement-revision": 1,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 2
+          },
+          "network_attempts": 0,
+          "real_external_requests": 0
+        }
+      ],
+      "environment": {
+        "ATLAS_SUBMISSION_API": "1",
+        "ATLAS_TEST_PORT": "5187",
+        "ATLAS_SUBMISSION_PORT": "2047",
+        "ATLAS_BACKEND_URL": "http://127.0.0.1:2047"
+      }
+    },
+    {
+      "command": "npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --grep '1B native: lost response|report native:' --workers=1 --output test-results/stabilize-native-final-verified",
+      "environment": {
+        "ATLAS_SUBMISSION_API": "1",
+        "ATLAS_TEST_PORT": "5187",
+        "ATLAS_SUBMISSION_PORT": "2047",
+        "ATLAS_BACKEND_URL": "http://127.0.0.1:2047"
+      },
+      "result": "8 passed, 2 failed (8.7m)",
+      "output": "frontend/test-results/stabilize-native-final-verified",
+      "cases": [
+        {
+          "case": "submission-api-1B-native-l-0f14a-no-extra-runs-or-tool-calls",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "1583a35a-369b-4b4d-aef8-37a8558feca1",
+              "instance_id": "5424001a-3081-4f6b-9379-7a0b77afad48",
+              "storage_id": "1c14ab0cb00c3c2a2679ccc7c50fd32eb4f7f21e77cfa126f6b97d876c088fb7"
+            },
+            {
+              "fixture_id": "1583a35a-369b-4b4d-aef8-37a8558feca1",
+              "instance_id": "2514b8ad-b626-41ac-afc9-e7eb6288da8e",
+              "storage_id": "1c14ab0cb00c3c2a2679ccc7c50fd32eb4f7f21e77cfa126f6b97d876c088fb7"
+            }
+          ],
+          "calls": {
+            "brief": 2,
+            "clarify": 2,
+            "compression": 2,
+            "native-created": 2,
+            "researcher": 4,
+            "search": 2,
+            "supervisor": 4,
+            "writer": 2
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-460eb-rt-and-writer-only-recovery",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "f489fd1f-17ac-441a-9d64-da0ee150c6bd",
+              "instance_id": "9b4b069c-71ea-43fc-a790-93a9daf63641",
+              "storage_id": "57fef52d4fa772e9bc2b6649a45e87f0d52ce73427a56ea22c2840972b621181"
+            },
+            {
+              "fixture_id": "f489fd1f-17ac-441a-9d64-da0ee150c6bd",
+              "instance_id": "5f35cbbf-2c9c-46fe-9960-0a8f97ea6aae",
+              "storage_id": "57fef52d4fa772e9bc2b6649a45e87f0d52ce73427a56ea22c2840972b621181"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 1,
+            "native-created": 2,
+            "researcher": 2,
+            "search": 1,
+            "supervisor": 2,
+            "writer": 2
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-83c65--revision-mid-write-restart",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "93c7fed1-42ce-4a21-a89e-072d5651e0fd",
+              "instance_id": "a92d9458-61d3-404f-9ff0-0cddc7ca893d",
+              "storage_id": "783442b90146b42707a1cacecf33f1e1774579b23df2173277a49902020f9764"
+            },
+            {
+              "fixture_id": "93c7fed1-42ce-4a21-a89e-072d5651e0fd",
+              "instance_id": "46ac2c58-b4f9-40f4-b9cb-9151fa279621",
+              "storage_id": "783442b90146b42707a1cacecf33f1e1774579b23df2173277a49902020f9764"
+            },
+            {
+              "fixture_id": "93c7fed1-42ce-4a21-a89e-072d5651e0fd",
+              "instance_id": "0a0fad78-baca-435d-a46f-8823a18881fd",
+              "storage_id": "783442b90146b42707a1cacecf33f1e1774579b23df2173277a49902020f9764"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 2,
+            "excerpt-review": 1,
+            "native-created": 4,
+            "omit-supplemental-correction": 1,
+            "researcher": 4,
+            "review": 3,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "supplement-read": 1,
+            "supplement-revision": 1,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-8b1a9--and-recover-the-same-draft",
+          "result": "failed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "d761d655-b1f9-4ce1-b695-dedc2b26074f",
+              "instance_id": "dfa75190-d046-4852-86e7-c0b8c50f705c",
+              "storage_id": "9a013a05022087db637adabbd9442c876cda35115b276ab7d164d980d8015bc8"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 1,
+            "excerpt-review": 3,
+            "native-created": 2,
+            "researcher": 4,
+            "review": 1,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-8c954-upted-acceptance-and-replay",
+          "result": "failed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "59e08c24-d0ee-424a-8bb5-dbcb5ba6daa3",
+              "instance_id": "17bb4b80-5899-460d-ac65-12e980780013",
+              "storage_id": "2f9f14c1c933f70057b1e3457626cee260399d4e97ecb55774b51d96ad694c00"
+            },
+            {
+              "fixture_id": "59e08c24-d0ee-424a-8bb5-dbcb5ba6daa3",
+              "instance_id": "671aeb23-ee7b-437d-b13d-0c2d04d120d1",
+              "storage_id": "2f9f14c1c933f70057b1e3457626cee260399d4e97ecb55774b51d96ad694c00"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 2,
+            "excerpt-review": 2,
+            "native-created": 3,
+            "researcher": 4,
+            "review": 2,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "supplement-read": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-aad83-on-from-the-saved-candidate",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "b1e0aeb4-2205-4ba3-89c7-be8b60f29f91",
+              "instance_id": "0ffde52a-bdcb-4ffd-8af6-d9eafcdc36d7",
+              "storage_id": "9e62d5edcc2f624ae16a37595834b01611c04e7b8aecc46ab44ac27f4c34b4f7"
+            },
+            {
+              "fixture_id": "b1e0aeb4-2205-4ba3-89c7-be8b60f29f91",
+              "instance_id": "492c6da0-2d30-466f-9736-2e5ea31c7a79",
+              "storage_id": "9e62d5edcc2f624ae16a37595834b01611c04e7b8aecc46ab44ac27f4c34b4f7"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 1,
+            "excerpt-review": 2,
+            "native-created": 3,
+            "researcher": 4,
+            "review": 1,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-b8f93-ut-rewriting-or-researching",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "658bea6d-f56a-4a55-9eef-229dbddec22a",
+              "instance_id": "992966df-c201-4a4b-8ec1-aef3bd0de626",
+              "storage_id": "ce0f7b04f6efdf7abc6a200af84cd092f2665f9c1a3ddc25ae681f60838d693b"
+            },
+            {
+              "fixture_id": "658bea6d-f56a-4a55-9eef-229dbddec22a",
+              "instance_id": "148162bf-1b8a-4d70-9733-1e70248ed7e5",
+              "storage_id": "ce0f7b04f6efdf7abc6a200af84cd092f2665f9c1a3ddc25ae681f60838d693b"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 1,
+            "excerpt-review": 4,
+            "native-created": 3,
+            "researcher": 4,
+            "review": 1,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 1
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-b99f0-n-without-researching-again",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "93544359-3f9c-4220-90b3-3e28dc0e3135",
+              "instance_id": "a50d4748-82f9-44a4-a825-7746cd09ed75",
+              "storage_id": "c51e3d3c0b3724b9a1256c2d93603645ca5cb7f3adee333963936ee8832985dc"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 1,
+            "native-created": 2,
+            "researcher": 2,
+            "search": 1,
+            "supervisor": 2,
+            "writer": 4
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-nati-effe8-evision-after-write-restart",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "3ea54c15-c6bd-4f81-a642-17d90d3236c3",
+              "instance_id": "ddb96e11-9752-43ec-87fe-02426d2ac39b",
+              "storage_id": "51dbc9ce513c4fc1b00838ae36cb4092c266b19b95e489b4cd7ff3f6fb2dbafa"
+            },
+            {
+              "fixture_id": "3ea54c15-c6bd-4f81-a642-17d90d3236c3",
+              "instance_id": "162dc65c-bbbe-4c40-9a89-c9ff8605c14f",
+              "storage_id": "51dbc9ce513c4fc1b00838ae36cb4092c266b19b95e489b4cd7ff3f6fb2dbafa"
+            },
+            {
+              "fixture_id": "3ea54c15-c6bd-4f81-a642-17d90d3236c3",
+              "instance_id": "aecdf027-a9f3-4adb-a437-41ac8f3b8ebe",
+              "storage_id": "51dbc9ce513c4fc1b00838ae36cb4092c266b19b95e489b4cd7ff3f6fb2dbafa"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 2,
+            "excerpt-review": 2,
+            "native-created": 4,
+            "omit-supplemental-correction": 1,
+            "researcher": 4,
+            "review": 4,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "supplement-read": 1,
+            "supplement-revision": 1,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 2
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        },
+        {
+          "case": "submission-api-report-native-supplement-revision-rejected",
+          "result": "passed",
+          "evidence_present": true,
+          "identity_checks": [
+            {
+              "fixture_id": "a2797c6b-3bcd-4fbd-87e9-c61dcb3b67a1",
+              "instance_id": "4053517c-f09a-4658-8617-f5eaa9e184b4",
+              "storage_id": "d797871f9e9c384b2d5bc73a08be69ee7ad763697fbf1efce905f97ebe25baae"
+            },
+            {
+              "fixture_id": "a2797c6b-3bcd-4fbd-87e9-c61dcb3b67a1",
+              "instance_id": "c773f761-2eca-475b-a1d5-5f0777eb8eb6",
+              "storage_id": "d797871f9e9c384b2d5bc73a08be69ee7ad763697fbf1efce905f97ebe25baae"
+            }
+          ],
+          "calls": {
+            "brief": 1,
+            "clarify": 1,
+            "compression": 2,
+            "condition-selection": 2,
+            "excerpt-review": 1,
+            "native-created": 3,
+            "omit-supplemental-correction": 1,
+            "researcher": 4,
+            "review": 4,
+            "search": 2,
+            "search-A": 1,
+            "search-B": 1,
+            "supervisor": 2,
+            "supplement-read": 1,
+            "supplement-revision": 1,
+            "worker-A": 1,
+            "worker-B": 2,
+            "writer": 2
+          },
+          "blocked_connections": 0,
+          "blocked_storage_attempts": 0,
+          "real_external_requests": 0
+        }
+      ]
+    }
+  ],
+  "behavior_baseline_commit": "7d87f2a",
+  "legacy_stream_unit": {
+    "command": "uv run --locked --extra dev pytest tests/test_legacy_report_stream_reconciliation.py -q --tb=short",
+    "result": "24 passed in 12.39s",
+    "boundary": "仅合法旧恢复、原run确认interrupted、已连续持久正文和精确旧metered generation尝试可以结算失败；策略2、未知或活跃run、错归属、完整稿及竞争恢复均不得释放或重发"
+  },
+  "scope_note": "A0及原九项旧严格报告兼容回归通过：完整10/10与最终源码受影响三例3/3均已核验；全部A0至A7由联合验收记录确认"
+}

@@ -30,6 +30,23 @@
   color: #4b5a74;
   background: #edf1f7;
 }
+.cw-verification-state[data-state='reviewed'] {
+  color: var(--cw-accent-text, #4b5a74);
+  background: var(--cw-accent-soft, #edf1f7);
+}
+.cw-verification summary:focus-visible {
+  outline: 2px solid var(--cw-accent, #805b13);
+  outline-offset: 3px;
+}
+.cw-verification [data-light-review-issue] {
+  color: var(--cw-text, inherit);
+}
+.cw-verification [data-light-review-issue] > b {
+  color: var(--cw-muted, inherit);
+}
+.cw-verification [data-light-review-issue][data-severity='important'] > b {
+  color: var(--cw-warn, #805b13);
+}
 .cw-verification-counts {
   font-weight: 400;
 }

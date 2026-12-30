@@ -13,11 +13,12 @@ function active(e: ActivityEvent) {
 
 function stage(e: ActivityEvent) {
   if (e.outcome === 'cached') return '已复用'
-  if (e.kind === 'finished') return '已核验'
+  if (e.kind === 'finished') return e.review?.step === 'light_review' ? '审阅已完成' : '已核验'
   if (e.kind === 'failed') return activityReason(e) ?? '本次请求失败'
   if (e.kind === 'retry_wait')
     return `${activityReason(e) ?? '请求失败'}，等待第 ${e.attempt - 1} 轮重试`
-  if (e.phase === 'writing') return '正在接收审核结果'
+  if (e.phase === 'writing')
+    return e.review?.step === 'light_review' ? '正在接收审阅结果' : '正在接收审核结果'
   if (e.phase === 'reasoning') return '已收到数据，等待正文'
   return '等待模型返回'
 }
@@ -29,6 +30,7 @@ function ReviewClock({ calls, last }: { calls: ActivityEvent[]; last: ActivityEv
     return () => window.clearInterval(timer)
   }, [])
   const review = last.review!
+  const light = review.step === 'light_review'
   const current = calls.filter(active)
   const complete = calls.filter((e) => !active(e))
   const row = (e: ActivityEvent) => {
@@ -55,19 +57,20 @@ function ReviewClock({ calls, last }: { calls: ActivityEvent[]; last: ActivityEv
   return (
     <section
       className="cw-report-review-notice"
-      aria-label="审核进度"
+      aria-label={light ? '独立审阅进度' : '审核进度'}
       data-testid="review-progress"
     >
       <h3>
-        正在审核报告 · {clock(review.elapsed_ms + Math.max(0, now - Date.parse(last.at)))}
-        {review.total > 0 && (
+        {light ? '正在独立审阅报告' : '正在审核报告'} ·{' '}
+        {clock(review.elapsed_ms + Math.max(0, now - Date.parse(last.at)))}
+        {!light && review.total > 0 && (
           <>
             {' '}
             · 已处理断言 {review.checked}/{review.total}
           </>
         )}
       </h3>
-      {review.total > 0 && (
+      {!light && review.total > 0 && (
         <p className="cw-muted">处理进度包含待核实断言，核验结论以报告中的证据核验为准。</p>
       )}
       <ul>{current.map(row)}</ul>

@@ -158,3 +158,69 @@ def test_expired_worker_cannot_commit_archives_or_replace_material_cache(tmp_pat
     never_read.assert_not_called()
     with journal.connection() as db:
         assert db.execute("SELECT summary FROM research_page_summaries").fetchone()[0] == "Confirmed before lease expiration."
+
+
+@pytest.mark.parametrize("historical,intervening,expected_sent,expected_failed,disabled", [
+    ("H3", False, 5, 3, False), ("H4", False, 7, 5, True), ("H4", True, 7, 5, False),
+])
+def test_historical_summary_sequences_use_actual_settlement_order_and_preserve_originals(
+    tmp_path, monkeypatch, historical, intervening, expected_sent, expected_failed, disabled,
+):
+    from deep_research import run_configuration
+    from deep_research.model_transport import IncompleteModelStream
+    from deep_research.research_budget import profile_snapshot
+    from deep_research.usage_accounting import operation_scope, receipt_usage, summary_disabled
+    from tests.stabilize_delivery_fixtures import sample
+
+    fixture = sample(historical)
+    journal = SubmissionJournal(tmp_path / "historical-summaries.sqlite3")
+    tasks, task_id, _ = task(journal, research=fixture["research_id"])
+    state = {"active_research_id": fixture["research_id"], "active_turn_id": "turn",
+             "effective_config": {"research_budget": profile_snapshot("standard")}}
+    model = type("SummaryTransport", (), {"model_name": "fixture-summary"})()
+    monkeypatch.setattr(pages, "active_model_revision", lambda _: "summary-revision")
+    monkeypatch.setattr(run_configuration, "active_model_revision", lambda _: "summary-revision")
+    pages._cache.clear()
+    calls = []
+    expected_archives = []
+
+    with usage_scope(state, "tool_node", journal=journal, thread_id="thread", run_id="run"), \
+         capture_progress(tasks, task_id, None, {}), capture_source_evidence():
+        for index, outcome in enumerate(fixture["summary_observations"]):
+            body = (f"Stored historical source {index}; its condition is not a model summary. " * 180)
+            url = f"https://public.example.invalid/summary/{index}"
+            expected_archives.append((url, body))
+
+            def transport(text):
+                with request_attempt(model, operation="page_summary"):
+                    calls.append((url, outcome))
+                    if outcome == "incomplete":
+                        raise IncompleteModelStream("Controlled incomplete historical summary")
+                    return "A complete source-bound summary."
+
+            result = pages.process_pages({url: {"title": "Historical source", "raw_content": body}}, transport)
+            if outcome == "incomplete":
+                assert body in result[url]["content"]
+            if intervening and index == 4:
+                # An actual successful request by the same configured model
+                # interrupts the streak before the next failed summary settles.
+                with operation_scope("compression", "intervening-success", phase="compression"):
+                    with request_attempt(model, operation="compression"):
+                        assert model.model_name == "fixture-summary"
+        assert summary_disabled("summary-revision") is disabled
+    assert len(calls) == expected_sent
+    assert sum(outcome == "incomplete" for _, outcome in calls) == expected_failed
+    with journal.connection() as db:
+        archived = json.loads(db.execute("SELECT result FROM research_tasks WHERE id=?", (task_id,)).fetchone()[0])
+    assert {(row["url"], row["text"]) for row in archived["source_evidence"]} == set(expected_archives)
+    usage = receipt_usage(journal, "thread", fixture["research_id"], "run")
+    assert usage["run_totals"]["model_requests"] == expected_sent + intervening
+    assert usage["run_totals"]["failed_requests"] == expected_failed
+    if disabled:
+        with usage_scope(state, "tool_node", journal=journal, thread_id="thread", run_id="recovered-run"), \
+             capture_source_evidence():
+            never_send = Mock(side_effect=AssertionError("confirmed stop must survive restart"))
+            body = "A new long page retains its original conditions. " * 220
+            results = pages.process_pages({"https://public.example.invalid/after-restart": {"title": "Later page", "raw_content": body}}, never_send)
+            assert body in results["https://public.example.invalid/after-restart"]["content"]
+            never_send.assert_not_called()

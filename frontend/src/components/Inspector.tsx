@@ -96,7 +96,7 @@ export function Inspector({
           className="cw-node-verification"
           data-verification-state={presentation.verificationState}
         >
-          证据核验：{presentation.verificationLabel}
+          {presentation.lightReview ? '独立审阅' : '证据核验'}：{presentation.verificationLabel}
         </p>
       )}
       {presentation?.researchRestricted && (

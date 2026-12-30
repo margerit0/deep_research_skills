@@ -175,7 +175,8 @@ def test_confirmed_scope_rejects_excluded_tasks_before_actual_worker(harness, mo
         call = {"id": f"excluded-{index}", "name": "ConductResearch",
                 "args": {key: value for key, value in args.items() if key != "task_id"}}
         status, result = invoke(supervisor.execute_research(state, call, None))
-        assert status == "failed" and result["failure_reason"] == "scope_not_authorized"
+        assert status == "rejected" and result["failure_reason"] == "scope_not_authorized"
+        assert result["dispatch_status"] == "not_dispatched" and not result.get("research_errors")
     harness.researcher.assert_not_awaited()
     call = {"id": "accepted", "name": "ConductResearch", "args": {
         "research_topic": "核对 Beta Desktop 的版本变化与运行形态；独立调查 Beta Terminal 的安装与命令",

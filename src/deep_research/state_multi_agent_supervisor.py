@@ -48,6 +48,8 @@ class SupervisorState(TypedDict):
     research_id: str
     turn_id: str
     task_records: list[dict]
+    rejected_plans: list[dict]
+    research_stop_reason: str
 
 MAX_CONCURRENT_RESEARCHERS = 3
 
@@ -111,7 +113,9 @@ class ResearchDelegation(BaseModel):
     object_ids: list[str] = Field(default=[], max_length=16,
                                  description="Accepted object IDs for this task; never use another same-name object.")
     dimensions: list[str] = Field(default=[], max_length=32,
-                                 description="Necessary dimensions stated in the accepted direction, verbatim.")
+                                 description="Descriptive wording of the accepted dimensions; it does not grant scope permission.")
+    dimension_ids: list[str] = Field(default=[], max_length=32,
+                                   description="Optional stable dimension IDs from the accepted direction; never invent IDs.")
     evidence_gap: str | None = Field(default=None, max_length=1000,
                                      description="Concrete missing condition or conflict for a follow-up; empty on initial discovery.")
     gap_id: str | None = Field(default=None, min_length=1, max_length=4096,
@@ -135,3 +139,38 @@ class ResearchComplete(BaseModel):
     """用于标示研究流程已经完成的工具。"""
     coverage: list[CoverageFinding] = Field(default=[], max_length=32,
                                 description="One finding per confirmed direction, with explicit decision_id/judgment, each accepted object's necessary dimensions and same-version evidence. Use only already observed sources.")
+
+
+class LightCoverageSupport(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    object_id: str | None = Field(default=None, max_length=128)
+    dimension: str | None = Field(default=None, max_length=500)
+    dimension_id: str | None = Field(default=None, max_length=128)
+    judgment: str = Field(min_length=1, max_length=1000)
+    evidence: list[str] = Field(min_length=1, max_length=80,
+        description="Short material IDs from the currently visible snapshot; the program resolves source positions.")
+
+
+class LightCoverageFinding(CoverageFinding):
+    support: list[LightCoverageSupport] = Field(default=[], max_length=512)
+
+
+class LightResearchDelegation(ResearchDelegation):
+    coverage: list[LightCoverageFinding] = Field(default=[], max_length=32,
+        description="Assess already visible material and concrete unresolved conditions within this decision.")
+
+
+class LightInitialResearchPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    delegations: list[LightResearchDelegation] = Field(min_length=1, max_length=MAX_CONCURRENT_RESEARCHERS)
+
+
+@tool("ConductResearch")
+class LightConductResearch(LightResearchDelegation):
+    """按已确认范围委派，或在本轮用可见材料标识给出覆盖判断。"""
+
+
+@tool("ResearchComplete")
+class LightResearchComplete(BaseModel):
+    """资料足够或没有实质下一步时收尾，保留具体缺口和未判断项。"""
+    coverage: list[LightCoverageFinding] = Field(default=[], max_length=32)

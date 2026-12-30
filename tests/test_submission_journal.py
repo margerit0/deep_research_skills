@@ -27,8 +27,10 @@ from deep_research.submission_journal import (
 
 
 @pytest.fixture
-def journal(tmp_path):
-    return SubmissionJournal(tmp_path / "submissions.sqlite3")
+def journal(tmp_path, monkeypatch):
+    journal = SubmissionJournal(tmp_path / "submissions.sqlite3")
+    monkeypatch.setattr("deep_research.workflow_runtime.get_submission_journal", lambda: journal)
+    return journal
 
 
 def reserve(journal):

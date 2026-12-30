@@ -639,3 +639,53 @@ def test_recovery_parent_hash_is_bound_to_the_accepted_attempt(journal):
     with pytest.raises(SubmissionConflict, match="payload_conflict"):
         journal.reserve_recovery(*args, kind="review", report_sha256="b" * 64)
     assert journal.get("thread", "turn")["attempts"][-1]["report_sha256"] == "a" * 64
+
+
+@pytest.mark.parametrize("status,metered,new_command,allowed", [
+    ("reserved", True, False, True),
+    ("reserved", False, False, False),
+    ("sent", True, False, False),
+    ("unknown", True, False, False),
+    ("reserved", True, True, False),
+])
+def test_only_fenced_unsent_metered_request_can_resume(journal, status, metered, new_command, allowed):
+    """An accepted resume releases no request that may already have been sent."""
+    snapshot = state()
+    record = journal.reserve("thread", "turn", {"research_id": "research", "text": "question", "expected_turn_id": None},
+                             snapshot["effective_config"])
+    parent = record["attempts"][-1]
+    record = journal.reserve_recovery(record, "report-command", parent["run_id"], "checkpoint", "final_report_generation",
+                                      kind="review", report_policy_version=2, report_action="revise_report")
+    command = record["attempts"][-1]
+    journal.enter_node(command["run_id"], "thread", "final_report_generation", snapshot)
+    with usage_scope(snapshot, "final_report_generation", journal=journal, thread_id="thread", run_id=command["run_id"], managed=True) as old:
+        attempt = old.ledger.start_attempt(old, "report_generation", "same-step", "model", "revision")
+        if metered:
+            old.ledger.meter_attempt(old, attempt)
+        if status == "sent":
+            old.ledger.mark_attempt_sent(old, attempt)
+        elif status == "unknown":
+            with journal.connection() as db:
+                db.execute("UPDATE research_usage_attempts SET status='unknown' WHERE id=?", (attempt,))
+        with pytest.raises(UsageBudgetExceeded, match="request_receipt_unknown"):
+            old.ledger.start_attempt(old, "report_generation", "same-step", "model", "revision")
+    record = journal.reserve_recovery(record, "accepted-resume", command["run_id"], "checkpoint", "final_report_generation",
+                                      kind="review" if new_command else "resume")
+    resumed = record["attempts"][-1]
+    reopened = SubmissionJournal(journal.path)
+    reopened.enter_node(resumed["run_id"], "thread", "final_report_generation", snapshot)
+    with usage_scope(snapshot, "final_report_generation", journal=reopened, thread_id="thread", run_id=resumed["run_id"], managed=True) as current:
+        if allowed:
+            next_attempt = current.ledger.start_attempt(current, "report_generation", "same-step", "model", "revision")
+            with reopened.connection() as db:
+                prior = dict(db.execute("SELECT * FROM research_usage_attempts WHERE id=?", (attempt,)).fetchone())
+                later = dict(db.execute("SELECT * FROM research_usage_attempts WHERE id=?", (next_attempt,)).fetchone())
+            assert (prior["status"], prior["reason"], prior["known_sent"]) == ("released", "resume_before_transport", 0)
+            assert later["run_id"] == resumed["run_id"] and later["is_retry"] == 0
+            current.ledger.release_attempt(current, next_attempt)
+        else:
+            with pytest.raises(UsageBudgetExceeded, match="request_receipt_unknown"):
+                current.ledger.start_attempt(current, "report_generation", "same-step", "model", "revision")
+    with pytest.raises(UsageBudgetExceeded, match="execution_owner_lost"):
+        old.ledger.start_attempt(old, "report_generation", "same-step", "model", "revision")
+    assert receipt_usage(reopened, "thread", "research", resumed["run_id"])["run_totals"]["model_requests"] == 0

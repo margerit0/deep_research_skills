@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import type { GraphValues, LiveResearch, ReportReviewResult, SubmissionReceipt } from './liveSchema'
 import type { ConfirmedReport } from './reportDelivery'
+import { lightReportSummary } from './lightReportReview'
 
 const reportActions = new Set([
   'retry_report_review',
@@ -131,7 +132,9 @@ export function reportReviewMatchesVersion(
 
 /** Unidentified terminal slots only invalidate the currently accepted owner's manuscript. */
 export function selectReportVersionReview(
-  version: VersionIdentity & Pick<SavedVersion, 'writing_attempt_id' | 'report_sha256' | 'review'>,
+  version: VersionIdentity &
+    Pick<SavedVersion, 'writing_attempt_id' | 'report_sha256' | 'review'> &
+    Partial<Pick<SavedVersion, 'review_history'>>,
   reviews: GraphValues['report_reviews'],
   owner: { research_id: string; run_id?: string; turn_id?: string; attempt_id?: string },
 ) {
@@ -142,9 +145,11 @@ export function selectReportVersionReview(
       latest.writing_attempt_id === version.writing_attempt_id &&
       keys.every((key) => latest[key] == null || latest[key] === version[key])
     : keys.every((key) => owner[key] === version[key])
+  if (version.review_history?.length && version.review_history.at(-1) === undefined) return
+  const latestSaved = version.review_history?.at(-1) ?? version.review
   return selectReportReview(
     reviews?.length && related ? [latest] : undefined,
-    [version.review],
+    [latestSaved],
     (review) => {
       if (!reportReviewMatchesVersion(review, version)) return false
       if (keys.every((key) => review[key] !== undefined)) return true
@@ -182,10 +187,25 @@ export function mergeReportVersions(
     // cannot replace an already saved copy; reading still independently verifies SHA.
     const text = saved?.text ?? version.text
     if (!text) continue
+    const review = reportReviewMatchesVersion(version.review, version) ? version.review : undefined
+    const previousHistory = saved?.review_history
+    const history =
+      version.review_history ??
+      (review
+        ? appendReviewHistory({ ...version, text, review_history: previousHistory }, review)
+        : Object.hasOwn(version, 'review')
+          ? [...(previousHistory ?? []), undefined]
+          : previousHistory)
     versions.set(version.report_sha256, {
       ...version,
       text,
-      review: reportReviewMatchesVersion(version.review, version) ? version.review : undefined,
+      review,
+      report_review_summary:
+        version.report_review_summary ??
+        (version.review === undefined && saved?.writing_attempt_id === version.writing_attempt_id
+          ? saved.report_review_summary
+          : undefined),
+      review_history: history,
       revision_progress:
         version.revision_progress ??
         (saved?.writing_attempt_id === version.writing_attempt_id
@@ -194,6 +214,26 @@ export function mergeReportVersions(
     })
   }
   return [...versions.values()]
+}
+
+function appendReviewHistory(version: SavedVersion, review: ReportReviewResult) {
+  const history = version.review_history ?? (version.review ? [version.review] : [])
+  const attempt = (item: ReportReviewResult) =>
+    ('report_review_summary' in item ? item.report_review_summary?.review_attempt_id : undefined) ??
+    ('review_attempt_id' in item ? item.review_attempt_id : undefined)
+  const index = history.findIndex(
+    (item) =>
+      !!item &&
+      item.report_sha256 === review.report_sha256 &&
+      item.writing_attempt_id === review.writing_attempt_id &&
+      (['research_id', 'run_id', 'turn_id', 'attempt_id'] as const).every(
+        (key) => item[key] === review[key],
+      ) &&
+      attempt(item) === attempt(review),
+  )
+  if (index < 0) return [...history, review]
+  if (JSON.stringify(history[index]) === JSON.stringify(review)) return history
+  return history.map((item, current) => (current === index ? review : item))
 }
 
 /** A latest review can outlive its archive; only accepted owners can update its manuscript. */
@@ -222,6 +262,13 @@ export function overlayReportReviews(
           ...identity,
           writing_attempt_id: review.writing_attempt_id,
           review,
+          review_history: appendReviewHistory(version, review),
+          report_review_summary:
+            'report_review_summary' in review ? review.report_review_summary : undefined,
+          report_policy_version:
+            'review_strategy' in review && review.review_strategy === 'light'
+              ? 2
+              : version.report_policy_version,
           revision_progress:
             review.revision_progress ??
             (version.writing_attempt_id === review.writing_attempt_id
@@ -245,6 +292,9 @@ export function overlayReportReviews(
         version = {
           ...version,
           review,
+          review_history: appendReviewHistory(version, review),
+          report_review_summary:
+            'report_review_summary' in review ? review.report_review_summary : undefined,
           revision_progress: review.revision_progress ?? version.revision_progress,
         }
         continue
@@ -271,7 +321,12 @@ export function overlayReportReviews(
       )
         continue
       // Keep the body without inventing the new writer's ownership or borrowing old approval.
-      version = { ...version, review: undefined, revision_progress: undefined }
+      version = {
+        ...version,
+        review: undefined,
+        report_review_summary: undefined,
+        revision_progress: undefined,
+      }
     }
     const review = selectReportVersionReview(version, reviews, {
       research_id: researchId,
@@ -284,6 +339,8 @@ export function overlayReportReviews(
       : {
           ...version,
           review,
+          report_review_summary:
+            review && 'report_review_summary' in review ? review.report_review_summary : undefined,
           revision_progress: review
             ? (review.revision_progress ?? version.revision_progress)
             : undefined,
@@ -327,9 +384,13 @@ export type RevisionAdvice = z.infer<typeof revisionAdviceSchema>
 
 /** Preview targets must belong to this manuscript's independently checked partition. */
 export function reportRevisionAdvice(
-  report: Pick<ConfirmedReport, 'reportSha256' | 'review'>,
+  report: Pick<ConfirmedReport, 'reportSha256' | 'review'> &
+    Partial<
+      Pick<ConfirmedReport, 'writingAttemptId' | 'reportReviewSummary' | 'reportPolicyVersion'>
+    >,
   positionIds?: readonly number[],
 ) {
+  if (lightReportSummary(report)) return
   const parsed = revisionAdviceSchema.safeParse(report.review?.revision_advice)
   if (!parsed.success || parsed.data.report_sha256 !== report.reportSha256) return undefined
   const advice = parsed.data
@@ -390,6 +451,11 @@ export const reportSelectionSchema = z.object({
 })
 export type RevisionProgress = z.infer<typeof revisionProgressSchema>
 export const revisionReasons: Record<string, string> = {
+  important_review_issues: '新稿仍有重要审阅意见，保留此前默认稿',
+  source_attribution_risk: '新稿出现来源归属风险，保留此前默认稿',
+  review_completed_without_important_issues: '复查已完成且无重要意见，保留新稿',
+  revision_context_unavailable: '完整稿与必要材料超出本次容量，保留已有稿',
+  unchanged_report: '本次正文未改变，保留原稿及审阅',
   no_safe_targets: '没有可安全修订的位置',
   ambiguous_location: '问题位置尚不能确认',
   needs_citation_change: '需要先修正引用关系',
@@ -437,8 +503,52 @@ export const revisionReasons: Record<string, string> = {
   latest_same_report_review: '同一正文采用本次最新核验结果',
   restored_complete_report: '恢复已有可验证的完整稿',
 }
-export function revisionReason(reason?: string | null) {
+const lightRevisionReasons: Record<string, string> = {
+  passed: '保留当前可回读的完整稿',
+  verification_passed: '保留当前可回读的完整稿',
+  completed_verification_available: '此稿已有独立审阅记录',
+  improved: '保留当前可回读的完整稿',
+  verified_improvement: '保留当前可回读的完整稿',
+  no_verified_improvement: '尚未确认新稿满足默认保留条件',
+  verification_unavailable: '新稿复查暂不可用，保留此前完整稿',
+  review_unavailable: '新稿复查暂不可用，保留此前完整稿',
+  latest_same_report_review: '同一正文采用本次最新审阅结果',
+}
+export function revisionReason(reason?: string | null, light = false) {
   return reason
-    ? (revisionReasons[reason] ?? '保留当前可验证的完整稿，详情以核验记录为准')
+    ? ((light ? lightRevisionReasons[reason] : undefined) ??
+        revisionReasons[reason] ??
+        (light
+          ? '保留当前可回读的完整稿，详情以审阅记录为准'
+          : '保留当前可验证的完整稿，详情以核验记录为准'))
     : undefined
+}
+
+/** Protect a readable default from obsolete light-success flags, without changing authorization. */
+export function reportReadingSelection(
+  selection: LiveResearch['reportSelection'],
+  reports: readonly ConfirmedReport[],
+) {
+  if (!selection) return
+  const chosen = reports.find((report) => report.reportSha256 === selection.preferred_report_sha256)
+  const summary = chosen && lightReportSummary(chosen)
+  if (!chosen || !summary) return selection
+  const important = summary.issues?.some((issue) => issue.severity === 'important')
+  const risky = summary.status !== 'completed' || important || chosen.sourceRisk
+  const parent =
+    risky && reports.find((report) => report.reportSha256 === chosen.parentReportSha256)
+  if (parent)
+    return {
+      ...selection,
+      preferred_report_sha256: parent.reportSha256,
+      reason: chosen.sourceRisk
+        ? 'source_attribution_risk'
+        : summary.status !== 'completed'
+          ? 'review_unavailable'
+          : 'important_review_issues',
+    }
+  return {
+    ...selection,
+    reason: lightRevisionReasons[selection.reason] ? 'restored_complete_report' : selection.reason,
+  }
 }

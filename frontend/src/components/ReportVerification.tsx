@@ -2,6 +2,7 @@ import type { VerificationFinding } from '../data/reportDelivery'
 import type { ReportPresentation } from '../data/reportPresentation'
 import type { ReportVerification as Verification } from '../state/useReportDelivery'
 import { ResearchCoverage } from './ResearchCoverage'
+import { lightCategoryLabels, lightSeverityLabels } from '../data/lightReportReview'
 import './reportVerification.css'
 
 export function ReportVerification({
@@ -23,6 +24,7 @@ export function ReportVerification({
 }) {
   const local = verification.findings.filter((finding) => finding.claimId > 0)
   const global = verification.findings.filter((finding) => !finding.claimId)
+  const light = presentation.lightReview
   const counts =
     ['passed', 'pending'].includes(presentation.verificationState) &&
     verification.verifiedIds &&
@@ -56,10 +58,11 @@ export function ReportVerification({
         className="cw-verification"
         data-testid="report-verification"
         data-verification-state={presentation.verificationState}
+        data-review-status={light?.status}
       >
         <details open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
           <summary>
-            <span>证据核验</span>
+            <span>{light ? '独立审阅' : '证据核验'}</span>
             <span className="cw-verification-state" data-state={presentation.verificationState}>
               {presentation.verificationLabel}
             </span>
@@ -73,26 +76,66 @@ export function ReportVerification({
           </summary>
           {open && (
             <div className="cw-verification-details">
-              {local.length > 0 && (
+              {light &&
+                (light.status === 'completed' ? (
+                  light.issues?.length ? (
+                    <ul className="cw-verification-findings" aria-label="本稿审阅意见">
+                      {light.issues.map((issue, index) => (
+                        <li
+                          key={index}
+                          data-light-review-issue={issue.category}
+                          data-severity={issue.severity}
+                        >
+                          <b>{lightSeverityLabels[issue.severity]}</b>
+                          {' · '}
+                          <span>{lightCategoryLabels[issue.category]}</span>
+                          <p>{issue.problem}</p>
+                          <p>建议：{issue.suggestion}</p>
+                          <small>
+                            {issue.location
+                              ? `位置：${issue.location}`
+                              : '整稿提示，未提供可靠的具体位置。'}
+                          </small>
+                          {!!issue.source_refs?.length && (
+                            <p>来源线索：{issue.source_refs.join('、')}，请结合正文来源表核对。</p>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p>本次审阅未发现明显问题，关键结论仍请结合来源核对。</p>
+                  )
+                ) : (
+                  <p>
+                    {light.status === 'pending'
+                      ? '完整报告已保存，等待本次独立审阅。'
+                      : light.status === 'running'
+                        ? '正在独立审阅当前完整稿，已有正文可以阅读和导出。'
+                        : '本次尚无有效的独立审阅意见，完整报告和研究材料已保留。'}
+                  </p>
+                ))}
+              {!light && local.length > 0 && (
                 <>
                   <h4>待核实内容</h4>
                   {findings(local)}
                 </>
               )}
-              {global.length > 0 && (
+              {!light && global.length > 0 && (
                 <>
                   <h4>整稿意见</h4>
                   {findings(global)}
                 </>
               )}
-              {!verification.findings.length && presentation.verificationState !== 'passed' && (
-                <p>
-                  {presentation.verificationState === 'checking'
-                    ? '原运行正在核验这份报告，处理进度不代表核验通过。'
-                    : '暂无可确认的逐项核验结果，请以来源原文为准。'}
-                </p>
-              )}
-              {!!verification.warnings?.length && (
+              {!light &&
+                !verification.findings.length &&
+                presentation.verificationState !== 'passed' && (
+                  <p>
+                    {presentation.verificationState === 'checking'
+                      ? '原运行正在核验这份报告，处理进度不代表核验通过。'
+                      : '暂无可确认的逐项核验结果，请以来源原文为准。'}
+                  </p>
+                )}
+              {!light && !!verification.warnings?.length && (
                 <>
                   <h4>一般提示</h4>
                   <ul>
@@ -102,7 +145,7 @@ export function ReportVerification({
                   </ul>
                 </>
               )}
-              {!!verification.suggestions?.length && (
+              {!light && !!verification.suggestions?.length && (
                 <>
                   <h4>优化建议</h4>
                   <ul>

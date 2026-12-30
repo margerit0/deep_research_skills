@@ -59,7 +59,8 @@ from deep_research.state_multi_agent_supervisor import (
     ConductResearch,
     InitialResearchPlan,
     ResearchDelegation,
-    ResearchComplete
+    ResearchComplete,
+    LightConductResearch, LightResearchComplete, LightInitialResearchPlan,
 )
 from deep_research.structured_output_fallback import (
     StructuredOutputStreamError, invoke_with_structured_output_fallback, _DecisionBudget,
@@ -95,13 +96,19 @@ def _finish(state, messages, errors):
     coverage = state.get("research_coverage")
     if policy_for(state):
         coverage = validate_coverage(state, [])
-        if not coverage["complete"] and not any(error["code"] == "coverage_gap" for error in errors):
+        light = (state.get("effective_config") or {}).get("report_policy_version") == 2
+        limited = (not coverage["complete"] if not light else bool(coverage.get("required_pages_missing") or
+                   any(row.get("gaps") or row.get("conflicts") or row.get("status") == "limited"
+                       for row in coverage.get("directions", []))))
+        if limited and not any(error["code"] == "coverage_gap" for error in errors):
             errors = [*errors, research_error(
                 "coverage_gap", "部分用户方向、必读来源或限定尚无完整证据，已保留实际缺口。", "supervisor_subgraph"
             )]
     notes = get_notes_from_tool_calls(messages)
     if notes:
-        status = "partial" if errors else "completed"
+        pending = (bool(coverage and not coverage.get("complete"))
+                   if (state.get("effective_config") or {}).get("report_policy_version") == 2 else False)
+        status = "partial" if errors or pending else "completed"
     else:
         status = "partial" if has_compression_fallback({**state, "research_errors": errors}) else "failed"
     if not notes and not errors:
@@ -111,11 +118,13 @@ def _finish(state, messages, errors):
         "supervisor_status": status,
         "research_errors": errors,
         **({"research_coverage": coverage} if coverage is not None else {}),
+        **({"research_stop_reason": state["research_stop_reason"]} if state.get("research_stop_reason") else {}),
     })
 
 # ===== 配置 (CONFIGURATION) =====
 
 supervisor_tool_definitions = [ConductResearch, ResearchComplete, think_tool]
+light_supervisor_tool_definitions = [LightConductResearch, LightResearchComplete, think_tool]
 supervisor_model = get_chat_model("SUPERVISOR")
 supervisor_model_with_tools = supervisor_model.bind_tools(supervisor_tool_definitions)
 
@@ -129,14 +138,15 @@ max_researcher_iterations = 6 # think_tool 与 ConductResearch 的调用次数�
 INITIAL_DELEGATION_FAILED = "atlas_initial_delegation_failed"
 
 
-def validated_first_delegations(response):
+def validated_first_delegations(response, *, light=False):
     calls = response.tool_calls
     ids = {call.get("id") for call in calls}
     if (response.invalid_tool_calls or len(ids) != len(calls) or not all(ids)
             or any(call["name"] != "ConductResearch" for call in calls)):
         return None
     try:
-        return InitialResearchPlan.model_validate({"delegations": [call["args"] for call in calls]})
+        schema = LightInitialResearchPlan if light else InitialResearchPlan
+        return schema.model_validate({"delegations": [call["args"] for call in calls]})
     except ValidationError:
         return None
 
@@ -154,7 +164,9 @@ async def initial_delegation_fallback(state):
         from deep_research.usage_accounting import operation_scope
         with operation_scope("supervisor_decision", f"supervisor:{state.get('research_iterations', 0) + 1}", phase="supervisor"):
             plan = await asyncio.to_thread(
-                invoke_with_structured_output_fallback, model, InitialResearchPlan, prompt, strategy="json_object",
+                invoke_with_structured_output_fallback, model,
+                LightInitialResearchPlan if (state.get("effective_config") or {}).get("report_policy_version") == 2 else InitialResearchPlan,
+                prompt, strategy="json_object",
                 _budget=_DecisionBudget(RESEARCH_READ_ATTEMPTS),
             )
     except StructuredOutputStreamError as exc:
@@ -196,6 +208,7 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
     """
     supervisor_messages = state.get("supervisor_messages", [])
     policy = policy_for(state)
+    light = (state.get("effective_config") or {}).get("report_policy_version") == 2
 
     # 准备包含当前日期与约束条件的系统消息
     if policy:
@@ -215,6 +228,9 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
     tasks = current_tasks()
     iteration = state.get("research_iterations", 0) + 1
     if policy and iteration > policy["supervisor_limit"]:
+        if light:
+            return _finish({**state, "research_stop_reason": "budget_exhausted"}, supervisor_messages,
+                           list(state.get("research_errors", [])))
         return _finish(state, supervisor_messages, [*state.get("research_errors", []), research_error(
             "iteration_limit", "研究达到共享主管决策上限，已保留材料和覆盖缺口。", "supervisor_subgraph")])
     coverage_context = coverage_prompt(state)
@@ -250,12 +266,13 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
         try:
             if reservation is not None:
                 mark_dispatched(reservation)
-            selected = selected_model("SUPERVISOR", supervisor_model_with_tools, tools=supervisor_tool_definitions)
+            selected = selected_model("SUPERVISOR", supervisor_model_with_tools,
+                                      tools=light_supervisor_tool_definitions if light else supervisor_tool_definitions)
             from deep_research.usage_accounting import operation_scope
             with operation_scope("supervisor_decision", f"supervisor:{iteration}", phase="supervisor"):
                 response = await ainvoke_with_stream_retry(selected, messages)
             if tasks and iteration == 1:
-                plan = validated_first_delegations(response)
+                plan = validated_first_delegations(response, light=light)
                 if plan is None:
                     logger.info("Supervisor first decision needs a validated JSON delegation plan")
                     with operation_scope("supervisor_decision", f"supervisor:{iteration}", phase="supervisor"):
@@ -343,7 +360,10 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         state = {**state, "research_coverage": coverage}
     exceeded = iteration > policy["supervisor_limit"] if policy else iteration >= max_researcher_iterations
     has_research = any(call["name"] == "ConductResearch" for call in calls)
-    if (completed and (not policy or state["research_coverage"]["complete"] or not has_research)) or not calls or exceeded:
+    light = (state.get("effective_config") or {}).get("report_policy_version") == 2
+    if (completed and (light or not policy or state["research_coverage"]["complete"] or not has_research)) or not calls or exceeded:
+        if light:
+            state = {**state, "research_stop_reason": "materials_sufficient" if completed else "no_effective_next_step"}
         if exceeded and not completed:
             errors.append(research_error(
                 "iteration_limit", "研究达到协调轮次上限，覆盖范围可能不完整。", "supervisor_subgraph"
@@ -355,6 +375,7 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
     sources = state.get("sources", [])
     evidence = state.get("source_evidence", [])
     task_records = list(state.get("task_records", []))
+    rejected_plans = list(state.get("rejected_plans", []))
     try:
         unknown = [call for call in calls if call["name"] not in {"think_tool", "ConductResearch", "ResearchComplete"}]
         if unknown:
@@ -370,7 +391,7 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         if policy and iteration == 1 and len(research_calls) > policy["first_delegations"]:
             for postponed in research_calls[policy["first_delegations"]:]:
                 tool_messages.append(ToolMessage(
-                    content="首轮共享委派额度已满，本范围尚未调查，必须保留覆盖缺口。后续只可按真实缺口补查。",
+                    content="首轮共享委派名额已满，计划未派发。已有成果保持有效；后续只可针对仍有效的具体缺口继续。",
                     name="ConductResearch", tool_call_id=postponed["id"], status="error"))
             research_calls = research_calls[:policy["first_delegations"]]
 
@@ -395,6 +416,15 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         if isinstance(delivery, BaseException):
             raise delivery
         status, result = delivery
+        if status == "rejected" and result.get("dispatch_status") == "not_dispatched":
+            plan_id = tasks.task_id(iteration, call["id"]) if tasks else f"round-{iteration}:{call['id']}"
+            diagnostic = {"plan_id": plan_id, "research_id": state.get("research_id"),
+                          "round": iteration, "tool_call_id": call["id"],
+                          "reason": result.get("failure_reason", "not_dispatched")}
+            rejected_plans = [row for row in rejected_plans if row["plan_id"] != plan_id] + [diagnostic]
+            tool_messages.append(ToolMessage(content="该计划未派发：" + diagnostic["reason"] + "。已有材料和任务回执保持有效。",
+                name="ConductResearch", tool_call_id=call["id"], status="error"))
+            continue
         if status == "receipt_unknown":
             result = {}
         task_id = tasks.task_id(iteration, call["id"]) if tasks else f"round-{iteration}:{call['id']}"
@@ -456,6 +486,7 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         "source_evidence": evidence,
         "research_errors": errors,
         "task_records": tasks.records() if tasks else task_records,
+        "rejected_plans": tasks.rejected_plans() if tasks else rejected_plans,
     }
     if policy:
         # All deliveries in this phase have now settled. Only later phases
@@ -475,22 +506,33 @@ async def supervisor_tools(state: SupervisorState) -> Command[Literal["superviso
         return result
     elif policy and iteration >= policy["supervisor_limit"]:
         final_state = {**state, **update}
-        if not update["research_coverage"]["complete"] and not any(error["code"] == "iteration_limit" for error in errors):
+        light = (state.get("effective_config") or {}).get("report_policy_version") == 2
+        if light:
+            final_state["research_stop_reason"] = "budget_exhausted"
+        if not light and not update["research_coverage"]["complete"] and not any(error["code"] == "iteration_limit" for error in errors):
             errors.append(research_error("iteration_limit", "主管额度已用完，已收齐本轮结果并保留尚待判断的范围。", "supervisor_subgraph"))
         result = _finish(final_state, [*supervisor_messages, *tool_messages], errors)
         result.update.update({**update, **result.update})
         return result
+    elif policy and (state.get("effective_config") or {}).get("report_policy_version") == 2:
+        final_state = {**state, **update}
+        if update["research_coverage"]["complete"] or (research_calls and
+                all(status == "rejected" for status, _ in results)):
+            final_state["research_stop_reason"] = ("materials_sufficient" if update["research_coverage"]["complete"]
+                                                   else "no_effective_next_step")
+            result = _finish(final_state, [*supervisor_messages, *tool_messages], errors)
+            result.update.update({**update, **result.update})
+            return result
     return Command(goto=END if waiting else "supervisor", update=update)
 
 
 async def execute_research(state, call, tasks):
     executable = validate_scope_call(state, call)
     if executable is None:
-        output = {"failure_reason": "scope_not_authorized", "research_errors": [research_error(
-            "scope_not_authorized", "委派超出已确认对象或方向，未派发检索。", "supervisor_subgraph")]}
+        output = {"failure_reason": "scope_not_authorized", "dispatch_status": "not_dispatched"}
         if tasks:
             tasks.reject_pending(tasks.task_id(state.get("research_iterations", 1), call["id"]), output)
-        return "failed", output
+        return "rejected", output
     call = executable
     if policy_for(state):
         task_id = tasks.task_id(state.get("research_iterations", 1), call["id"]) if tasks else None
@@ -499,15 +541,14 @@ async def execute_research(state, call, tasks):
                                              or tasks.has_worker_job(task_id))
         with observe_research(tasks, state, task_id):
             permission = admitted_gap(state, call)
-            permitted = search_allowed({**state, "budget_context": {
+            permitted = search_allowed({**state, "budget_context": {**state.get("budget_context", {}),
                 "gap_permission": permission, "evidence_gap": permission.get("reason") if permission else None,
                 "direction_ids": call["args"].get("direction_ids", [])}})
         if not has_receipt and not permitted and not call["args"].get("clarification_question"):
-            output = {"failure_reason": "follow_up_not_authorized", "research_errors": [research_error(
-                "follow_up_not_authorized", "新增委派没有当前有效的具体缺口，未派发取证。", "supervisor_subgraph")]}
+            output = {"failure_reason": "follow_up_not_authorized", "dispatch_status": "not_dispatched"}
             if tasks:
                 tasks.reject_pending(task_id, output)
-            return "failed", output
+            return "rejected", output
     if tasks:
         from deep_research.usage_accounting import current_usage_identity
         iteration = state.get("research_iterations", 1)
@@ -542,11 +583,10 @@ def delegation_gap(state, call):
 async def investigate(state, call, tasks, *, job=None):
     executable = validate_scope_call(state, call)
     if executable is None:
-        output = {"failure_reason": "scope_not_authorized", "research_errors": [research_error(
-            "scope_not_authorized", "任务超出原受理范围，未执行新增取证。", "supervisor_subgraph")]}
+        output = {"failure_reason": "scope_not_authorized", "dispatch_status": "not_dispatched"}
         if job is not None:
-            tasks.finish(job["task_id"], "failed", output, job_id=job["id"])
-        return "failed", output
+            tasks.finish(job["task_id"], "rejected", output, job_id=job["id"])
+        return "rejected", output
     call = executable
     topic = call["args"]["research_topic"]
     iteration = state.get("research_iterations", 1)

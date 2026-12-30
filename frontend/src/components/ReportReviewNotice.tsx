@@ -23,7 +23,8 @@ export function hasUnpublishedReview(research: LiveResearch) {
     research.status === 'partial' &&
     research.phase === 'writing' &&
     !!review &&
-    (review.status === 'unavailable' || !review.passed)
+    !('review_strategy' in review && review.review_strategy === 'light') &&
+    (review.status === 'unavailable' || review.passed === false)
   )
 }
 
@@ -107,35 +108,27 @@ export function ReportReviewNotice({
   thread?: LiveThread
 }) {
   const delivery = useReportDelivery(research, thread)
+  if (delivery) return null
   if (research.status === 'running') return <ReviewProgress research={research} />
   const result = research.reportReviewResult
-  const lightReview = result && 'review_strategy' in result && result.review_strategy === 'light' ? result : undefined
-  if (delivery && !lightReview) return null
+  const lightReview =
+    result && 'review_strategy' in result && result.review_strategy === 'light' ? result : undefined
   const published =
     research.reportReview ??
     (result && result.status === 'completed' && result.passed === true ? result : undefined)
-  if (
-    delivery &&
-    lightReview &&
-    delivery.report.review?.writing_attempt_id === delivery.report.writingAttemptId
-  ) {
-    if (lightReview.status === 'completed' && lightReview.passed) {
-      return <PublishedFeedback key={lightReview.report_sha256} report={delivery.report.text} review={lightReview} />
-    }
-    if (lightReview.status === 'unavailable') {
-      return (
-        <section
-          className="cw-report-review-notice"
-          role="status"
-          data-testid="report-review-notice"
-          data-review-status="unavailable"
-          aria-label="独立审阅结果"
-        >
-          <h3>报告已生成，独立审阅暂不可用</h3>
-          <p>完整报告和研究范围限制仍可查看。可以按回执重新审阅同一稿。</p>
-        </section>
-      )
-    }
+  if (lightReview) {
+    return (
+      <section
+        className="cw-report-review-notice"
+        role="status"
+        data-testid="report-review-notice"
+        data-review-status="unavailable"
+        aria-label="独立审阅结果"
+      >
+        <h3>独立审阅暂不可用</h3>
+        <p>完整正文或稿件归属尚不能确认，已保留研究材料。后续操作以当前回执为准。</p>
+      </section>
+    )
   }
   if (
     research.report &&
@@ -162,7 +155,7 @@ export function ReportReviewNotice({
   const unavailable = review.status === 'unavailable'
   const detail = review.status === 'unavailable' ? review.diagnostics : undefined
   const repairCode =
-    review.status === 'completed' && !review.passed
+    review.status === 'completed' && review.passed === false
       ? review.revision_failure?.diagnostics?.repair_error_code
       : undefined
   const repairReason = repairCode ? repairFailureReasons[repairCode] : undefined
@@ -192,7 +185,7 @@ export function ReportReviewNotice({
     >
       <h3>{unavailable ? '核验暂未完成' : '报告审核未通过'}</h3>
       <p>{reason}研究材料和草稿已保留。</p>
-      {review.status === 'completed' && !review.passed && (
+      {review.status === 'completed' && review.passed === false && (
         <>
           <h4>{review.warnings || review.suggestions ? '需修正的严重问题' : '审核意见'}</h4>
           <ul>

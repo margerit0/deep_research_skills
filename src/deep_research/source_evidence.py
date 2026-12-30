@@ -617,6 +617,198 @@ def report_evidence(state, report=""):
     )
 
 
+def _light_source_references(state, report, records):
+    """Resolve manuscript labels against frozen captures, never catalog positions."""
+    labels = _reference_urls(report)
+    frozen = defaultdict(set)
+    for row in [*state.get("_writer_ranges", []), *state.get("writing_source_evidence", [])]:
+        if isinstance(row, dict) and isinstance(row.get("url"), str) and row.get("body_sha256"):
+            frozen[normalized_url(row["url"])].add(row["body_sha256"])
+    explicit = state.get("report_source_refs") or {}
+    resolved = {}
+    for number, urls in sorted(labels.items()):
+        if len(urls) != 1:
+            continue
+        url = normalized_url(next(iter(urls)))
+        matches = {source_key(row) for row in records if normalized_url(row["url"]) == url}
+        stated = explicit.get(str(number), explicit.get(number)) if isinstance(explicit, dict) else None
+        if isinstance(stated, dict) and normalized_url(stated.get("url", "")) == url:
+            matches = {key for key in matches if key[1] == stated.get("body_sha256")}
+        elif frozen[url]:
+            matches = {key for key in matches if key[1] in frozen[url]}
+        if len(matches) == 1:
+            exact_url, digest = next(iter(matches))
+            resolved[str(number)] = {"url": exact_url, "body_sha256": digest}
+    return resolved
+
+
+def report_source_references(state, report):
+    """Save manuscript labels against the captures actually selected for it."""
+    owner = state.get("active_research_id") or state.get("research_id")
+    records = _accepted_records(state.get("source_evidence", []), state.get("sources", []), research_id=owner)
+    return _light_source_references(state, report, records)
+
+
+def _light_terms(text):
+    # Shared selector terms are relevance hints. They never prove a claim.
+    from deep_research.evidence_selection import _terms
+    return _terms(re.sub(r"https?://\S+", "", text))
+
+
+def _light_passages(record, text, *, maximum=6):
+    """Locate verbatim relevant conditions throughout a captured page locally."""
+    terms = _light_terms(text)
+    if not terms:
+        return []
+    body = record["text"]
+    matches = []
+    # Overlapping windows retain nearby exceptions, including mid-paragraph ones.
+    width, stride = min(1000, len(body)), 400
+    if not width:
+        return []
+    for start in sorted({*range(0, max(1, len(body) - width), stride), max(0, len(body) - width)}):
+        end = min(len(body), start + width)
+        # Preserve a nearby sentence ending when a relevance window cuts an
+        # exception in half. The bounded allocator still charges these exact
+        # extra original characters against the same total allowance.
+        if end < len(body) and body[end - 1] not in ".!?。！？\n":
+            boundary = re.search(r"[.!?。！？\n]", body[end:min(len(body), end + 240)])
+            if boundary:
+                end += boundary.end()
+        hits = terms & _light_terms(body[start:end])
+        if not hits:
+            continue
+        score = sum(min(24, len(term)) + 4 * bool(re.search(r"[._-]", term)) for term in hits)
+        matches.append((score, start, end))
+    selected = []
+    for score, start, end in sorted(matches, key=lambda row: (-row[0], row[1])):
+        if any(start < old_end and old_start < end for _, old_start, old_end in selected):
+            continue
+        selected.append((score, start, end))
+        if len(selected) == maximum:
+            break
+    # Keep a small amount of adjacent original context around the relevance
+    # hit, including following exceptions which need not repeat the title.
+    return [{"url": record["url"], "body_sha256": record["body_sha256"],
+             "start": record["start"] + max(0, start - 200),
+             "end": record["start"] + min(len(body), end + 400),
+             "relevance": score} for score, start, end in selected]
+
+
+def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT):
+    """Choose one bounded same-capture view for each advisory report step.
+
+    A fresh view gives important issues first use of the original-text budget.
+    Report labels, task labels and catalog positions remain different namespaces.
+    The returned ``issue_material`` and ranges are private selection receipts;
+    they contain no duplicate source prose and grant no writing permission.
+    """
+    from deep_research.evidence_selection import allocate_required_excerpts
+
+    if type(limit) is not int or limit < 0:
+        raise ValueError("invalid_light_material_limit")
+    limit = min(limit, WRITER_LIMIT)
+    owner = state.get("active_research_id") or state.get("research_id")
+    records = _accepted_records(state.get("source_evidence", []), state.get("sources", []), research_id=owner)
+    references = _light_source_references(state, report, records)
+    by_key = defaultdict(list)
+    for row in records:
+        by_key[source_key(row)].append(row)
+    # An unqualified text clue cannot choose between two captures of one URL.
+    versions = defaultdict(set)
+    for key in by_key:
+        versions[normalized_url(key[0])].add(key[1])
+    hints, required, material = {}, [], []
+    severity = {"important": 0, "general": 1, "suggestion": 2}
+    ordered_issues = sorted(enumerate(issues), key=lambda pair: (
+        severity.get(pair[1].get("severity"), 3) if isinstance(pair[1], dict) else 3, pair[0]))
+
+    def reserve(span):
+        # Only complete located ranges count here. Allocate background once,
+        # after all priorities have been decided, rather than per candidate.
+        trial = [*required, {key: value for key, value in span.items() if key != "relevance"}]
+        intervals = defaultdict(list)
+        for row in trial:
+            intervals[source_key(row)].append((row["start"], row["end"]))
+        used = 0
+        for spans in intervals.values():
+            right = -1
+            for start, end in sorted(spans):
+                used += max(0, end - max(start, right))
+                right = max(right, end)
+        if used > limit:
+            return False
+        required[:] = trial
+        return True
+    for index, issue in ordered_issues:
+        if not isinstance(issue, dict):
+            material.append({"issue_index": index, "status": "unlocated", "source_versions": []})
+            continue
+        text = "\n".join(issue.get(key, "") for key in ("problem", "suggestion", "location")
+                         if isinstance(issue.get(key), str))
+        declared = [references[str(number)] for number in issue.get("source_refs", [])
+                    if type(number) is int and str(number) in references] if isinstance(issue.get("source_refs"), list) else []
+        if issue.get("source_refs") and not declared:
+            material.append({"issue_index": index, "status": "unlocated", "source_versions": []})
+            continue
+        keys = {source_key(row) for row in declared}
+        candidates = [row for row in records if source_key(row) in keys] if keys else [
+            row for row in records if len(versions[normalized_url(row["url"])]) == 1]
+        passages = [(row, _light_passages(row, text)) for row in candidates]
+        passages = [(row, spans) for row, spans in passages if spans]
+        if not keys and passages:
+            best = max(max(span["relevance"] for span in spans) for _, spans in passages)
+            winners = {source_key(row) for row, spans in passages
+                       if max(span["relevance"] for span in spans) == best}
+            # Equal clues on distinct pages stay unlocated, rather than guessing.
+            passages = [(row, spans) for row, spans in passages if source_key(row) in winners] if len(winners) == 1 else []
+        selected = []
+        for row, spans in passages:
+            hints[source_key(row)] = hints.get(source_key(row), "") + "\n" + text
+            for span in spans:
+                if not reserve(span):
+                    continue
+                selected.append({key: value for key, value in span.items() if key != "relevance"})
+        material.append({"issue_index": index, "status": "located" if selected else "unlocated",
+                         "source_versions": selected})
+    # First reads also seek the manuscript's actual citations and its exceptions.
+    for number, reference in references.items():
+        related = []
+        for line in report.splitlines():
+            if f"[{number}]" in line and not extract_urls(line):
+                related.append(line)
+        key = source_key(reference)
+        # Adopted titles are local relevance hints as well. They let a fresh
+        # manuscript locate its cited conditions across languages before any
+        # review exists; neither a title nor a match supplies semantic proof.
+        titles = "\n".join(row.get("title", "") for row in by_key[key] if isinstance(row.get("title"), str))
+        text = "\n".join(related) + "\n" + titles + "\n" + state.get("user_requirements", "")
+        hints[key] = hints.get(key, "") + "\n" + text
+        for row in by_key[key]:
+            for span in _light_passages(row, text, maximum=2):
+                reserve(span)
+    windows = allocate_required_excerpts(records, limit, required, hints=hints)
+    bounded = [_slice(row, offset, size) for row, offset, size in windows if size]
+    total = sum(len(row["text"]) for row in bounded)
+    if total > limit:
+        raise ValueError("light_material_budget_exceeded")
+    omitted = []
+    for row in records:
+        intervals = sorted((view["start"], view["end"]) for view in bounded if source_key(view) == source_key(row))
+        cursor = row["start"]
+        for start, end in intervals:
+            if start > cursor:
+                omitted.append({"url": row["url"], "body_sha256": row["body_sha256"], "start": cursor, "end": start})
+            cursor = max(cursor, end)
+        if cursor < row["end"]:
+            omitted.append({"url": row["url"], "body_sha256": row["body_sha256"], "start": cursor, "end": row["end"]})
+    adopted = {normalized_url(row.get("url", "")) for row in state.get("sources", []) if isinstance(row, dict)}
+    return {"sources": bounded, "missing_source_text": sorted(url for url in adopted
+                if url and not any(normalized_url(row["url"]) == url for row in bounded)),
+            "omitted_source_ranges": _unique_dicts(omitted), "issue_material": sorted(material, key=lambda row: row["issue_index"]),
+            "source_refs": references, "source_text_characters": total}
+
+
 def _range(item):
     return {k: item[k] for k in ("url", "body_sha256", "start", "end")}
 

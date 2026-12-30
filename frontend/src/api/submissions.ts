@@ -86,7 +86,8 @@ export function validateReceipt(
     throw new Error('Submission receipt identity mismatch')
 }
 
-export const getReceipt = (thread: LiveThread, research: LiveResearch) => request(thread, research)
+export const getReceipt = (thread: LiveThread, research: LiveResearch, readerPolicy = research.reportReaderPolicyVersion ?? research.config.report_policy_version) =>
+  request(thread, research, readerPolicy === 2 ? '?report_policy_version=2' : '')
 export const submitResearch = (thread: LiveThread, research: LiveResearch) => {
   const turn = research.turns.at(-1)!
   return request(thread, research, '', {
@@ -112,8 +113,8 @@ export const resumeResearch = (thread: LiveThread, research: LiveResearch) => {
       checkpoint_id: recovery.checkpointId,
       ...(recovery.reportSha256 ? { report_sha256: recovery.reportSha256 } : {}),
       ...(recovery.reportSourceUrl ? { report_source_url: recovery.reportSourceUrl } : {}),
-      ...(research.config.report_policy_version === 2 ? { report_policy_version: 2 } : {}),
-      ...(recovery.reportAction ? { report_action: recovery.reportAction } : {}),
+      ...(recovery.reportAction && recovery.reportPolicyVersion === 2 ? { report_policy_version: 2 } : {}),
+      ...(recovery.reportAction && recovery.reportPolicyVersion === 2 ? { report_action: recovery.reportAction } : {}),
     },
     recovery.reportSourceUrl ? 45000 : 15000,
   )

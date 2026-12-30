@@ -263,6 +263,8 @@ def _public_tasks(db, scope):
     ):
         output = json.loads(row["result"]) if row["result"] else {}
         status = row["status"]
+        if status == "rejected" or output.get("dispatch_status") == "not_dispatched":
+            continue
         interrupted = (row["lease_until"] <= now) if row["job_status"] == "running" else row["owner"] != INSTANCE_ID
         if status == "running" and interrupted:
             status = "receipt_unknown"
@@ -362,7 +364,16 @@ class ResearchTasks:
                      "status": row["status"], "research_topic": row["topic"],
                      **membership[row["id"]], "result": json.loads(row["result"] or "{}")}
                     for row in db.execute("SELECT id,status,topic,result FROM research_tasks WHERE thread_id=? AND research_id=? ORDER BY id", self.scope)
-                    if row["id"] in membership]
+                    if row["id"] in membership and row["status"] != "rejected"
+                    and json.loads(row["result"] or "{}").get("dispatch_status") != "not_dispatched"]
+
+    def rejected_plans(self):
+        """Private plan diagnostics do not count as dispatched research tasks."""
+        with self.journal.connection() as db:
+            return [{"plan_id": row["id"], "research_id": self.scope[1],
+                     "reason": json.loads(row["result"] or "{}").get("failure_reason", "not_dispatched")}
+                    for row in db.execute("SELECT id,status,result FROM research_tasks WHERE thread_id=? AND research_id=?", self.scope)
+                    if row["status"] == "rejected" or json.loads(row["result"] or "{}").get("dispatch_status") == "not_dispatched"]
 
     def has_worker_job(self, task_id):
         with self.journal.connection() as db:
@@ -372,10 +383,10 @@ class ResearchTasks:
     def reject_pending(self, task_id, result):
         """Save a refusal without taking over a queued or dispatched job."""
         with self.journal.connection() as db:
-            db.execute("""UPDATE research_tasks SET status='failed',result=? WHERE id=? AND thread_id=? AND research_id=?
+            db.execute("""UPDATE research_tasks SET status='rejected',result=? WHERE id=? AND thread_id=? AND research_id=?
                 AND status='pending' AND NOT EXISTS(SELECT 1 FROM research_worker_jobs
                     WHERE task_id=research_tasks.id AND status IN ('queued','running'))""",
-                (json.dumps(result, ensure_ascii=False), task_id, *self.scope))
+                (json.dumps({**result, "dispatch_status": "not_dispatched"}, ensure_ascii=False), task_id, *self.scope))
 
     def evidence_use(self, consumer, producer=None):
         return {

@@ -36,6 +36,8 @@ def live_research_state(state):
     parent = reader["state"]
     if not current.get("research_coverage"):
         current["research_coverage"] = deepcopy(parent.get("research_coverage") or {})
+    if not current.get("coverage_requirements") and parent.get("coverage_requirements") is not None:
+        current["coverage_requirements"] = deepcopy(parent["coverage_requirements"])
     # Failure to read the authoritative store cannot authorize another query.
     try:
         records = tasks.records() if tasks else list(parent.get("task_records", []))

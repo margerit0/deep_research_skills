@@ -1,0 +1,350 @@
+{
+  "version": 1,
+  "synthetic": true,
+  "provenance": "ResearchTasks.save_decision/reject_pending/claim/finish/snapshot + submission_api.receipt",
+  "runtime_substitute": "read-only synthetic native run and checkpoint; no dispatch or model transport",
+  "isolation": {
+    "blocked_connections": 0,
+    "blocked_storage_attempts": 0,
+    "local_connections": 4,
+    "real_external_requests": 0
+  },
+  "cases": [
+    {
+      "last_status": "completed",
+      "rejected_plan_count": 5,
+      "dispatched_task_count": 4,
+      "rejected_plan_ids": [
+        "7f0935b9-c0ac-531c-8dcc-5804b3277cd0",
+        "b28fa584-9f83-55a5-8f9b-10b3fef09821",
+        "dc782925-76b7-50c9-857e-3c154f237e4a",
+        "3f516374-8288-5475-9d37-456b4eb82112",
+        "8c66909d-fdd6-5a06-96e7-0c7c176b7408"
+      ],
+      "receipt": {
+        "version": 1,
+        "thread_id": "t16-synthetic-thread",
+        "research_id": "t16-synthetic-research",
+        "turn_id": "t16-synthetic-turn",
+        "attempt_id": "t16-synthetic-turn",
+        "run_id": "2853bab6-d72f-413f-b3fe-73da9ebae648",
+        "event_run_id": "2853bab6-d72f-413f-b3fe-73da9ebae648",
+        "attempts": [
+          {
+            "attempt_id": "t16-synthetic-turn",
+            "run_id": "2853bab6-d72f-413f-b3fe-73da9ebae648",
+            "kind": "submit"
+          }
+        ],
+        "status": "accepted",
+        "reason": "accepted",
+        "retry_allowed": false,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "run": {
+          "thread_id": "t16-synthetic-thread",
+          "run_id": "2853bab6-d72f-413f-b3fe-73da9ebae648",
+          "status": "running",
+          "metadata": {
+            "atlas_research_id": "t16-synthetic-research",
+            "atlas_turn_id": "t16-synthetic-turn"
+          }
+        },
+        "tasks": [
+          {
+            "id": "b4d71011-8e4c-595d-aa4a-3d30ad5ab676",
+            "topic": "合成计划 6",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 1 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "32cad115-dcf3-572b-93ee-f70c4a18841c",
+            "topic": "合成计划 7",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 2 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "c1b9e813-98ee-5d05-9418-3a1a74167b35",
+            "topic": "合成计划 8",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 3 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "f9765bf5-104c-5b4f-ac99-30a2f5e13c19",
+            "topic": "合成计划 9",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 4 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          }
+        ],
+        "report_versions": [],
+        "report_selection": {}
+      }
+    },
+    {
+      "last_status": "failed",
+      "rejected_plan_count": 5,
+      "dispatched_task_count": 4,
+      "rejected_plan_ids": [
+        "7f0935b9-c0ac-531c-8dcc-5804b3277cd0",
+        "b28fa584-9f83-55a5-8f9b-10b3fef09821",
+        "dc782925-76b7-50c9-857e-3c154f237e4a",
+        "3f516374-8288-5475-9d37-456b4eb82112",
+        "8c66909d-fdd6-5a06-96e7-0c7c176b7408"
+      ],
+      "receipt": {
+        "version": 1,
+        "thread_id": "t16-synthetic-thread",
+        "research_id": "t16-synthetic-research",
+        "turn_id": "t16-synthetic-turn",
+        "attempt_id": "t16-synthetic-turn",
+        "run_id": "02331ffc-07eb-4929-83cb-6c621808ca5b",
+        "event_run_id": "02331ffc-07eb-4929-83cb-6c621808ca5b",
+        "attempts": [
+          {
+            "attempt_id": "t16-synthetic-turn",
+            "run_id": "02331ffc-07eb-4929-83cb-6c621808ca5b",
+            "kind": "submit"
+          }
+        ],
+        "status": "accepted",
+        "reason": "accepted",
+        "retry_allowed": false,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "run": {
+          "thread_id": "t16-synthetic-thread",
+          "run_id": "02331ffc-07eb-4929-83cb-6c621808ca5b",
+          "status": "running",
+          "metadata": {
+            "atlas_research_id": "t16-synthetic-research",
+            "atlas_turn_id": "t16-synthetic-turn"
+          }
+        },
+        "tasks": [
+          {
+            "id": "b4d71011-8e4c-595d-aa4a-3d30ad5ab676",
+            "topic": "合成计划 6",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 1 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "32cad115-dcf3-572b-93ee-f70c4a18841c",
+            "topic": "合成计划 7",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 2 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "c1b9e813-98ee-5d05-9418-3a1a74167b35",
+            "topic": "合成计划 8",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 3 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "f9765bf5-104c-5b4f-ac99-30a2f5e13c19",
+            "topic": "合成计划 9",
+            "status": "failed",
+            "question": null,
+            "note": null,
+            "sources": [],
+            "source_evidence": []
+          }
+        ],
+        "report_versions": [],
+        "report_selection": {}
+      }
+    },
+    {
+      "last_status": "receipt_unknown",
+      "rejected_plan_count": 5,
+      "dispatched_task_count": 4,
+      "rejected_plan_ids": [
+        "7f0935b9-c0ac-531c-8dcc-5804b3277cd0",
+        "b28fa584-9f83-55a5-8f9b-10b3fef09821",
+        "dc782925-76b7-50c9-857e-3c154f237e4a",
+        "3f516374-8288-5475-9d37-456b4eb82112",
+        "8c66909d-fdd6-5a06-96e7-0c7c176b7408"
+      ],
+      "receipt": {
+        "version": 1,
+        "thread_id": "t16-synthetic-thread",
+        "research_id": "t16-synthetic-research",
+        "turn_id": "t16-synthetic-turn",
+        "attempt_id": "t16-synthetic-turn",
+        "run_id": "36542217-3fac-4f9a-8e5d-047f5d625230",
+        "event_run_id": "36542217-3fac-4f9a-8e5d-047f5d625230",
+        "attempts": [
+          {
+            "attempt_id": "t16-synthetic-turn",
+            "run_id": "36542217-3fac-4f9a-8e5d-047f5d625230",
+            "kind": "submit"
+          }
+        ],
+        "status": "accepted",
+        "reason": "accepted",
+        "retry_allowed": false,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "run": {
+          "thread_id": "t16-synthetic-thread",
+          "run_id": "36542217-3fac-4f9a-8e5d-047f5d625230",
+          "status": "running",
+          "metadata": {
+            "atlas_research_id": "t16-synthetic-research",
+            "atlas_turn_id": "t16-synthetic-turn"
+          }
+        },
+        "tasks": [
+          {
+            "id": "b4d71011-8e4c-595d-aa4a-3d30ad5ab676",
+            "topic": "合成计划 6",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 1 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "32cad115-dcf3-572b-93ee-f70c4a18841c",
+            "topic": "合成计划 7",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 2 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "c1b9e813-98ee-5d05-9418-3a1a74167b35",
+            "topic": "合成计划 8",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 3 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "f9765bf5-104c-5b4f-ac99-30a2f5e13c19",
+            "topic": "合成计划 9",
+            "status": "receipt_unknown",
+            "question": null,
+            "note": null,
+            "sources": [],
+            "source_evidence": []
+          }
+        ],
+        "report_versions": [],
+        "report_selection": {}
+      }
+    },
+    {
+      "last_status": "awaiting_input",
+      "rejected_plan_count": 5,
+      "dispatched_task_count": 4,
+      "rejected_plan_ids": [
+        "7f0935b9-c0ac-531c-8dcc-5804b3277cd0",
+        "b28fa584-9f83-55a5-8f9b-10b3fef09821",
+        "dc782925-76b7-50c9-857e-3c154f237e4a",
+        "3f516374-8288-5475-9d37-456b4eb82112",
+        "8c66909d-fdd6-5a06-96e7-0c7c176b7408"
+      ],
+      "receipt": {
+        "version": 1,
+        "thread_id": "t16-synthetic-thread",
+        "research_id": "t16-synthetic-research",
+        "turn_id": "t16-synthetic-turn",
+        "attempt_id": "t16-synthetic-turn",
+        "run_id": "bc6bee31-ed83-4f40-a5f0-a63dc211fc8a",
+        "event_run_id": "bc6bee31-ed83-4f40-a5f0-a63dc211fc8a",
+        "attempts": [
+          {
+            "attempt_id": "t16-synthetic-turn",
+            "run_id": "bc6bee31-ed83-4f40-a5f0-a63dc211fc8a",
+            "kind": "submit"
+          }
+        ],
+        "status": "accepted",
+        "reason": "accepted",
+        "retry_allowed": false,
+        "recovery": {
+          "allowed": false,
+          "reason": "execution_active"
+        },
+        "run": {
+          "thread_id": "t16-synthetic-thread",
+          "run_id": "bc6bee31-ed83-4f40-a5f0-a63dc211fc8a",
+          "status": "running",
+          "metadata": {
+            "atlas_research_id": "t16-synthetic-research",
+            "atlas_turn_id": "t16-synthetic-turn"
+          }
+        },
+        "tasks": [
+          {
+            "id": "b4d71011-8e4c-595d-aa4a-3d30ad5ab676",
+            "topic": "合成计划 6",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 1 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "32cad115-dcf3-572b-93ee-f70c4a18841c",
+            "topic": "合成计划 7",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 2 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "c1b9e813-98ee-5d05-9418-3a1a74167b35",
+            "topic": "合成计划 8",
+            "status": "completed",
+            "question": null,
+            "note": "合成派发 3 的已确认笔记。",
+            "sources": [],
+            "source_evidence": []
+          },
+          {
+            "id": "f9765bf5-104c-5b4f-ac99-30a2f5e13c19",
+            "topic": "合成计划 9",
+            "status": "awaiting_input",
+            "question": "请补充合成场馆适用范围。",
+            "note": null,
+            "sources": [],
+            "source_evidence": []
+          }
+        ],
+        "report_versions": [],
+        "report_selection": {}
+      }
+    }
+  ]
+}

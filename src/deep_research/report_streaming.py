@@ -10,6 +10,7 @@ import asyncio
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
+import json
 import logging
 import os
 from pathlib import Path
@@ -111,6 +112,120 @@ def load_report_candidate(identity, attempt_id, review):
     ):
         return candidate
     return None
+
+
+def settle_interrupted_legacy_writer(journal, record, parent, native, state):
+    """Reconcile a received, incomplete old stream after authorized recovery.
+
+    An orphaned native run alone says nothing about a provider response. This
+    compatibility path additionally requires the exact durable text stream,
+    a terminated native run and no finished manuscript. Advisory commands and
+    requests with no received text retain their unknown dispatch state.
+    """
+    from deep_research.event_journal import INSTANCE_ID
+    from deep_research.submission_journal import digest, state_digest
+
+    attempt = record["attempts"][-1]
+    if (
+        (record.get("configuration") or {}).get("report_policy_version") == 2
+        or attempt.get("report_policy_version") == 2
+        or parent.get("report_policy_version") == 2
+        or attempt.get("kind") != "resume"
+        or attempt.get("checkpoint_node") != "final_report_generation"
+        or attempt.get("parent_run_id") != parent.get("run_id")
+        or parent.get("last_node") != "final_report_generation"
+        or parent.get("state_hash") != state_digest(state)
+        or parent.get("owner_id") in (None, INSTANCE_ID)
+        or state.get("active_research_id") != record["research_id"]
+        or state.get("active_turn_id") != record["turn_id"]
+        or state.get("effective_config") != record.get("configuration")
+        or state.get("final_report") or state.get("report_reviews") or state.get("report_versions")
+        or not native or native.get("status") != "interrupted"
+        or native.get("metadata", {}).get("atlas_report_policy_version") == 2
+        or native.get("metadata", {}).get("atlas_report_action") not in (None, "retry_report_generation")
+        or str(native.get("thread_id")) != record["thread_id"]
+        or str(native.get("run_id")) != parent["run_id"]
+        or any(native.get("metadata", {}).get(key) != value for key, value in {
+            "atlas_research_id": record["research_id"], "atlas_turn_id": record["turn_id"],
+            "atlas_attempt_id": parent["attempt_id"],
+        }.items())
+    ):
+        return False
+    # A complete writer receipt owns a manuscript even if its checkpoint has
+    # not yet returned. It must be replayed, never converted into a failed send.
+    writer_scope = ["writer", parent["run_id"], parent["state_hash"]]
+    if journal.report_review_step(record["thread_id"], record["turn_id"], digest([writer_scope, 0])):
+        return False
+    reports = get_report_journal()
+    if reports is None:
+        return False
+    identity = EventIdentity(record["thread_id"], parent["run_id"], record["research_id"], record["turn_id"])
+    with reports.connection() as db:
+        row = db.execute("SELECT * FROM event_runs WHERE thread_id=? AND run_id=?", identity.key).fetchone()
+        if (row is None or row["owner_id"] != parent["owner_id"] or row["gap"]
+                or row["expired"] or row["sealed"] or row["research_id"] != identity.research_id
+                or row["turn_id"] != identity.turn_id
+                or row["updated"] <= time.time() - reports.retention_seconds):
+            return False
+        try:
+            events = [json.loads(item[0]) for item in db.execute(
+                "SELECT payload FROM research_events WHERE thread_id=? AND run_id=? ORDER BY sequence", identity.key,
+            )]
+        except (TypeError, ValueError):
+            return False
+        if not events or len(events) != row["last_sequence"]:
+            return False
+    writing_id, offset, received = None, 0, False
+    for sequence, event in enumerate(events, 1):
+        if (not isinstance(event, dict) or event.get("sequence") != sequence or event.get("attempt_id") != parent["attempt_id"]
+                or any(event.get(key) != value for key, value in identity.public().items())):
+            return False
+        if event.get("kind") == "started":
+            if event.get("offset") != 0 or not event.get("writing_attempt_id"):
+                return False
+            writing_id, offset, received = event["writing_attempt_id"], 0, False
+        elif (not writing_id or event.get("writing_attempt_id") != writing_id
+              or event.get("offset") != offset):
+            return False
+        elif event.get("kind") == "delta" and isinstance(event.get("text"), str):
+            offset += len(event["text"].encode())
+            received = received or bool(event["text"].strip())
+            if offset > 4 * MAX_REPORT_CHARS:
+                return False
+        elif event.get("kind") == "failed":
+            writing_id, received = None, False
+        else:
+            # A finished stream, malformed delta or unknown event cannot prove
+            # that generation is incomplete.
+            return False
+    if not received:
+        return False
+    with journal.connection() as db:
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        latest = journal.get_in_connection(db, record["thread_id"], record["turn_id"])
+        if (not latest or latest["attempts"][-1]["run_id"] != attempt["run_id"]
+                or latest["attempts"][-1]["rejected"]):
+            return False
+        rows = db.execute("""SELECT a.id,a.operation_id FROM research_usage_attempts a
+            JOIN research_usage_operations o ON o.id=a.operation_id
+            WHERE o.thread_id=? AND o.research_id=? AND o.turn_id=? AND o.node_id='final_report_generation'
+              AND o.operation='report_generation' AND o.phase='writing' AND a.kind='model'
+              AND a.run_id=? AND a.accepted_attempt_id=? AND a.dispatch_metered=1
+              AND a.status IN ('sent','unknown') AND a.settled_order IS NULL""",
+            (record["thread_id"], record["research_id"], record["turn_id"], parent["run_id"], parent["attempt_id"]),
+        ).fetchall()
+        if len(rows) != 1:
+            return False
+        sequence = db.execute("SELECT sequence FROM research_usage_budgets WHERE thread_id=? AND research_id=?",
+                              (record["thread_id"], record["research_id"])).fetchone()[0]
+        db.execute("""UPDATE research_usage_attempts SET status='failed',known_sent=1,
+            reason='interrupted_report_stream',settled_order=? WHERE id=?""", (sequence + 1, rows[0]["id"]))
+        db.execute("UPDATE research_usage_operations SET status='failed',reason='interrupted_report_stream' WHERE id=?",
+                   (rows[0]["operation_id"],))
+        db.execute("UPDATE research_usage_budgets SET sequence=sequence+1 WHERE thread_id=? AND research_id=?",
+                   (record["thread_id"], record["research_id"]))
+    return True
 
 
 def report_text(chunk):

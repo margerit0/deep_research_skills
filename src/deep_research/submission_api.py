@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
+from types import SimpleNamespace
 from json import JSONDecodeError
 from uuid import UUID
 
@@ -342,15 +343,31 @@ def report_write_boundary(record, attempt, snapshot, tasks):
     }
 
 
-def report_review_boundary(record, attempt, snapshot, tasks):
+def report_review_boundary(record, attempt, snapshot, tasks, *, report_policy_version=None):
     values = snapshot.values
     reviews = values.get("report_reviews") or []
-    if (values.get("effective_config") or {}).get("report_policy_version") == 2:
+    if report_policy_version == 2:
         if (not completed_state(record, attempt, snapshot) or record.get("workflow_binding")
-                or not reviews or not values.get("report_versions")):
+                or not reviews or any(task["status"] not in {"completed", "failed"} for task in tasks)
+                or recovery_input_error(record, values, "final_report_generation")):
             return None
+        # Reconciliation of an accepted command is different from authorizing
+        # another command. An unsettled physical report request must not gain
+        # a new identity and another send through a fresh button.
+        journal = get_submission_journal()
+        command = report_command_attempt(record) or attempt
+        if journal:
+            with journal.connection() as db:
+                unsettled = db.execute("""SELECT 1 FROM research_usage_attempts a
+                    JOIN research_usage_operations o ON o.id=a.operation_id
+                    WHERE o.thread_id=? AND o.research_id=? AND o.owner=?
+                      AND (o.operation='report_generation' OR (o.operation='report_review' AND a.kind='light_review'))
+                      AND (a.status IN ('sent','unknown') OR (a.status='reserved' AND a.dispatch_metered=0)) LIMIT 1""",
+                    (record["thread_id"], record["research_id"], command["attempt_id"])).fetchone()
+            if unsettled:
+                return None
         review = reviews[-1]
-        if not isinstance(review, dict) or review.get("review_strategy") != "light":
+        if not isinstance(review, dict):
             return None
         if any(
             key in review and review[key] != expected
@@ -358,16 +375,35 @@ def report_review_boundary(record, attempt, snapshot, tasks):
                                   ("turn_id", record["turn_id"]))
         ):
             return None
-        if review.get("status") == "unavailable":
+        report_sha = review.get("report_sha256") or (values.get("report_selection") or {}).get("action_report_sha256")
+        from deep_research.source_evidence import validate_evidence_record
+        materials = values.get("source_evidence", [])
+        if (not isinstance(report_sha, str) or not materials
+                or not any(row.get("body_kind") == "raw_content" and row.get("text", "").strip() for row in materials)
+                or any(not validate_evidence_record(row, archive_record=row)
+                       or row.get("research_id", record["research_id"]) != record["research_id"] for row in materials)):
+            return None
+        readable = report_version_payload(values, record["research_id"])
+        version = next((row for row in readable["report_versions"] if row["report_sha256"] == report_sha), None)
+        if not version:
+            return None
+        from deep_research.report_versions import report_source_versions_match
+        private_version = next((row for row in values.get("report_versions", []) if row.get("report_sha256") == report_sha), {})
+        if not report_source_versions_match(private_version, values):
+            return None
+        if any(review.get(key, version.get(key)) != version.get(key) for key in
+               ("writing_attempt_id", "run_id", "turn_id", "research_id")):
+            return None
+        safe_review = version["review"]
+        if safe_review.get("status") == "unavailable":
             reason = "retry_report_review"
-        elif review.get("status") == "completed" and (
-            review.get("warnings") or review.get("suggestions") or review.get("light_issues")
+        elif safe_review.get("status") == "completed" and (
+            (safe_review.get("report_review_summary") or {}).get("issues")
+            or safe_review.get("light_issues") or safe_review.get("issues") or safe_review.get("issue_set", {}).get("issues")
+            or safe_review.get("warnings") or safe_review.get("suggestions")
         ):
             reason = "revise_report"
         else:
-            return None
-        report_sha = review.get("report_sha256") or (values.get("report_selection") or {}).get("action_report_sha256")
-        if not isinstance(report_sha, str):
             return None
         return {
             "allowed": True,
@@ -375,7 +411,13 @@ def report_review_boundary(record, attempt, snapshot, tasks):
             "node": "final_report_generation",
             "reason": reason,
             "report_sha256": report_sha,
+            "report_policy_version": 2,
+            "report_action": reason,
         }
+    if (values.get("effective_config") or {}).get("report_policy_version") == 2 or any(
+        isinstance(row, dict) and row.get("review_strategy") == "light" for row in reviews[-1:]
+    ):
+        return None
     if (
         not completed_state(record, attempt, snapshot)
         or values.get("research_status") != "partial"
@@ -491,6 +533,39 @@ def report_version_payload(values, research_id, *, action_sha256=None):
     return payload
 
 
+def readable_report_snapshot(record, snapshot):
+    """Add committed bodies and a verified legacy candidate to a read view only."""
+    if not matching_state(record, snapshot):
+        return snapshot
+    values = dict(snapshot.values)
+    journal = get_submission_journal()
+    saved = journal.report_delivery(record) if journal else {}
+    if saved.get("report_versions"):
+        by_hash = {row["report_sha256"]: row for row in values.get("report_versions", [])}
+        by_hash.update({row["report_sha256"]: row for row in saved["report_versions"]})
+        values["report_versions"] = list(by_hash.values())
+        values["report_selection"] = saved.get("report_selection", values.get("report_selection", {}))
+    if not values.get("report_versions"):
+        review = next((row for row in reversed(values.get("report_reviews") or []) if isinstance(row, dict)), None)
+        attempt = record["attempts"][-1]
+        if review and all(review.get(key, expected) == expected for key, expected in (
+            ("research_id", record["research_id"]), ("turn_id", record["turn_id"]), ("run_id", attempt["run_id"])
+        )):
+            identity = EventIdentity(record["thread_id"], attempt["run_id"], record["research_id"], record["turn_id"])
+            report = load_report_candidate(identity, attempt["attempt_id"], review)
+            if report:
+                from deep_research.report_versions import keep_report_version
+                owned = {**review, "research_id": record["research_id"], "run_id": attempt["run_id"],
+                         "turn_id": record["turn_id"], "attempt_id": attempt["attempt_id"]}
+                values.update(keep_report_version(values, report, owned, {
+                    "thread_id": record["thread_id"], "report_run_id": attempt["run_id"],
+                    "report_turn_id": record["turn_id"], "report_attempt_id": attempt["attempt_id"]}))
+    if hasattr(snapshot, "_replace"):
+        return snapshot._replace(values=values)
+    return SimpleNamespace(values=values, next=snapshot.next, config=snapshot.config,
+                           metadata=getattr(snapshot, "metadata", None))
+
+
 def report_parent_boundary(boundary, values):
     if not boundary:
         return boundary
@@ -500,7 +575,7 @@ def report_parent_boundary(boundary, values):
     return boundary
 
 
-async def receipt(conn, record):
+async def receipt(conn, record, *, report_policy_version=None):
     thread_id = record["thread_id"]
     attempt = record["attempts"][-1]
     run = native_run(conn, thread_id, attempt["run_id"])
@@ -609,6 +684,7 @@ async def receipt(conn, record):
             snapshot = await read_snapshot(conn, thread_id, requested_checkpoint)
     except Exception:
         return {**payload, "status": "blocked", "reason": "checkpoint_unavailable"}
+    snapshot = readable_report_snapshot(record, snapshot)
     if snapshot.values.get("active_research_id") == record["research_id"]:
         payload.update(report_version_payload(snapshot.values, record["research_id"]))
         from deep_research.research_coverage import public_coverage
@@ -618,7 +694,8 @@ async def receipt(conn, record):
         snapshot.config["configurable"]["checkpoint_id"]
     ):
         write_boundary = report_write_boundary(record, attempt, snapshot, tasks)
-        report_boundary = report_parent_boundary(write_boundary or report_review_boundary(record, attempt, snapshot, tasks), snapshot.values)
+        report_boundary = report_parent_boundary(write_boundary or report_review_boundary(
+            record, attempt, snapshot, tasks, report_policy_version=report_policy_version), snapshot.values)
         payload.update(report_version_payload(snapshot.values, record["research_id"],
                                               action_sha256=(report_boundary or {}).get("report_sha256")))
         if (report_boundary and run["status"] in ("pending", "running")
@@ -693,6 +770,7 @@ async def dispatch(conn, journal, record, headers):
         return
     if attempt["kind"] in {"review", "write"}:
         snapshot = await read_snapshot(conn, record["thread_id"])
+        snapshot = readable_report_snapshot({**record, "attempts": record["attempts"][:-1]}, snapshot)
         tasks = read_tasks(
             journal, record["thread_id"], record["research_id"], turn_id=record["turn_id"],
         )
@@ -703,12 +781,15 @@ async def dispatch(conn, journal, record, headers):
                 raise SubmissionConflict("recovery_not_available")
             boundary = report_write_boundary(record, parent, snapshot, tasks)
         else:
-            boundary = report_review_boundary(record, review_candidate_attempt(record), snapshot, tasks)
+            boundary = report_review_boundary(record, review_candidate_attempt(record), snapshot, tasks,
+                                              report_policy_version=attempt.get("report_policy_version"))
         boundary = report_parent_boundary(boundary, snapshot.values)
         if not boundary or boundary["checkpoint_id"] != attempt["checkpoint_id"]:
             raise SubmissionConflict("recovery_checkpoint_changed")
         if attempt.get("report_sha256") is not None and attempt["report_sha256"] != boundary.get("report_sha256"):
             raise SubmissionConflict("recovery_report_changed")
+        if attempt.get("report_action") is not None and attempt["report_action"] != boundary.get("reason"):
+            raise SubmissionConflict("report_action_mismatch")
         supplement = attempt.get("supplemental_evidence")
         if bool(supplement) != (boundary["reason"] == "add_report_evidence"):
             raise SubmissionConflict("recovery_payload_conflict")
@@ -735,6 +816,11 @@ async def dispatch(conn, journal, record, headers):
             raise SubmissionConflict("recovery_checkpoint_changed")
         await native_modules()[2].set_status(
             conn, UUID(attempt["parent_run_id"]), "interrupted"
+        )
+        from deep_research.report_streaming import settle_interrupted_legacy_writer
+
+        settle_interrupted_legacy_writer(
+            journal, record, parent, native_run(conn, record["thread_id"], parent["run_id"]), snapshot.values,
         )
     elif run is None:
         snapshot = await read_snapshot(conn, record["thread_id"])
@@ -792,6 +878,8 @@ async def dispatch(conn, journal, record, headers):
             payload["metadata"]["atlas_report_review_retry"] = True
         if attempt["kind"] in {"review", "write"}:
             payload["metadata"]["atlas_report_action"] = boundary["reason"]
+            if attempt.get("report_policy_version") is not None:
+                payload["metadata"]["atlas_report_policy_version"] = attempt["report_policy_version"]
         elif attempt["kind"] == "resume" and (command := report_command_attempt(record)):
             original = native_run(conn, record["thread_id"], command["run_id"])
             action = (original or {}).get("metadata", {}).get("atlas_report_action")
@@ -802,8 +890,11 @@ async def dispatch(conn, journal, record, headers):
                 "revise_report", "retry_report_review", "add_report_evidence",
                 "retry_report_generation",
             } else ("retry_report_review" if command["kind"] == "review" else "retry_report_generation")
+            if command.get("report_policy_version") is not None:
+                payload["metadata"]["atlas_report_policy_version"] = command["report_policy_version"]
         if attempt["kind"] in {"review", "write"}:
-            update = {"research_status": "running"}
+            update = {"research_status": "running", "research_phase": "writing",
+                      **({key: snapshot.values[key] for key in ("report_versions", "report_selection") if key in snapshot.values})}
             if attempt["kind"] == "write":
                 update.update(
                     report_reviews=[],
@@ -862,6 +953,11 @@ async def handle(request, operation):
             str(request.path_params["turn_id"]),
         )
         body = None
+        reader_policy = None
+        if operation == "read" and request.query_params.get("report_policy_version") is not None:
+            if request.query_params["report_policy_version"] != str(REPORT_POLICY_VERSION):
+                return response({"reason": "report_policy_version_unsupported"}, 400)
+            reader_policy = REPORT_POLICY_VERSION
         if operation == "submit":
             submission = Submission.model_validate(await request.json())
             body = submission.payload()
@@ -886,7 +982,7 @@ async def handle(request, operation):
                         },
                         404,
                     )
-                return response(await receipt(conn, record))
+                return response(await receipt(conn, record, report_policy_version=reader_policy))
             if record is not None and body["research_id"] != record["research_id"]:
                 raise SubmissionConflict("submission_payload_conflict")
             if operation == "submit":
@@ -1072,8 +1168,8 @@ async def handle(request, operation):
                         raise SubmissionConflict("recovery_payload_conflict")
                     if prior["run_id"] == record["attempts"][-1]["run_id"]:
                         await dispatch(conn, journal, record, request.headers)
-                    return response(await receipt(conn, record))
-                current = await receipt(conn, record)
+                    return response(await receipt(conn, record, report_policy_version=body.get("report_policy_version")))
+                current = await receipt(conn, record, report_policy_version=body.get("report_policy_version"))
                 boundary = current["recovery"]
                 recovery_kind = None
                 if current["status"] == "completed":
@@ -1100,9 +1196,8 @@ async def handle(request, operation):
                         raise SubmissionConflict("report_policy_version_unsupported")
                     if body.get("report_action") != boundary.get("reason"):
                         raise SubmissionConflict("report_action_mismatch")
-                    current_config = current.get("configuration") or {}
-                    if current_config.get("report_policy_version") != REPORT_POLICY_VERSION:
-                        raise SubmissionConflict("report_policy_version_locked")
+                    if not body.get("report_sha256"):
+                        raise SubmissionConflict("report_action_requires_policy_version")
                 elif is_report_action and (current.get("configuration") or {}).get("report_policy_version") == REPORT_POLICY_VERSION:
                     # A v2 report action must be explicit. Legacy clients may
                     # still read the receipt, but cannot obtain new write/review
@@ -1151,7 +1246,8 @@ async def handle(request, operation):
                     )
                 flush_native()
                 await dispatch(conn, journal, record, request.headers)
-            return response(await receipt(conn, journal.get(thread_id, turn_id)))
+            return response(await receipt(conn, journal.get(thread_id, turn_id),
+                                          report_policy_version=(body or {}).get("report_policy_version")))
     except WorkflowStoreError as exc:
         return response(exc.payload(), exc.status)
     except WorkflowContractError as exc:

@@ -279,6 +279,12 @@ class SubmissionJournal:
                     db.execute("ALTER TABLE report_action_parents ADD COLUMN report_policy_version INTEGER")
                 if "report_action" not in columns:
                     db.execute("ALTER TABLE report_action_parents ADD COLUMN report_action TEXT")
+                db.execute("""CREATE TABLE IF NOT EXISTS report_delivery_states (
+                    thread_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+                    payload_hash TEXT NOT NULL, configuration_hash TEXT NOT NULL,
+                    snapshot TEXT NOT NULL,
+                    PRIMARY KEY(thread_id, turn_id),
+                    FOREIGN KEY(thread_id, turn_id) REFERENCES submissions(thread_id, turn_id))""")
                 from deep_research.usage_accounting import initialize_usage_tables
                 initialize_usage_tables(db)
                 yield db
@@ -371,6 +377,43 @@ class SubmissionJournal:
                 (thread_id, turn_id, step_hash),
             ).fetchone()
             return json.loads(row[0]) if row else None
+
+    def save_report_delivery(self, thread_id, turn_id, state):
+        """Commit a finished manuscript before its independent advisory request.
+
+        This small ledger survives a missing terminal checkpoint and expiry of
+        streaming events. It stores no source text and grants no execution right.
+        """
+        from deep_research.report_versions import valid_report_version
+
+        with self.connection() as db:
+            record = self.get_in_connection(db, thread_id, turn_id)
+            if (not record or state.get("active_research_id") != record["research_id"]
+                    or state.get("active_turn_id") != turn_id
+                    or digest(record["payload"]) != record["payload_hash"]
+                    or record.get("configuration") != state.get("effective_config")):
+                raise SubmissionConflict("report_delivery_identity_changed")
+            runs = {(row["run_id"], row["attempt_id"]) for row in record["attempts"] if not row["rejected"]}
+            versions = state.get("report_versions", [])
+            if (not versions or any(not valid_report_version(row, record["research_id"])
+                    or row.get("turn_id") != turn_id
+                    or (row.get("run_id"), row.get("attempt_id")) not in runs for row in versions)):
+                raise SubmissionConflict("report_delivery_identity_changed")
+            snapshot = {"report_versions": versions, "report_selection": state.get("report_selection", {})}
+            db.execute("""INSERT INTO report_delivery_states VALUES (?,?,?,?,?)
+                ON CONFLICT(thread_id,turn_id) DO UPDATE SET snapshot=excluded.snapshot""",
+                (thread_id, turn_id, record["payload_hash"], digest(record.get("configuration")),
+                 json.dumps(snapshot, ensure_ascii=False)))
+
+    def report_delivery(self, record):
+        """Read this acceptance's independently committed reports, never run work."""
+        with self.connection() as db:
+            row = db.execute("SELECT * FROM report_delivery_states WHERE thread_id=? AND turn_id=?",
+                             (record["thread_id"], record["turn_id"])).fetchone()
+            if (not row or row["payload_hash"] != record["payload_hash"]
+                    or row["configuration_hash"] != digest(record.get("configuration"))):
+                return {}
+            return json.loads(row["snapshot"])
 
     def reserve(self, thread_id, turn_id, payload, configuration=None):
         with self.connection() as db:
@@ -576,6 +619,12 @@ def atlas_run_config():
     return config if config.get("metadata", {}).get("atlas_submission_version") == 1 else None
 
 
+def report_operation_policy(state):
+    """An accepted report command owns its policy; the old research stays frozen."""
+    metadata = (atlas_run_config() or {}).get("metadata", {})
+    return metadata.get("atlas_report_policy_version", (state.get("effective_config") or {}).get("report_policy_version"))
+
+
 def report_review_step_store(state, candidate):
     """Scope validated review progress to the accepted turn, draft and model."""
     config = atlas_run_config()
@@ -615,6 +664,12 @@ def report_writing_step_store(state):
         if not owner or owner["last_node"] != "final_report_generation" or owner["state_hash"] != signature:
             raise SubmissionConflict("recovery_checkpoint_changed")
     scope = ["writer", owner["run_id"], signature]
+    if report_operation_policy(state) == 2:
+        # An interrupted advisory operation may already have independently
+        # committed its manuscript. Those output fields are not new writer input.
+        command = report_command_attempt(record) or owner
+        scope = ["light_writer", command["run_id"], command.get("report_sha256"),
+                 command.get("report_action"), record["payload_hash"], record.get("configuration")]
 
     def step(index, decision=None):
         return journal.report_review_step(thread_id, turn_id, digest([scope, index]), decision)

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "archive_id": "2026-12-30-stabilize-research-and-report-delivery",
+  "baseline": "f28015c",
+  "method": "Compare requirement blocks and original scenario headings to HEAD; compare merged delta text verbatim after newline normalization",
+  "cases": [
+    {
+      "capability": "evidence-collection",
+      "previous_requirement_count": 18,
+      "current_requirement_count": 19,
+      "delta_requirement_count": 1,
+      "old_requirements_preserved": true,
+      "old_scenarios_preserved": true,
+      "unchanged_requirements_identical": true,
+      "merged_delta_identical": true,
+      "removed_requirements": 0,
+      "removed_scenarios": 0
+    },
+    {
+      "capability": "report-review",
+      "previous_requirement_count": 16,
+      "current_requirement_count": 17,
+      "delta_requirement_count": 1,
+      "old_requirements_preserved": true,
+      "old_scenarios_preserved": true,
+      "unchanged_requirements_identical": true,
+      "merged_delta_identical": true,
+      "removed_requirements": 0,
+      "removed_scenarios": 0
+    },
+    {
+      "capability": "run-configuration",
+      "previous_requirement_count": 19,
+      "current_requirement_count": 20,
+      "delta_requirement_count": 1,
+      "old_requirements_preserved": true,
+      "old_scenarios_preserved": true,
+      "unchanged_requirements_identical": true,
+      "merged_delta_identical": true,
+      "removed_requirements": 0,
+      "removed_scenarios": 0
+    },
+    {
+      "capability": "task-coordination",
+      "previous_requirement_count": 10,
+      "current_requirement_count": 10,
+      "delta_requirement_count": 2,
+      "old_requirements_preserved": true,
+      "old_scenarios_preserved": true,
+      "unchanged_requirements_identical": true,
+      "merged_delta_identical": true,
+      "removed_requirements": 0,
+      "removed_scenarios": 0
+    }
+  ]
+}

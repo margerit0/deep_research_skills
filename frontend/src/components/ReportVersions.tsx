@@ -1,6 +1,7 @@
 import type { LiveResearch } from '../data/liveSchema'
 import type { ConfirmedReport } from '../data/reportDelivery'
 import { revisionReason, type RevisionAdvice, type RevisionProgress } from '../data/reportVersions'
+import { lightReportSummary, lightReviewLabel } from '../data/lightReportReview'
 import { Icon } from './Icon'
 import './reportVersions.css'
 
@@ -8,8 +9,8 @@ export function ReportVersions({
   reports,
   reportSha256,
   selection,
-  progress,
-  advice,
+  progress: recordedProgress,
+  advice: recordedAdvice,
   pendingIds,
   onSelectVersion,
 }: {
@@ -21,8 +22,19 @@ export function ReportVersions({
   pendingIds?: number[]
   onSelectVersion?: (sha256: string) => void
 }) {
-  if (reports.length <= 1 && !selection && !progress && !advice) return null
   const selectedIndex = reports.findIndex((report) => report.reportSha256 === reportSha256)
+  const report = reports[selectedIndex]
+  const lightReview = report && lightReportSummary(report)
+  const progress = lightReview ? undefined : recordedProgress
+  const advice = lightReview ? undefined : recordedAdvice
+  if (reports.length <= 1 && !selection && !progress && !advice) return null
+  const parentIndex = reports.findIndex((item) => item.reportSha256 === report?.parentReportSha256)
+  const defaultReport = reports.find(
+    (item) => item.reportSha256 === selection?.preferred_report_sha256,
+  )
+  const latestReport = reports.find((item) => item.reportSha256 === selection?.latest_report_sha256)
+  const lightDefault = !!defaultReport && !!lightReportSummary(defaultReport)
+  const lightLatest = !!latestReport && !!lightReportSummary(latestReport)
   const preferred = reportSha256 === selection?.preferred_report_sha256
   const latest = reportSha256 === selection?.latest_report_sha256
   const actionSha256 = selection?.action_report_sha256
@@ -93,18 +105,21 @@ export function ReportVersions({
           {selection && (
             <p className="cw-version-reason">
               <Icon name="info" />
-              <span>默认保留原因：{revisionReason(selection.reason)}。</span>
+              <span>默认保留原因：{revisionReason(selection.reason, lightDefault)}。</span>
             </p>
           )}
           {selection?.stop_reason && (
             <p className="cw-version-stop">
               <Icon name="pause" />
-              <span>本次停止原因：{revisionReason(selection.stop_reason)}。</span>
+              <span>本次停止原因：{revisionReason(selection.stop_reason, lightLatest)}。</span>
             </p>
           )}
           {readOnly && (
             <aside className="cw-version-readonly">
-              <p>当前阅读版本只读。继续修订或核验须选择当前受理允许的版本。</p>
+              <p>
+                当前阅读版本只读。继续修订或{lightReview ? '审阅' : '核验'}
+                须选择当前受理允许的版本。
+              </p>
               {reports.some((report) => report.reportSha256 === actionSha256) && (
                 <button type="button" onClick={() => onSelectVersion?.(actionSha256)}>
                   切换到可操作版本
@@ -112,6 +127,14 @@ export function ReportVersions({
                 </button>
               )}
             </aside>
+          )}
+          {lightReview && parentIndex >= 0 && (
+            <p className="cw-version-reason" data-testid="light-revision-summary">
+              <Icon name="edit" />
+              <span>
+                本稿基于第 {reports.length - parentIndex} 版修订，{lightReviewLabel(lightReview)}。
+              </span>
+            </p>
           )}
         </div>
       )}

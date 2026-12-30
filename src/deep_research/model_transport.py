@@ -218,10 +218,14 @@ def streaming_options(model) -> dict:
     return {"stream": True} if isinstance(model, ChatOpenAI) else {}
 
 
-def single_request_model(model):
+def single_request_model(model, *, application_retries=True):
     """Disable SDK retries while preserving endpoint, pools and model bindings."""
+    if not application_retries:
+        from langchain_core.runnables.retry import RunnableRetry
+        if isinstance(model, RunnableRetry):
+            return single_request_model(model.bound, application_retries=False)
     if isinstance(model, RunnableBindingBase):
-        return model.model_copy(update={"bound": single_request_model(model.bound)})
+        return model.model_copy(update={"bound": single_request_model(model.bound, application_retries=application_retries)})
     changes = {}
     for attribute, client_attribute in (("root_client", "client"), ("root_async_client", "async_client")):
         root = getattr(model, attribute, None)

@@ -379,7 +379,7 @@ def fixed_brief(text, fixed, scope=None):
     if not text.strip():
         raise ValueError("Empty brief")
     from deep_research.accepted_research_scope import safe_scope_text
-    organization = safe_scope_text(text, scope).strip()
+    organization = "" if scope and scope.get("schema_revision") == 2 else safe_scope_text(text, scope).strip()
     brief = fixed + ("\n\n范围内的组织说明：\n" + organization if organization else "")
     return {"research_brief": brief, "supervisor_messages": [HumanMessage(content=brief)]}
 

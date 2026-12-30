@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "profile": "standard",
+  "note_limit": 24000,
+  "provenance": "final_report_generation actual counted model messages; copied raw source text in original notes",
+  "writing_input_sha256": "dfe091493868440565097872f09d9f011e5eadc6ad04a839a36b8613fd2313f0",
+  "derived_note_characters": 1752,
+  "source_characters": 46248,
+  "combined_conservative_raw_characters": 48000,
+  "review_source_characters": 48000,
+  "model_calls": [
+    "write",
+    "review"
+  ],
+  "original_configuration_unchanged": true,
+  "isolation": {
+    "blocked_connections": 0,
+    "blocked_storage_attempts": 0,
+    "local_connections": 8,
+    "real_external_requests": 0
+  }
+}

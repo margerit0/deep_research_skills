@@ -1109,6 +1109,10 @@ test('versions: explicit recovery submits the selected action hash', async ({ pa
   await expect.poll(() => fake.recoveries.length).toBe(1)
   expect(fake.recoveries[0].body).toMatchObject({ report_sha256: latest.report_sha256 })
   expect(fake.runs).toHaveLength(2)
+  await expect.poll(async () => (await research(page)).selectedReportSha256).toBeUndefined()
+  await refresh(page)
+  expect((await research(page)).selectedReportSha256).toBeUndefined()
+  expect(fake.recoveries).toHaveLength(1)
 })
 
 test('versions: a backend preferred-version update keeps the manuscript already being read', async ({

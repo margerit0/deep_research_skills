@@ -8,7 +8,7 @@ import { Icon } from './Icon'
 import { RetrievedSources } from './RetrievedSources'
 import { useReportDelivery } from '../state/useReportDelivery'
 import { ReportVersions } from './ReportVersions'
-import { reportRevisionAdvice } from '../data/reportVersions'
+import { reportReadingSelection, reportRevisionAdvice } from '../data/reportVersions'
 import './researchMaterials.css'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
@@ -28,18 +28,19 @@ export function LiveReport({
   thread: LiveThread
   research: LiveResearch
   replayState?: 'ready' | 'pending' | 'retrying' | 'incomplete'
-  onSelectVersion?: (sha256: string) => void
+  onSelectVersion?: (sha256: string, automatic?: boolean) => void
 }) {
   const delivery = useReportDelivery(research, thread)
   const reportKey =
-    delivery?.report.writingAttemptId ??
+    delivery?.report.reportSha256 ||
     (research.report
       ? research.reportIdentity?.writingAttemptId || `published-${research.id}`
       : undefined)
   const reports = delivery?.reports ?? (delivery ? [delivery.report] : [])
-  const selection = research.reportSelection
+  const readingSelection = reportReadingSelection(research.reportSelection, reports)
+  const selection = readingSelection
     ? {
-        ...research.reportSelection,
+        ...readingSelection,
         action_report_sha256: research.execution?.report_selection?.action_report_sha256 ?? null,
       }
     : undefined
@@ -56,13 +57,18 @@ export function LiveReport({
     if (
       delivery &&
       onSelectVersion &&
+      research.status !== 'running' &&
       !research.selectedReportSha256 &&
+      (!readingSelection ||
+        delivery.report.reportSha256 === readingSelection.preferred_report_sha256) &&
       (research.reportSelection || research.reportVersions?.length)
     )
-      onSelectVersion(delivery.report.reportSha256)
+      onSelectVersion(delivery.report.reportSha256, true)
   }, [
     delivery?.report.reportSha256,
+    readingSelection?.preferred_report_sha256,
     research.selectedReportSha256,
+    research.status,
     research.reportSelection,
     research.reportVersions,
     onSelectVersion,

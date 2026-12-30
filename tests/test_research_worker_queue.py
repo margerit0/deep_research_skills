@@ -133,9 +133,10 @@ def test_worker_rechecks_frozen_scope_after_queue_and_restart(tmp_path, monkeypa
     monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=worker))
     assert asyncio.run(run_one(journal, supervisor.investigate))
     status, _ = delivery(journal, job_id)
-    assert status == ("failed" if kind == "excluded" else "completed")
+    assert status == ("rejected" if kind == "excluded" else "completed")
     if kind == "excluded":
         worker.assert_not_awaited()
+        assert read_tasks(journal, "thread", fixture["research_id"]) == []
     else:
         inputs = worker.await_args.args[0]
         assert "Beta Terminal" not in inputs["research_topic"]

@@ -50,6 +50,7 @@ from deep_research.activity_events import CallStatus
 from deep_research.submission_journal import (
     SubmissionConflict, accepted_configuration, guard_execution,
     get_submission_journal, report_review_source, report_review_step_store, report_writing_step_store,
+    report_operation_policy,
 )
 from deep_research.run_configuration import configured_node, selected_model
 from deep_research.report_streaming import (
@@ -149,12 +150,15 @@ def prepare_research(state: AgentState) -> Command:
             "research_status": "running",
             "research_phase": "research",
         })
+    defaults = public_model_config(include_catalog=False)
+    # Capability discovery is not a client's acceptance of the new policy.
+    defaults.pop("report_policy_version", None)
     update = {
         "active_research_id": research_id,
         "active_turn_id": turn_id,
         "research_status": "running",
         "research_phase": "clarify",
-        "effective_config": accepted_configuration() or (state.get("effective_config") if same_research else None) or public_model_config(include_catalog=False),
+        "effective_config": accepted_configuration() or (state.get("effective_config") if same_research else None) or defaults,
         "research_brief": "",
         "user_requirements": "",
         "research_constraints": {"required_skills": [], "allowed_source_urls": None},
@@ -168,6 +172,7 @@ def prepare_research(state: AgentState) -> Command:
         "raw_notes": Overwrite([]),
         "supervisor_messages": Overwrite([]),
         "research_iterations": 0,
+        "research_stop_reason": "",
         "supervisor_status": "",
         "research_errors": [],
         "sources": [],
@@ -336,6 +341,7 @@ async def supervisor_subgraph(state: AgentState) -> Command:
         "raw_notes": Overwrite(result.get("raw_notes", [])),
         "supervisor_messages": Overwrite(messages),
         "research_iterations": result.get("research_iterations", 0),
+        "research_stop_reason": result.get("research_stop_reason", ""),
         "sources": allowed_sources(result.get("sources", []), constraints_for(state)),
         "source_evidence": merge_source_evidence(result.get("source_evidence", []),
             sources=allowed_sources(result.get("sources", []), constraints_for(state))),
@@ -371,7 +377,7 @@ async def final_report_generation(state: AgentState):
     guard_execution(state, "final_report_generation")
     if retry := report_review_source(state):
         action = (atlas_run_config() or {}).get("metadata", {}).get("atlas_report_action")
-        if (state.get("effective_config") or {}).get("report_policy_version") == 2:
+        if report_operation_policy(state) == 2:
             return await light_report_action(state, *retry, action=action)
         return await retry_report_review(state, *retry)
     notes = [note for note in state.get("notes", []) if is_research_note(note)]
@@ -447,10 +453,23 @@ async def final_report_generation(state: AgentState):
             + "\n</Accepted sources>"
         )
         selected_writer = selected_model("FINAL_REPORT", writer_model)
+        if report_operation_policy(state) == 2:
+            from deep_research.model_transport import single_request_model
+            selected_writer = single_request_model(selected_writer, application_retries=False)
         default_length = (
             "仅在用户未指定篇幅和详略时，默认正文以 1500–2500 个汉字为参考，简单问题可更短。"
             if approximate_report_length(state) is None else ""
         )
+        if report_operation_policy(state) == 2:
+            from deep_research.source_evidence import light_evidence_payload
+            derived_size = len("\n".join(notes))
+            writer_material = light_evidence_payload(report_state, "", limit=max(0, WRITER_LIMIT - derived_size))
+            report_state["_writer_ranges"].extend({key: row[key] for key in ("url", "body_sha256", "start", "end")}
+                                                 for row in writer_material.get("sources", []))
+            evidence_context = "\n<Retrieved source evidence>\n" + json.dumps(writer_material, ensure_ascii=False) + "\n</Retrieved source evidence>"
+        else:
+            evidence_context = writer_evidence_context(state.get("source_evidence", []), state.get("sources", []), state=state,
+                                                      capture_ranges=report_state["_writer_ranges"])
         writing_messages = [SystemMessage(content=(
                 "按用户原始要求撰写最终报告，严格遵守其篇幅和比较维度。"
                 + default_length
@@ -476,16 +495,40 @@ async def final_report_generation(state: AgentState):
                 + evidence_fidelity_instructions
                 + report_requirements_context(report_state)
                 + report_length_guidance(state)
-            )), HumanMessage(content=prompt + writer_evidence_context(
-                state.get("source_evidence", []), state.get("sources", []), state=state,
-                capture_ranges=report_state["_writer_ranges"])
+            )), HumanMessage(content=prompt + evidence_context
                 + report_length_guidance(state))]
 
         async def check_report(candidate, writing_attempt_id):
+            report_state["report_writing_attempt_id"] = writing_attempt_id
+            if report_operation_policy(state) != 2:
+                review_context.saved_step = report_review_step_store(state, candidate)
+                review_context.pending_step = None
+                report_state["_previous_report_review"] = reviews[-1] if reviews else None
+                try:
+                    decision = await review_report(selected_writer, report_state, candidate)
+                except Exception as exc:
+                    reviews.append(review_record(candidate, writing_attempt_id, {
+                        "status": "unavailable", "error_type": type(exc).__name__,
+                        "writer_ranges": report_state.get("_writer_ranges", []),
+                        **({"diagnostics": exc.diagnostics} if isinstance(exc, (
+                            ReportReviewBudgetError, ReportReviewFormatError, ReportReviewRequestError, InvalidClaimRepair)) else {}),
+                    }))
+                    reviews[-1] = retain_candidate(report_state, candidate, reviews[-1], writing_attempt_id)
+                    raise
+                reviews.append(review_record(candidate, writing_attempt_id, {"status": "completed", **decision}))
+                reviews[-1] = retain_candidate(report_state, candidate, reviews[-1], writing_attempt_id)
+                if not decision["passed"]:
+                    raise ValueError("Completed report has unverified findings")
+                if not report_citations_within_sources(candidate, state.get("sources", []),
+                                                       source_evidence=state.get("source_evidence", [])):
+                    raise ValueError("Report cites a source that was not consumed")
+                return None
             # Persist the complete manuscript before making the optional
             # advisory call. A review failure must never erase the delivery.
+            review_id = str(uuid4())
+            report_state["_light_review_attempt_id"] = review_id
             pending = review_record(candidate, writing_attempt_id, {
-                "status": "running", "review_strategy": "light",
+                "status": "running", "review_strategy": "light", "review_attempt_id": review_id,
             })
             reviews.append(retain_candidate(report_state, candidate, pending, writing_attempt_id))
             decision = await review_report_light(selected_writer, report_state, candidate)
@@ -495,11 +538,13 @@ async def final_report_generation(state: AgentState):
 
         report, report_identity = await stream_final_report(
             selected_writer, writing_messages, report_state,
-            review=check_report,
+            review=check_report if report_operation_policy(state) == 2 or state.get("source_evidence") or task_replies else None,
             writing_step=report_writing_step_store(state),
         )
         if not report_citations_within_sources(
                 report, state.get("sources", []), source_evidence=state.get("source_evidence", [])):
+            if report_operation_policy(state) != 2:
+                raise ValueError("Report cites a source that was not consumed")
             if reviews:
                 reviews[-1].setdefault("warnings", []).append(
                     "报告包含未采用的网址，已保留为来源归属提示。"
@@ -531,7 +576,7 @@ async def final_report_generation(state: AgentState):
         }
     if not reviews:
         record = review_record(report, report_identity["report_writing_attempt_id"], {
-            "status": "unavailable", "review_strategy": "light",
+            "status": "unavailable", **({"review_strategy": "light"} if report_operation_policy(state) == 2 else {}),
             "error_type": "unknown", "diagnostics": {"reason": "review_not_started"},
         })
         retain_candidate(report_state, report, record, report_identity["report_writing_attempt_id"], identity=report_identity)
@@ -540,47 +585,91 @@ async def final_report_generation(state: AgentState):
 
 async def light_report_action(state, thread_id, parent, attempt, *, action):
     """Handle a version-2 review or revision without entering strict review."""
+    from deep_research.report_versions import public_versions, report_source_versions_match
+    from deep_research.source_evidence import light_evidence_payload
+    from deep_research.report_review import light_review_summary, light_review_messages_fit
+
     identity = EventIdentity(thread_id, parent["run_id"], state["active_research_id"], state["active_turn_id"])
-    previous = (state.get("report_reviews") or [])[-1:]
-    previous = previous[0] if previous else None
-    candidate = load_report_candidate(identity, parent["attempt_id"], previous or {})
+    report_sha = attempt.get("report_sha256")
+    ledger = public_versions(state, state["active_research_id"])
+    version = next((row for row in ledger["report_versions"] if row["report_sha256"] == report_sha), None)
+    previous = next((row for row in reversed(state.get("report_reviews") or []) if
+                     isinstance(row, dict) and (not report_sha or row.get("report_sha256") == report_sha)), None)
+    candidate = version["text"] if version else load_report_candidate(identity, parent["attempt_id"], previous or {})
     if not candidate:
         raise SubmissionConflict("report_candidate_unavailable")
+    if report_sha and hashlib.sha256(candidate.encode()).hexdigest() != report_sha:
+        raise SubmissionConflict("recovery_report_changed")
+    private_version = next((row for row in state.get("report_versions", []) if row.get("report_sha256") == hashlib.sha256(candidate.encode()).hexdigest()), {})
+    if not report_source_versions_match(private_version, state):
+        raise SubmissionConflict("report_source_version_changed")
+    previous = previous or (version or {}).get("review")
+    writer_id = (version or {}).get("writing_attempt_id") or (previous or {}).get("writing_attempt_id")
+    if not writer_id:
+        raise SubmissionConflict("report_candidate_unavailable")
     review_model = selected_model("FINAL_REPORT", writer_model)
+    from deep_research.model_transport import single_request_model
+    review_model = single_request_model(review_model, application_retries=False)
     report_state = dict(state)
+    if private_version.get("source_versions"):
+        report_state["writing_source_evidence"] = deepcopy(private_version["source_versions"])
+    if "source_refs" in private_version:
+        report_state["report_source_refs"] = deepcopy(private_version["source_refs"])
     reviews = list(state.get("report_reviews") or [])
     report_state["report_reviews"] = reviews
+    report_state["_light_command_id"] = attempt["run_id"]
+    report_state["_light_review_attempt_id"] = attempt["attempt_id"]
+    report_state["report_writing_attempt_id"] = writer_id
+    owner = {
+        "report_run_id": (version or {}).get("run_id", parent["run_id"]),
+        "report_turn_id": state.get("active_turn_id", ""),
+        "report_attempt_id": (version or {}).get("attempt_id", parent["attempt_id"]),
+        "thread_id": thread_id,
+    }
 
     def owned(review):
-        return retain_candidate(report_state, candidate, review, review.get("writing_attempt_id", ""), identity={
-            "report_run_id": parent["run_id"], "report_turn_id": state.get("active_turn_id", ""),
-            "report_attempt_id": parent["attempt_id"],
-        })
+        review["review_attempt_id"] = attempt["attempt_id"]
+        return retain_candidate(report_state, candidate, review, writer_id, identity=owner)
 
-    if action == "retry_report_review":
+    if action in {"retry_report_review", "add_report_evidence"}:
+        pending = review_record(candidate, writer_id, {"status": "running", "review_strategy": "light"})
+        owned(pending)
         decision = await review_report_light(review_model, report_state, candidate)
-        record = review_record(candidate, (previous or {}).get("writing_attempt_id", parent["attempt_id"]), decision)
+        record = review_record(candidate, writer_id, decision)
         record = owned(record)
-        if reviews:
-            reviews[-1] = record
-        else:
+        if not reviews or reviews[-1] != record:
             reviews.append(record)
         report_state["report_reviews"] = reviews
-        return complete_report(report_state, candidate, {
-            "report_run_id": parent["run_id"], "report_turn_id": state.get("active_turn_id", ""),
-            "report_attempt_id": parent["attempt_id"],
-            "report_writing_attempt_id": record["writing_attempt_id"],
-        }, reviews, list(state.get("research_errors", [])))
+        return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
+                               reviews, list(state.get("research_errors", [])))
 
     if action != "revise_report":
         raise SubmissionConflict("report_action_not_supported")
     if not previous or previous.get("status") != "completed":
         raise SubmissionConflict("report_revision_not_available")
-    feedback = json.dumps({
-        "issues": previous.get("light_issues", []),
-        "warnings": previous.get("warnings", []),
-        "suggestions": previous.get("suggestions", []),
-    }, ensure_ascii=False)
+    if previous.get("review_strategy") == "light":
+        issues = light_review_summary(candidate, writer_id, previous).get("issues", [])
+    else:
+        # Old optional excerpt coordinates stay optional. Full original findings
+        # remain attached to the parent; they do not become facts in the writer.
+        issues = [{"category": "fact", "severity": "important", "problem": text,
+                   "suggestion": "核对同版原文，修正或收窄相应结论。"}
+                  for text in previous.get("issues", []) if isinstance(text, str) and text.strip()]
+        for row in (previous.get("issue_set") or {}).get("issues", []):
+            if isinstance(row, dict) and row.get("reason") and row.get("status") != "resolved":
+                issues.append({"category": "fact", "severity": "important", "problem": row["reason"],
+                               "suggestion": "依据原文核对本稿意见及适用条件。"})
+    if not issues:
+        raise SubmissionConflict("report_revision_not_available")
+    # Any source quotations repeated in the feedback also consume this request's
+    # raw-text allowance. Reserving the whole feedback is conservative and safe.
+    feedback_size = sum(len(json.dumps(row, ensure_ascii=False)) for row in issues)
+    if feedback_size >= WRITER_LIMIT:
+        report_state.update(stop_report_versions(report_state, "revision_context_unavailable"))
+        return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
+                               reviews, list(state.get("research_errors", [])))
+    material = light_evidence_payload(report_state, candidate, issues=issues, limit=max(0, WRITER_LIMIT - feedback_size))
+    feedback = json.dumps(issues, ensure_ascii=False)
     messages = [
         SystemMessage(content=(
             "依据用户原始需求、同稿整体审阅意见和已有同版材料，重写一份完整报告。"
@@ -592,14 +681,27 @@ async def light_report_action(state, thread_id, parent, attempt, *, action):
             + "\n\n父稿：\n" + candidate
             + "\n\n同稿审阅意见：\n" + feedback
             + "\n\n已有来源：\n" + "\n".join(item.get("url", "") for item in state.get("sources", []) if isinstance(item, dict))
-            + "\n\n同版材料：\n" + writer_evidence_context(state.get("source_evidence", []), state.get("sources", []), state=state)
+            + "\n\n同版材料：\n" + json.dumps(material, ensure_ascii=False)
         )),
     ]
-    writing_attempt_id = None
+    if not light_review_messages_fit(review_model, messages):
+        report_state.update(stop_report_versions(report_state, "revision_context_unavailable"))
+        return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
+                               reviews, list(state.get("research_errors", [])))
+    report_state["_writer_ranges"] = [{key: row[key] for key in ("url", "body_sha256", "start", "end")}
+                                       for row in material.get("sources", [])]
+    report_state["_light_revision_issues"] = issues
     async def review_new(report, attempt_id):
-        nonlocal writing_attempt_id
-        writing_attempt_id = attempt_id
+        if report == candidate:
+            report_state.update(stop_report_versions(report_state, "unchanged_report"))
+            return None
+        report_state["report_writing_attempt_id"] = attempt_id
+        from uuid import NAMESPACE_URL, uuid5
+        review_id = str(uuid5(NAMESPACE_URL, "atlas-light-review:" + attempt["attempt_id"]
+                             + ":" + hashlib.sha256(report.encode()).hexdigest()))
+        report_state["_light_review_attempt_id"] = review_id
         pending = review_record(report, attempt_id, {"status": "running", "review_strategy": "light",
+                                                     "review_attempt_id": review_id,
                                                      "revision_of_report_sha256": hashlib.sha256(candidate.encode()).hexdigest()})
         reviews.append(retain_candidate(report_state, report, pending, attempt_id,
                                         parent_sha256=hashlib.sha256(candidate.encode()).hexdigest()))
@@ -610,17 +712,22 @@ async def light_report_action(state, thread_id, parent, attempt, *, action):
         report_state["report_reviews"] = reviews
         return None
 
-    report, report_identity = await stream_final_report(
-        review_model, messages, report_state, review=review_new,
-        writing_step=report_writing_step_store(state),
-        single_write=True,
-    )
+    try:
+        report, report_identity = await stream_final_report(
+            review_model, messages, report_state, review=review_new,
+            writing_step=report_writing_step_store(state), single_write=True,
+        )
+    except Exception as exc:
+        _log_report_failure(exc)
+        from deep_research.usage_accounting import UsageBudgetExceeded
+        failure = exc.__cause__ or exc
+        reason = "request_receipt_unknown" if isinstance(failure, UsageBudgetExceeded) and str(failure) == "request_receipt_unknown" else "writing_failed"
+        report_state.update(stop_report_versions(report_state, reason))
+        return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
+                               reviews, list(state.get("research_errors", [])))
     if hashlib.sha256(report.encode()).hexdigest() == hashlib.sha256(candidate.encode()).hexdigest():
-        return complete_report(report_state, candidate, {
-            "report_run_id": parent["run_id"], "report_turn_id": state.get("active_turn_id", ""),
-            "report_attempt_id": parent["attempt_id"],
-            "report_writing_attempt_id": previous.get("writing_attempt_id", parent["attempt_id"]),
-        }, state.get("report_reviews") or [], list(state.get("research_errors", [])))
+        return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
+                               state.get("report_reviews") or [], list(state.get("research_errors", [])))
     return complete_report(report_state, report, report_identity, reviews, list(state.get("research_errors", [])))
 
 
@@ -686,6 +793,13 @@ def retain_candidate(state, report, review, writing_attempt_id, *, identity=None
                   run_id=identity.get("report_run_id", ""),
                   turn_id=identity.get("report_turn_id", state.get("active_turn_id", "")),
                   attempt_id=identity.get("report_attempt_id", ""))
+    light = owned.get("review_strategy") == "light"
+    if light:
+        from deep_research.report_review import light_review_summary
+        owned["report_review_summary"] = light_review_summary(
+            report, writing_attempt_id, owned, review_attempt_id=owned.get("review_attempt_id"))
+        for key in ("passed", "verification_summary", "issue_set", "issue_diagnostics", "revision_advice"):
+            owned.pop(key, None)
     update = keep_report_version(state, report, owned, identity, parent_sha256=parent_sha256, edited_ids=edited_ids)
     state.update(update)
     version = next((row for row in update["report_versions"] if row["report_sha256"] == owned["report_sha256"]), None)
@@ -695,10 +809,15 @@ def retain_candidate(state, report, review, writing_attempt_id, *, identity=None
             owned["issue_set"] = version["review"]["issue_set"]
         if version["review"].get("issue_diagnostics"):
             owned["issue_diagnostics"] = version["review"]["issue_diagnostics"]
-    owned["revision_advice"] = revision_advice(state, report, owned)
-    if version:
+    if not light:
+        owned["revision_advice"] = revision_advice(state, report, owned)
+    if version and not light:
         version["review"]["revision_advice"] = deepcopy(owned["revision_advice"])
         version["review_history"][-1]["revision_advice"] = deepcopy(owned["revision_advice"])
+    if report_operation_policy(state) == 2:
+        journal = get_submission_journal()
+        if journal and identity.get("thread_id"):
+            journal.save_report_delivery(identity["thread_id"], state.get("active_turn_id", ""), state)
     return owned
 
 
@@ -1179,12 +1298,13 @@ def complete_report(state, report, report_identity, reviews, errors):
         restricted = not isinstance(coverage, dict) or coverage.get("version") != 1 or coverage.get("complete") is not True
     if restricted and supervisor == "completed":
         supervisor = "partial"
+    light = report_operation_policy(state) == 2
     return {
-        "final_report": report,
+        "final_report": "" if light else report,
         "report_reviews": reviews,
         **report_version_state(state),
         **report_identity,
-        "report_research_id": state.get("active_research_id", ""),
+        "report_research_id": "" if light else state.get("active_research_id", ""),
         "research_status": "partial"
         if errors or supervisor != "completed"
         else "succeeded",
@@ -1194,7 +1314,7 @@ def complete_report(state, report, report_identity, reviews, errors):
            if supervisor != state.get("supervisor_status") and not state.get("workflow_binding") else {}),
         "research_phase": "complete",
         "research_errors": errors,
-        "messages": [AIMessage(content=report, name="final_report")],
+        "messages": [] if light else [AIMessage(content=report, name="final_report")],
     }
 
 

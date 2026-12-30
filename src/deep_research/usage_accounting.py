@@ -81,6 +81,8 @@ def initialize_usage_tables(db):
             db.execute(f"ALTER TABLE research_usage_attempts ADD COLUMN {column} TEXT")
     if "is_retry" not in columns:
         db.execute("ALTER TABLE research_usage_attempts ADD COLUMN is_retry INTEGER NOT NULL DEFAULT 0")
+    if "dispatch_metered" not in columns:
+        db.execute("ALTER TABLE research_usage_attempts ADD COLUMN dispatch_metered INTEGER NOT NULL DEFAULT 0")
     for column in ("started_at", "dispatched_at"):
         if column not in columns:
             db.execute(f"ALTER TABLE research_usage_attempts ADD COLUMN {column} REAL")
@@ -351,10 +353,19 @@ class UsageLedger:
             identifier = reserved.id
         with self.connection() as db:
             self._fence(db, scope)
-            active = db.execute("SELECT status FROM research_usage_attempts WHERE operation_id=? AND status IN ('reserved','sent','unknown')",
+            active = db.execute("SELECT * FROM research_usage_attempts WHERE operation_id=? AND status IN ('reserved','sent','unknown')",
                                 (identifier,)).fetchone()
             if active:
-                raise UsageBudgetExceeded("request_receipt_unknown")
+                if (scope.managed and active["status"] == "reserved" and active["dispatch_metered"] == 1
+                        and active["run_id"] != scope.run_id and row["owner"] == scope.command_id):
+                    # The fenced old process never reached its metered transport.
+                    # A sent, unmetered or same-process request remains unknown.
+                    db.execute("UPDATE research_usage_attempts SET status='released',reason='resume_before_transport' WHERE id=?",
+                               (active["id"],))
+                    db.execute("UPDATE research_usage_operations SET status='reserved',run_id=?,attempt_id=? WHERE id=?",
+                               (scope.run_id, scope.attempt_id, identifier))
+                else:
+                    raise UsageBudgetExceeded("request_receipt_unknown")
             if kind == "summary" and scope.policy:
                 if self._disabled(db, scope, model_revision):
                     raise UsageBudgetExceeded("summary_model_disabled")
@@ -383,6 +394,12 @@ class UsageLedger:
             db.execute("UPDATE research_usage_attempts SET status='sent',dispatched_at=? WHERE id=?", (time.time(), identifier))
             db.execute("UPDATE research_usage_operations SET status='sent' WHERE id=?", (row["operation_id"],))
             self._bump(db, scope)
+
+    def meter_attempt(self, scope, identifier):
+        """Prove a dispatch hook exists before permitting an unsent resume."""
+        with self.connection() as db:
+            self._fence(db, scope)
+            db.execute("UPDATE research_usage_attempts SET dispatch_metered=1 WHERE id=? AND status='reserved'", (identifier,))
 
     def release_attempt(self, scope, identifier, reason=None):
         with self.connection() as db:
@@ -896,6 +913,8 @@ def require_dispatch_metering():
     current = _request.get()
     if current:
         current.strict_dispatch = True
+        if current.id:
+            current.scope.ledger.meter_attempt(current.scope, current.id)
 
 
 @contextmanager
@@ -935,6 +954,8 @@ def request_attempt(model=None, messages=None, *, operation="model_request", kin
     observation = RequestObservation(scope)
     observation.strict_dispatch = _install_model_dispatch(model)
     observation.id = scope.ledger.start_attempt(scope, operation, step, kind, revision, provider, _mode.get())
+    if observation.strict_dispatch:
+        scope.ledger.meter_attempt(scope, observation.id)
     token = _request.set(observation)
     try:
         yield observation

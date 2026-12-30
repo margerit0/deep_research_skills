@@ -5,7 +5,13 @@ import type { NodeDetail, NodeEvent } from './schema'
 const reviewProgressSchema = z
   .strictObject({
     id: z.uuid(),
-    step: z.enum(['source_conditions', 'claim_review', 'excerpt_review', 'consistency_review']),
+    step: z.enum([
+      'source_conditions',
+      'claim_review',
+      'excerpt_review',
+      'consistency_review',
+      'light_review',
+    ]),
     batch: z.number().int().min(1).max(20),
     batches: z.number().int().min(1).max(20),
     checked: z.number().int().nonnegative().max(160),
@@ -115,6 +121,7 @@ export const reasons = {
 }
 
 const reviewLabels = {
+  light_review: '独立整体审阅',
   source_conditions: '来源条件提取',
   claim_review: '报告断言核验',
   excerpt_review: '引用证据复核',
@@ -153,7 +160,9 @@ export function activityCaption(event: ActivityEvent) {
       ? '等待数据'
       : event.phase === 'reasoning'
         ? '已收到数据，等待正文'
-        : '正在接收审核结果'
+        : event.review.step === 'light_review'
+          ? '正在接收审阅结果'
+          : '正在接收审核结果'
     return `${operation} · ${state} · 第 ${event.attempt} 次请求`
   }
   if (event.kind === 'running' && event.phase)
