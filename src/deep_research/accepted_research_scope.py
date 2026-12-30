@@ -45,7 +45,9 @@ def _direction_relations(text, objects):
         full_named = [obj["id"] for obj in objects if _contains(clause, obj["name"])]
         if full_named:
             named = full_named
-        specific = bool(re.search(r"仅|只(?:问|需|对|适用|核对)|only|exclusively", clause, re.I))
+        possessive = any(re.search(re.escape(name) + r"\s*(?:的|'s\b)", clause, re.I)
+                         for obj in objects for name in object_names(obj) if name)
+        specific = possessive or bool(re.search(r"仅|只(?:问|需|对|适用|核对)|only|exclusively", clause, re.I))
         comparison = bool(re.search(r"比较|对比|双方|两者|两个|compare|comparison|versus|\bvs\b|both", clause, re.I))
         applicable = named if specific and named and not comparison else all_ids
         dimensions.append(clause)
@@ -73,7 +75,7 @@ def required_pages(texts):
     return list(dict.fromkeys(key for url in pages if (key := normalized_url(url))))
 
 
-def scope_snapshot(proposal, texts):
+def scope_snapshot(proposal, texts, *, question_mapping=None):
     fixed = proposal.confirmed_scope
     objects = [obj.model_dump() for obj in fixed.objects]
     for obj in objects:
@@ -89,7 +91,7 @@ def scope_snapshot(proposal, texts):
                 continue
             excluded_aliases.extend(subject.name + " " + suffix for suffix in ("terminal", "CLI", "终端", "命令行"))
     directions = []
-    for text in dict.fromkeys([*fixed.directions, *fixed.custom_directions]):
+    for text in dict.fromkeys([*fixed.directions, *fixed.custom_directions]) if question_mapping is None else []:
         dimensions, relations = _direction_relations(text, objects)
         identity = direction_id(text)
         applicable = list(relations)
@@ -98,12 +100,22 @@ def scope_snapshot(proposal, texts):
                            "object_ids": applicable, "dimensions": dimensions,
                            "dimension_ids": {dimension_id(identity, value): value for value in dimensions},
                            "object_dimensions": relations})
-    return {"version": 1, "schema_revision": 2, "research_id": proposal.research_id, "turn_id": fixed.turn_id,
+    snapshot = {"version": 1, "schema_revision": 2, "research_id": proposal.research_id, "turn_id": fixed.turn_id,
             "objects": objects, "directions": directions, "excluded": list(fixed.excluded),
             "excluded_objects": list(dict.fromkeys(excluded_objects)),
             "excluded_object_aliases": list(dict.fromkeys(excluded_aliases)),
             "locator_pages": list(dict.fromkeys(url for obj in objects for url in obj["urls"])),
             "required_pages": required_pages(texts)}
+    if question_mapping is not None:
+        from deep_research.research_questions import confirmed_questions, question_directions, scope_digest
+        questions = confirmed_questions(proposal, question_mapping)
+        snapshot.update(schema_revision=3, proposal_turn_id=proposal.proposal_turn_id,
+                        questions=questions, directions=question_directions(questions),
+                        source_rules=list(question_mapping["requirements"]))
+        snapshot["excluded"] = list(dict.fromkeys([*proposal.excluded, *(row["text"]
+            for row in question_mapping["questions"] if row["title"] not in fixed.directions)]))
+        snapshot["scope_sha256"] = scope_digest(snapshot)
+    return snapshot
 
 
 def _valid_scope(scope, state):
@@ -113,7 +125,7 @@ def _valid_scope(scope, state):
     owner = state.get("active_research_id") or state.get("research_id")
     if owner and scope["research_id"] != owner:
         return False
-    if "schema_revision" in scope and (type(scope["schema_revision"]) is not int or scope["schema_revision"] != 2):
+    if "schema_revision" in scope and (type(scope["schema_revision"]) is not int or scope["schema_revision"] not in {2, 3}):
         return False
     def strings(values, *, nonempty=False):
         return (isinstance(values, list) and (bool(values) or not nonempty)
@@ -159,6 +171,26 @@ def _valid_scope(scope, state):
             or row.get("dimension_ids") != {dimension_id(row["id"], value): value for value in row["dimensions"]}
             for row in directions):
         return False
+    if scope.get("schema_revision") == 3:
+        from deep_research.research_questions import question_directions, scope_digest
+        questions = scope.get("questions")
+        if (not isinstance(questions, list) or not questions or len(questions) > 64
+                or not isinstance(scope.get("proposal_turn_id"), str) or not scope["proposal_turn_id"]
+                or len({row.get("id") for row in questions if isinstance(row, dict)}) != len(questions)):
+            return False
+        for row in questions:
+            if (not isinstance(row, dict) or not isinstance(row.get("id"), str) or not row["id"]
+                    or not isinstance(row.get("text"), str) or not row["text"].strip()
+                    or not isinstance(row.get("user_requirement"), str) or not row["user_requirement"].strip()
+                    or not strings(row.get("object_ids")) or not set(row["object_ids"]) <= object_ids
+                    or not isinstance(row.get("conditions"), list)):
+                return False
+            if any(not isinstance(item, dict) or not isinstance(item.get("text"), str) or not item["text"].strip()
+                   or not strings(item.get("object_ids")) or not set(item["object_ids"]) <= set(row["object_ids"])
+                   for item in row["conditions"]):
+                return False
+        if directions != question_directions(questions) or scope.get("scope_sha256") != scope_digest(scope):
+            return False
     return all(normalized_url(url) for key in ("locator_pages", "required_pages") for url in scope[key])
 
 
@@ -181,7 +213,8 @@ def scope_for(state):
         proposal = Proposal.model_validate(raw)
     except ValueError:
         return {"version": "unavailable"}
-    snapshot = scope_snapshot(proposal, [state.get("user_requirements", "")])
+    snapshot = scope_snapshot(proposal, [state.get("user_requirements", "")],
+                              question_mapping=state.get("scoping_question_map"))
     return snapshot if _valid_scope(snapshot, state) else {"version": "unavailable"}
 
 
@@ -209,11 +242,17 @@ def safe_scope_text(text, scope):
 def scope_context(scope):
     if not scope or scope.get("version") != 1:
         return ""
-    return ("已受理范围是唯一可执行目标；定位页仅用于避免认错对象。"
+    context = ("已受理范围是唯一可执行目标；定位页仅用于避免认错对象。"
             "排除项仅作简短身份边界，不调查其安装、命令或其他独立功能。\n"
             + "研究对象：" + "、".join(obj["name"] for obj in scope["objects"])
             + "\n研究方向：" + "、".join(row["text"] for row in scope["directions"])
             + "\n明确排除：" + ("、".join(scope["excluded"]) or "无"))
+    if scope.get("schema_revision") == 3:
+        from deep_research.research_questions import canonical
+        context += "\n已确认问题与适用关系：" + canonical([
+            {key: question[key] for key in ("id", "text", "object_ids", "conditions")}
+            for question in scope["questions"]])
+    return context
 
 
 def query_within_scope(state, query):
@@ -222,7 +261,36 @@ def query_within_scope(state, query):
         return True
     if scope.get("version") != 1 or not isinstance(query, str):
         return False
+    assigned = state.get("budget_context", {}).get("object_ids")
+    if assigned and any(identity not in assigned for identity in _named_objects(query, scope["objects"])):
+        return False
     return not any(_contains(query, term) for term in excluded_terms(scope))
+
+
+def _matching_directions(args, scope):
+    """Bind omitted technical IDs only when accepted wording is unambiguous."""
+    rows = scope["directions"]
+    if args.get("direction_ids"):
+        return args["direction_ids"]
+    if args.get("dimension_ids"):
+        ids = args["dimension_ids"]
+        matches = [row["id"] for row in rows if set(ids) & set(row.get("dimension_ids", {}))]
+        return matches if all(any(identity in row.get("dimension_ids", {}) for row in rows) for identity in ids) else []
+    descriptions = args.get("dimensions") or [args["research_topic"]]
+    if not isinstance(descriptions, list) or any(not isinstance(value, str) or not value.strip() for value in descriptions):
+        return []
+    selected = []
+    for description in descriptions:
+        exact = [row for row in rows if any(
+            _contains(description, value) or _contains(value, description)
+            for value in [row["text"], *row["dimensions"]] if value)]
+        if len(exact) == 1:
+            selected.append(exact[0]["id"])
+        elif len(rows) == 1:
+            selected.append(rows[0]["id"])
+        else:
+            return []
+    return list(dict.fromkeys(selected))
 
 
 def validate_scope_call(state, call):
@@ -232,12 +300,15 @@ def validate_scope_call(state, call):
         return deepcopy(call)
     if scope.get("version") != 1:
         return None
+    if scope.get("schema_revision") == 3:
+        from deep_research.research_plan import bind_question_call
+        return bind_question_call(state, call, scope)
     args = call.get("args")
-    if not isinstance(args, dict) or not isinstance(args.get("research_topic"), str):
+    if not isinstance(args, dict) or not isinstance(args.get("research_topic"), str) or not args["research_topic"].strip():
         return None
     directions = {row["id"]: row for row in scope["directions"]}
     aliases = {row.get("source_direction_id", row["id"]): row["id"] for row in scope["directions"]}
-    ids = args.get("direction_ids") or list(directions)
+    ids = _matching_directions(args, scope)
     if not isinstance(ids, list) or not ids or any(not isinstance(item, str) for item in ids):
         return None
     ids = [aliases.get(item, item) for item in ids]
@@ -272,14 +343,34 @@ def validate_scope_call(state, call):
         # relationship alone supplies execution authority, even after rewriting.
         if any(not safe_scope_text(value, scope) for value in dimensions):
             return None
-        dimensions = ([dimension_table[key] for key in dimension_ids] if dimension_ids else
+        described = args.get("dimensions") or []
+        exact = [value for key in ids for value in directions[key]["dimensions"]
+                 if any(_contains(text, value) or _contains(value, text) for text in described)]
+        dimensions = ([dimension_table[key] for key in dimension_ids] if dimension_ids else exact or
                       list(dict.fromkeys(value for key in ids for value in directions[key]["dimensions"])))
     elif any(item not in permitted for item in dimensions):
         return None
     result = deepcopy(call)
+    object_dimensions = {key: list(dict.fromkeys(value for direction in ids
+        for value in directions[direction].get("object_dimensions", {}).get(key,
+            directions[direction]["dimensions"] if key in directions[direction]["object_ids"] else [])
+        if value in dimensions)) for key in requested}
+    if args.get("object_ids") and any(not object_dimensions[key] for key in requested):
+        return None
+    requested = [key for key in requested if object_dimensions[key]]
+    if objects and not requested:
+        return None
     if (state.get("effective_config") or {}).get("report_policy_version") == 2 and scope.get("schema_revision") == 2:
-        topic = "核对 " + "、".join(objects[key]["name"] for key in requested)
-        topic += " 的已确认要求：" + "；".join(dimensions)
+        topic = "；".join("核对 " + objects[key]["name"] + " 的已确认要求：" + "；".join(object_dimensions[key])
+                         for key in requested)
+        if not objects:
+            topic = "核对已确认要求：" + "；".join(dimensions)
+        focus = safe_scope_text(args["research_topic"], scope)
+        common_dimensions = len({tuple(object_dimensions[key]) for key in requested}) <= 1
+        if common_dimensions and focus and set(_named_objects(focus, scope["objects"])) <= set(requested):
+            # The accepted range and the proposed objective are separate.
+            # Optional ID/default spelling cannot erase independent work.
+            topic += "；本任务取证重点：" + focus
         if gap := args.get("evidence_gap"):
             gap = safe_scope_text(gap, scope)
             if gap:

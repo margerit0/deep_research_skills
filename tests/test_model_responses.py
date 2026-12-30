@@ -409,3 +409,42 @@ def test_gateway_incomplete_stream_is_not_converted_to_success(monkeypatch):
         with pytest.raises(ValueError, match="did not finish"):
             invoke_with_stream_retry(configured(client), "question")
     assert fragments.closed
+
+
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("bad", ["json", "missing"])
+def test_c14_t30_responses_preserve_complete_bad_tool_parameters(monkeypatch, native, bad):
+    from langchain_core.messages import HumanMessage
+    from deep_research.tool_decision import ToolDecision
+    requests = []
+    arguments = '{"query": invalid}' if bad == "json" else '{}'
+    def handle(request):
+        requests.append(request)
+        assert request.url.path == "/v1/responses"
+        if native:
+            item = {"type": "function_call", "id": "fc_bad", "call_id": "bad",
+                    "name": "lookup", "arguments": arguments, "status": "completed"}
+            body = response(output=[item])
+            records = [{"type": "response.created", "response": {**body, "status": "in_progress", "output": []}},
+                       {"type": "response.output_item.added", "output_index": 0,
+                        "item": {**item, "arguments": "", "status": "in_progress"}},
+                       {"type": "response.function_call_arguments.delta", "output_index": 0, "item_id": "fc_bad", "delta": arguments},
+                       {"type": "response.function_call_arguments.done", "output_index": 0, "item_id": "fc_bad", "arguments": arguments},
+                       {"type": "response.output_item.done", "output_index": 0, "item": item},
+                       {"type": "response.completed", "response": body}]
+            text = "".join("data: " + json.dumps({**record, "sequence_number": index}) + "\n\n"
+                           for index, record in enumerate(records))
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=text)
+        from tests.test_model_transport import event
+        text = event({"role": "assistant", "tool_calls": [{"index": 0, "id": "bad", "type": "function",
+            "function": {"name": "lookup", "arguments": arguments}}]}) + event({}, "tool_calls") + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, text=text)
+    messages = [HumanMessage(content="original task")]
+    with ResponsesClient(transport=httpx.MockTransport(handle)) as client:
+        with ToolDecision("RESEARCHER", "investigation", "same-input", messages):
+            result = invoke_with_stream_retry(configured(client), messages)
+    assert len(requests) == 1 and result.response_metadata["status"] == "completed"
+    if bad == "json":
+        assert result.invalid_tool_calls and not result.tool_calls
+    else:
+        assert result.tool_calls[0]["args"] == {}

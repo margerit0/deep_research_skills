@@ -170,11 +170,13 @@ def explicit_required_pages(state):
 
 
 def confirmed_directions(state):
+    from deep_research.accepted_research_scope import scope_for
+    accepted = scope_for(state)
+    if accepted is not None and accepted.get("schema_revision") == 3:
+        return deepcopy(accepted["directions"])
     existing = state.get("coverage_requirements")
     if existing is not None:
         return deepcopy(existing)
-    from deep_research.accepted_research_scope import scope_for
-    accepted = scope_for(state)
     if accepted is not None:
         return deepcopy(accepted.get("directions", []))
     scoping = state.get("scoping") or {}
@@ -194,6 +196,7 @@ def validate_coverage(state, findings):
 
 
 def coverage_prompt(state):
+    from deep_research.accepted_research_scope import scope_for
     policy = policy_for(state)
     if not policy:
         return ""
@@ -227,6 +230,10 @@ def coverage_prompt(state):
         from deep_research.research_coverage import visible_materials
         payload["materials"] = [{key: row[key] for key in ("id", "url", "title", "text")}
                                 for row in visible_materials(state)]
+        accepted = scope_for(state)
+        if accepted and accepted.get("schema_revision") == 3:
+            for entry, row in zip(payload["materials"], visible_materials(state)):
+                entry["question_ids"] = row.get("question_ids", [])
 
     def render(value):
         return header + json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -537,6 +544,8 @@ def budget_prompt(state):
 
 
 def after_tools(state):
+    if state.get("tool_decision_stopped"):
+        return "compress_research"
     if len(state.get("sources", [])) >= MAX_SOURCES or query_count(state) >= MAX_QUERIES:
         return "compress_research"
     remaining = remaining_queries(state)

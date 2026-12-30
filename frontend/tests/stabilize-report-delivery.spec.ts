@@ -182,6 +182,28 @@ function receiptFixture(
   })
 }
 
+for (const condition of ['valid', 'foreign', 'empty'] as const) {
+  test(`receipt: ${condition} complete body is merged before a reference-only checkpoint is assessed`, async () => {
+    const research = researchFixture({ status: 'running', report: '', reportIdentity: undefined,
+      reportVersions: undefined, reportSelection: undefined, errors: [] })
+    const complete = version(undefined, { review: undefined, report_review_summary: summary('completed', []),
+      ...(condition === 'foreign' ? { research_id: 'another-research' } : {}),
+      ...(condition === 'empty' ? { text: '' } : {}) })
+    const receipt = receiptFixture('completed', { configuration: research.config, report_versions: [complete] })
+    const checkpoint: GraphValues = { active_research_id: research.id, active_turn_id: identity.turn_id,
+      research_status: 'succeeded', research_phase: 'complete', final_report: '',
+      report_research_id: '', effective_config: research.config, notes: ['retained research'],
+      sources: [source], research_errors: [],
+      report_versions: receipt.report_versions?.map(row => ({ ...row, text: undefined })) }
+    const restored = applyReceipt(research, receipt, checkpoint)
+    if (condition === 'valid') {
+      expect(restored.status).toBe('succeeded')
+      expect(restored.reportVersions?.[0].text).toBe(text)
+      expect(restored.errors.some(error => error.code === 'missing_report')).toBe(false)
+    } else expect(restored.status).not.toBe('succeeded')
+  })
+}
+
 function finishedStream(
   body = text,
   writer = randomUUID(),

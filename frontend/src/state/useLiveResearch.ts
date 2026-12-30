@@ -1527,6 +1527,8 @@ export function useLiveResearch(
           index === next.turns.length - 1 ? { ...turn, recoveryRequest } : turn,
         ),
       }
+      if (recoveryRequest.reportAction === 'revise_report' && next.selectedReportSource === 'automatic')
+        next = { ...next, selectedReportSha256: undefined, selectedReportSource: undefined }
       if (!commitRef.current({ type: 'live', threadId, research: next }, true)) {
         updateSync(threadId, {
           state: 'error',

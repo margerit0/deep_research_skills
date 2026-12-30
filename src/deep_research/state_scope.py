@@ -71,6 +71,8 @@ class AgentState(MessagesState):
     effective_config: dict
     research_events: list[ResearchEvent]
     scoping: NotRequired[dict | None]
+    scoping_question_map: NotRequired[dict | None]
+    question_results: NotRequired[dict]
 
 # ===== 结构化输出模式 (STRUCTURED OUTPUT SCHEMAS) =====
 

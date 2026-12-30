@@ -42,7 +42,10 @@ class SupervisorState(TypedDict):
     sources: list[ResearchSource]
     source_evidence: list[SourceEvidence]
     effective_config: dict
+    workflow_binding: dict
     scoping: dict
+    scoping_question_map: dict
+    execution_plans: dict
     coverage_requirements: list[dict]
     research_coverage: dict
     research_id: str
@@ -50,6 +53,7 @@ class SupervisorState(TypedDict):
     task_records: list[dict]
     rejected_plans: list[dict]
     research_stop_reason: str
+    question_results: dict
 
 MAX_CONCURRENT_RESEARCHERS = 3
 
@@ -97,7 +101,7 @@ class ResearchDelegation(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
     research_topic: str = Field(
-        min_length=1, description="Describe one independent research topic and its evidence requirements.",
+        min_length=1, max_length=12000, description="Describe one independent research topic and its evidence requirements. Required for every delegation; use ResearchComplete to only submit coverage and finish.",
     )
     follow_up_for: str | None = Field(
         default=None, min_length=1, max_length=128,
@@ -110,6 +114,10 @@ class ResearchDelegation(BaseModel):
     )
     direction_ids: list[str] = Field(default=[], max_length=32,
                                     description="IDs of confirmed user directions this task covers; do not invent IDs.")
+    question_ids: list[str] = Field(default=[], max_length=32,
+                                   description="One or more confirmed question IDs. Multiple tasks may investigate distinct conditions of the same question.")
+    evidence_role: str | None = Field(default=None, max_length=500,
+                                     description="Concrete evidence purpose, such as interface specification or a version exception; not a display heading.")
     object_ids: list[str] = Field(default=[], max_length=16,
                                  description="Accepted object IDs for this task; never use another same-name object.")
     dimensions: list[str] = Field(default=[], max_length=32,
@@ -131,7 +139,7 @@ class InitialResearchPlan(BaseModel):
 
 @tool
 class ConductResearch(ResearchDelegation):
-    """委派独立研究。仅在该任务缺少用户独有信息时填写待答问题。"""
+    """委派真实独立研究，必须给出非空主题与取证要求。仅提交覆盖并结束时用 ResearchComplete。"""
 
 
 @tool
@@ -192,7 +200,7 @@ class LightInitialResearchPlan(BaseModel):
 
 @tool("ConductResearch")
 class LightConductResearch(LightResearchDelegation):
-    """按已确认范围委派，或在本轮用可见材料标识给出覆盖判断。"""
+    """按已确认范围委派真实独立研究，必须给出主题与取证要求；可附已有覆盖判断。仅收尾用 ResearchComplete。"""
 
 
 @tool("ResearchComplete")

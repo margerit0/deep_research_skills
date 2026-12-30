@@ -173,6 +173,7 @@ def prepare_research(state: AgentState) -> Command:
         "supervisor_messages": Overwrite([]),
         "research_iterations": 0,
         "research_stop_reason": "",
+        "question_results": {},
         "supervisor_status": "",
         "research_errors": [],
         "sources": [],
@@ -185,6 +186,7 @@ def prepare_research(state: AgentState) -> Command:
     if not same_research:
         if state.get("scoping"):
             update["scoping"] = None
+        update["scoping_question_map"] = None
         # Prior studies remain in frontend history, not in the next scoping prompt.
         update["messages"] = Overwrite([humans[-1]])
     return Command(goto="clarify_with_user", update=update)
@@ -199,6 +201,9 @@ async def clarify_with_user(state: AgentState) -> Command:
         if operation:
             if operation.action == "confirm":
                 proposal = Proposal.model_validate(state["scoping"])
+                if state.get("scoping_question_map") is not None:
+                    from deep_research.research_questions import validate_question_map
+                    validate_question_map(state["scoping_question_map"], proposal)
                 proposal.confirmed_scope = proposal.snapshot(operation.selection, state["active_turn_id"])
                 proposal.status = "confirmed"
                 return Command(goto="write_research_brief", update={
@@ -212,6 +217,7 @@ async def clarify_with_user(state: AgentState) -> Command:
                 events.close()
             return Command(goto=END, update={
                 "scoping": proposal.model_dump(), "research_phase": "clarify",
+                "scoping_question_map": proposal._question_map,
                 "research_status": "awaiting_input",
                 "messages": [AIMessage(content="请核对研究对象和方向。" if proposal.status == "ready"
                                        else "研究范围尚需补充。")],
@@ -297,6 +303,7 @@ async def supervisor_subgraph(state: AgentState) -> Command:
                     "user_requirements": state.get("user_requirements", ""),
                     "research_constraints": constraints_for(state),
                     "effective_config": state.get("effective_config"),
+                    "workflow_binding": state.get("workflow_binding"),
                     "coverage_requirements": confirmed_directions(state),
                     "scoping": state.get("scoping"),
                     "research_id": state.get("active_research_id"),
@@ -342,6 +349,7 @@ async def supervisor_subgraph(state: AgentState) -> Command:
         "supervisor_messages": Overwrite(messages),
         "research_iterations": result.get("research_iterations", 0),
         "research_stop_reason": result.get("research_stop_reason", ""),
+        "question_results": result.get("question_results", {}),
         "sources": allowed_sources(result.get("sources", []), constraints_for(state)),
         "source_evidence": merge_source_evidence(result.get("source_evidence", []),
             sources=allowed_sources(result.get("sources", []), constraints_for(state))),
@@ -350,10 +358,11 @@ async def supervisor_subgraph(state: AgentState) -> Command:
         "research_coverage": public_coverage(result.get("research_coverage", {}),
                                              research_id=state.get("active_research_id")),
     }
-    if update["supervisor_status"] == "awaiting_input":
+    if update["supervisor_status"] in {"awaiting_input", "awaiting_settlement", "receipt_unknown"}:
         # Preserve the input used to reconstruct the supervisor's saved rounds.
         del update["supervisor_messages"]
-        return Command(goto=END, update={**update, "research_status": "awaiting_input"})
+        return Command(goto=END, update={**update, "research_status": "awaiting_input"
+                                        if update["supervisor_status"] == "awaiting_input" else "partial"})
     if not notes and not has_compression_fallback(update):
         return Command(
             goto=END,
@@ -435,6 +444,9 @@ async def final_report_generation(state: AgentState):
                    else "以下为派生研究笔记，需与附带原文核对：\n" + "\n".join(notes))
             )
         prompt += requirements_context(state)
+        if state.get("research_stop_reason") in {"tool_decision_unavailable", "supervisor_decision_not_saved"}:
+            prompt += ("\n研究汇总未得到可验证的下一步，已保留完成的研究结果。"
+                       "依据已有材料撰写；保留真实缺口及尚未作出的覆盖判断，不能声称所有方向均已核实。")
         if any(error["code"] in {"researcher_failed", "research_incomplete", "researcher_receipt_unknown"}
                for error in errors):
             prompt += (
@@ -659,6 +671,17 @@ async def light_report_action(state, thread_id, parent, attempt, *, action):
             if isinstance(row, dict) and row.get("reason") and row.get("status") != "resolved":
                 issues.append({"category": "fact", "severity": "important", "problem": row["reason"],
                                "suggestion": "依据原文核对本稿意见及适用条件。"})
+        rejected_support = previous.get("rejected_source_support")
+        for row in rejected_support if isinstance(rejected_support, list) else []:
+            if not isinstance(row, dict):
+                continue
+            references = row.get("evidence")
+            for reference in references if isinstance(references, list) else []:
+                quote = reference.get("quote") if isinstance(reference, dict) else None
+                if isinstance(quote, str) and quote.strip():
+                    issues.append({"category": "fact", "severity": "important",
+                                   "problem": "待核对的历史引文（尚非已验证依据）：" + quote,
+                                   "suggestion": "在已有同版材料中核对引文与适用条件，不能将旧拒绝说明直接当作事实。"})
     if not issues:
         raise SubmissionConflict("report_revision_not_available")
     # Any source quotations repeated in the feedback also consume this request's
@@ -1308,6 +1331,12 @@ def complete_report(state, report, report_identity, reviews, errors):
     restricted = isinstance(coverage, dict) and coverage.get("complete") is False
     if policy_for(state):
         restricted = not isinstance(coverage, dict) or coverage.get("version") != 1 or coverage.get("complete") is not True
+    if ((state.get("effective_config") or {}).get("report_policy_version") == 2 and
+            state.get("research_stop_reason") in {"tool_decision_unavailable", "supervisor_decision_not_saved"}
+            and isinstance(coverage, dict)):
+        restricted = bool(coverage.get("required_pages_missing") or any(
+            row.get("gaps") or row.get("conflicts") or row.get("status") == "limited"
+            for row in coverage.get("directions", [])))
     if restricted and supervisor == "completed":
         supervisor = "partial"
     light = report_operation_policy(state) == 2

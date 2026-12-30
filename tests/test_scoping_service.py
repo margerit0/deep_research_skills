@@ -12,6 +12,29 @@ from deep_research import scoping_service as service, scoping_reads as reads
 from deep_research.scoping_contract import Edit, Start
 
 START = Start(action="start", version=1)
+
+
+@pytest.mark.parametrize("layout", ["one-group", "three-groups", "reordered"])
+def test_l5_c18_question_extraction_reuses_one_existing_scoping_decision(monkeypatch, layout):
+    from tests.question_plan_fixtures import question_input
+    original = "分析运行状态、接口兼容性和适用限制。禁止联网。"
+    raw = question_input(layout)
+    raw["objects"] = []
+    for question in raw["questions"]:
+        question["object_ids"] = []
+    seen = []
+    def decide(schema, prompt):
+        seen.append(prompt)
+        return schema.model_validate(raw)
+    search = AsyncMock(side_effect=AssertionError("group changes must not send a search"))
+    monkeypatch.setattr(service, "decide", decide)
+    monkeypatch.setattr(reads, "search_once", search)
+    state = {"active_research_id": "r-question", "active_turn_id": "proposal",
+             "messages": [HumanMessage(content=original)], "effective_config": {"report_policy_version": 2}}
+    result = asyncio.run(service.generate(state, START, Mock()))
+    assert result.status == "ready" and len(seen) == 1 and search.await_count == 0
+    assert {row["text"] for row in result._question_map["questions"]} == {"运行状态", "接口兼容性", "适用限制"}
+    assert "原始需求" in seen[0] and "独立问题" in seen[0]
 STATE = dict(
     active_research_id="r",
     active_turn_id="t",

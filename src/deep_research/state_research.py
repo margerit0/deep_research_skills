@@ -27,6 +27,7 @@ class ResearcherState(TypedDict):
     """
     researcher_messages: Annotated[Sequence[BaseMessage], add_messages]
     tool_call_iterations: int
+    tool_decision_stopped: bool
     research_topic: str
     research_brief: str
     user_requirements: str
@@ -50,6 +51,7 @@ class ResearcherState(TypedDict):
     evidence_missing: bool
     budget_task_id: str
     effective_config: dict
+    workflow_binding: dict
     coverage_requirements: list[dict]
     budget_context: dict
 

@@ -151,4 +151,14 @@ def search_allowed(state):
     context = state.get("budget_context") or {}
     if coverage.get("complete") or context.get("coverage_complete"):
         return False
+    from deep_research.accepted_research_scope import scope_for
+    accepted = scope_for(current)
+    if accepted and accepted.get("schema_revision") == 3:
+        selected = set(context.get("direction_ids") or context.get("question_ids") or [])
+        confirmed = {row["id"] for row in coverage.get("directions", []) if row.get("confirmed") is True}
+        if selected and selected <= confirmed:
+            return False
+        initial = context.get("initial_discovery", state.get("research_iterations", 0) <= 1)
+        if not initial:
+            return False
     return known_source_count(current) < policy["source_target"]

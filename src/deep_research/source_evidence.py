@@ -183,7 +183,7 @@ def task_material_record(task):
         note = "\n".join(value for value in note if isinstance(value, str))
     identity = {key: task[key] for key in (
         "task_id", "research_id", "status", "round", "turn_id", "tool_call_id", "direction_ids",
-        "object_ids", "dimensions", "research_topic") if key in task}
+        "object_ids", "dimensions", "research_topic", "question_ids", "question_bindings") if key in task}
     return {**identity, "notes": note, "sources": payload.get("sources", []),
             "source_evidence": payload.get("source_evidence", payload.get("evidence", [])),
             "references": payload.get("references", task.get("references", [])),

@@ -123,6 +123,9 @@ def check_scope(submission, values, previous=None):
             or proposal.proposal_turn_id != op.base_turn_id or proposal.status == "confirmed"):
         raise SubmissionConflict("scope_changed")
     proposal.check(op)
+    if values.get("scoping_question_map") is not None:
+        from deep_research.research_questions import validate_question_map
+        validate_question_map(values["scoping_question_map"], proposal)
 
 
 def check_scope_workflow(operation, revision):
@@ -297,7 +300,11 @@ def recovery_boundary(record, snapshot):
     reason = "model_call_may_repeat"
     if node == "supervisor_subgraph":
         tasks = read_tasks(get_submission_journal(), record["thread_id"], record["research_id"])
-        reason = "continue_without_unknown_tasks" if any(
+        from deep_research.research_tasks import decision_recovery_status
+        diagnosis = decision_recovery_status(get_submission_journal(), record, values)
+        if diagnosis and diagnosis["reason"] == "request_receipt_unknown":
+            return {"allowed": False, "reason": "supervisor_request_receipt_unknown"}
+        reason = "resume_saved_research_material" if diagnosis else "continue_without_unknown_tasks" if any(
             task["status"] == "receipt_unknown" for task in tasks
         ) else "resume_research_tasks"
     return {
@@ -685,6 +692,9 @@ async def receipt(conn, record, *, report_policy_version=None):
     except Exception:
         return {**payload, "status": "blocked", "reason": "checkpoint_unavailable"}
     snapshot = readable_report_snapshot(record, snapshot)
+    from deep_research.research_tasks import decision_recovery_status
+    if diagnosis := decision_recovery_status(journal, record, snapshot.values):
+        payload["supervisor_decision_status"] = diagnosis
     if snapshot.values.get("active_research_id") == record["research_id"]:
         payload.update(report_version_payload(snapshot.values, record["research_id"]))
         from deep_research.research_coverage import public_coverage

@@ -80,6 +80,10 @@ class _MeteredTavilySearch:
     def search(self, *args, **kwargs):
         from deep_research.usage_accounting import request_attempt
         with request_attempt(messages=[args, kwargs], operation="search") as usage:
+            from deep_research.tool_calls_live import audit_dispatch
+            from deep_research.usage_accounting import mark_usage_dispatched
+            audit_dispatch(usage)
+            mark_usage_dispatched()
             result = self.client.search(*args, **kwargs)
             usage.observe(result)
             return result

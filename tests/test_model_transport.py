@@ -187,3 +187,39 @@ def test_interrupted_buffered_tool_response_retries_before_dispatch(monkeypatch,
         with pytest.raises(PermissionDeniedError if mode == "forbidden" else httpx.RemoteProtocolError):
             asyncio.run(run())
     assert len(requests) == expected_requests
+
+
+@pytest.mark.parametrize("asynchronous", [False, True])
+@pytest.mark.parametrize("complete", [False, True])
+def test_c14_complete_bad_json_is_content_only_for_tool_decisions(monkeypatch, asynchronous, complete):
+    from deep_research.tool_decision import ToolDecision
+    from langchain_core.messages import HumanMessage
+    monkeypatch.setattr("deep_research.model_transport.wait_exponential_jitter", lambda **_: lambda _: 0)
+    requests = []
+    def handler(request):
+        requests.append(request)
+        body = event({"role": "assistant", "tool_calls": [{"index": 0, "id": "bad", "type": "function",
+            "function": {"name": "lookup", "arguments": '{"query": invalid}'}}]})
+        if complete:
+            body += event({}, "tool_calls") + "data: [DONE]\n\n"
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, text=body)
+    messages = [HumanMessage(content="fixed task")]
+    async def run_async():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            model = ChatOpenAI(model="test/model", api_key="test", base_url="https://test.invalid/v1",
+                               http_async_client=client, max_retries=0).bind_tools([TOOL])
+            with ToolDecision("RESEARCHER", "investigation", "fixed", messages):
+                return await ainvoke_with_stream_retry(model, messages)
+    def run_sync():
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            model = ChatOpenAI(model="test/model", api_key="test", base_url="https://test.invalid/v1",
+                               http_client=client, max_retries=0).bind_tools([TOOL])
+            with ToolDecision("RESEARCHER", "investigation", "fixed", messages):
+                return invoke_with_stream_retry(model, messages)
+    if complete:
+        result = asyncio.run(run_async()) if asynchronous else run_sync()
+        assert result.invalid_tool_calls and not result.tool_calls
+    else:
+        with pytest.raises(IncompleteModelStream):
+            asyncio.run(run_async()) if asynchronous else run_sync()
+    assert len(requests) == (1 if complete else 4)

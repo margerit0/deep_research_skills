@@ -34,6 +34,13 @@ from deep_research.workflow_store import get_workflow_store
 async def config(request):
     """Expose the running process's model identities and supported controls."""
     payload = public_model_config()
+    from deep_research.tool_calls_live import capability
+    try:
+        live = capability()
+        if live:
+            payload["tool_calls_live_acceptance"] = live
+    except ValueError as exc:
+        return JSONResponse({"reason": str(exc)}, status_code=503)
     if evolution_enabled(request):
         payload["skill_evolution_version"] = 1
     payload["activity_events_version"] = 1

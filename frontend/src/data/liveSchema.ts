@@ -842,6 +842,11 @@ export const submissionReceiptSchema = z.object({
   reason: z.string(),
   retry_allowed: z.boolean(),
   tasks: z.array(researchTaskSchema).optional(),
+  supervisor_decision_status: z.object({
+    version: z.literal(1),
+    iteration: z.number().int().positive(),
+    reason: z.enum(['supervisor_decision_not_saved', 'request_receipt_unknown']),
+  }).optional().catch(undefined),
   task_work: z
     .record(
       z.string(),
@@ -930,6 +935,7 @@ export const liveResearchSchema = z
     reportVersions: reportVersionsSchema.optional().catch(undefined),
     reportSelection: reportSelectionSchema.optional().catch(undefined),
     selectedReportSha256: digestSchema.optional().catch(undefined),
+    selectedReportSource: z.enum(['automatic', 'user']).optional().catch(undefined),
     usageSummary: usageSummarySchema.optional().catch(undefined),
     researchCoverage: researchCoverageSchema.optional().catch(undefined),
     notes: z.array(z.string()),

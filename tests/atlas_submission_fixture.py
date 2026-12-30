@@ -198,6 +198,8 @@ def compress(messages):
 
 async def write(messages):
     require_dispatch_metering()
+    with (directory / "base-model-inputs.jsonl").open("a", encoding="utf-8") as output:
+        output.write(json.dumps({"messages": [str(message.content) for message in messages]}, ensure_ascii=False) + "\n")
     if messages[0].content.startswith("对完整报告做一次整体审阅"):
         count("light-review")
         return AIMessage(content='{"issues":[]}', response_metadata={"finish_reason": "stop"},
@@ -211,6 +213,13 @@ async def write(messages):
             elif "<Claims to check>" in prompt and SUPPLEMENT_URL in prompt and wrong_public_claim not in prompt:
                 await apause("revised-report-audit")
         return fixed_report(messages)
+    prompt = messages[-1].content
+    if "当前没有候选稿" in messages[0].content:
+        count("condition-selection")
+        return await original_write(messages)
+    if "<Candidate report>" in prompt or "<Verified sources>" in prompt or prompt.startswith("<Claim source excerpts>\n"):
+        count("excerpt-review" if prompt.startswith("<Claim source excerpts>\n") else "review")
+        return await original_write(messages)
     count("writer")
     await apause("writer")
     return await original_write(messages)
@@ -436,6 +445,9 @@ if not getattr(fixture, "_atlas_submission_instrumented", False):
         fixture._atlas_stabilize_routes = install(fixture, directory, count, apause)
     if (directory / "gaps-fixture").exists():
         from tests.atlas_gaps_fixture import install
+        fixture._atlas_stabilize_routes = install(fixture, directory, count, apause)
+    if (directory / "tool-calls-fixture").exists():
+        from tests.atlas_tool_calls_fixture import install
         fixture._atlas_stabilize_routes = install(fixture, directory, count, apause)
 agent = fixture.agent
 app = Starlette(

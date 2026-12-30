@@ -6,6 +6,43 @@ import json
 
 import pytest
 
+
+def test_e22_question_evidence_is_shared_only_with_its_actual_task_questions():
+    from tests.question_plan_fixtures import evidence_state
+    state, findings = evidence_state()
+    result = validate_coverage(state, findings)
+    assert [row["status"] for row in result["directions"]] == ["confirmed", "confirmed", "pending"]
+    assert not result["complete"] and len(state["sources"]) == 1
+    assert not result["directions"][2]["support"] and not result["directions"][2]["active_gaps"]
+    refs = [ref for row in result["directions"][:2] for item in row["support"] for ref in item["evidence"]]
+    assert {(ref["url"], ref["body_sha256"]) for ref in refs} == {(state["sources"][0]["url"], state["sources"][0]["body_sha256"])}
+    replayed = validate_coverage({**state, "research_coverage": result}, findings)
+    assert replayed == result
+
+
+def test_e23_two_tasks_keep_distinct_source_versions_after_reorder_and_replay():
+    from tests.question_plan_fixtures import evidence_state
+    state, findings = evidence_state()
+    page = deepcopy(state["sources"][0])
+    page.update(text="Alpha and Beta Desktop support this interface only after the version-specific exception is resolved.")
+    page.update(body_sha256=digest(page["text"]), text_sha256=digest(page["text"]), body_characters=len(page["text"]), end=len(page["text"]))
+    second = deepcopy(state["task_records"][0])
+    q2 = state["research_constraints"]["accepted_scope"]["questions"][1]
+    second.update(task_id="exception-task", question_ids=[q2["id"]], direction_ids=[q2["id"]], dimensions=[q2["text"]])
+    second["result"].update(sources=[page], source_evidence=[page])
+    state["task_records"].append(second)
+    state["source_evidence"].append(page)
+    other = deepcopy(findings[1])
+    other.update(decision_id="version-exception", judgment="该版本有不同适用前提")
+    for item in other["support"]:
+        item.update(judgment="该版本必须满足已列例外条件", evidence=[{key: page[key] for key in ("url", "body_sha256", "start", "end", "text_sha256")}])
+    result = validate_coverage(state, [*findings[:2], other])
+    versions = {ref["body_sha256"] for item in result["directions"][1]["support"] for ref in item["evidence"]}
+    assert versions == {state["sources"][0]["body_sha256"], page["body_sha256"]}
+    state["task_records"].reverse()
+    state["source_evidence"].reverse()
+    assert validate_coverage({**state, "research_coverage": result}, []) == result
+
 from deep_research.research_budget import confirmed_directions, coverage_prompt, profile_snapshot, validate_coverage
 
 

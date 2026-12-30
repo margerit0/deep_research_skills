@@ -153,6 +153,12 @@ def test_scoping_proposal_waits_until_explicit_confirmation(harness, monkeypatch
     harness.planner.assert_not_awaited()
     harness.writer.assert_not_awaited()
     op = op.model_copy(update={"action": "confirm", "base_turn_id": "p2"})
+    from deep_research.accepted_research_scope import direction_id
+    hplan = AIMessage(content="", tool_calls=[{
+        "id": "scoped-task", "name": "ConductResearch", "args": {
+            "research_topic": "核对已确认的架构方向", "direction_ids": [direction_id("架构")]}}])
+    harness.planner.side_effect = [hplan, AIMessage(content="", tool_calls=[{
+        "id": "scoped-done", "name": "ResearchComplete", "args": {}}])]
     final = submit("确认并开始研究", "p3")
     assert final["research_status"] == "succeeded"
     assert "架构、工具调度" in final["research_brief"] and "明确排除：价格" in final["research_brief"]
@@ -330,7 +336,7 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
     harness.planner.side_effect = [AIMessage(content="已分派", tool_calls=native_calls[native_result]), completion]
 
     def json_plan(model, schema, prompt, *, strategy, _budget):
-        assert _budget.maximum == 4
+        assert _budget.maximum == 1  # JSON plan uses the single correction send.
         assert strategy == "json_object"
         assert state["research_brief"] in prompt
         if native_result == "invalid_json":
@@ -342,6 +348,8 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
 
     async def worker_result(worker_state):
         assert {task["topic"] for task in read_tasks(journal, "thread", "study")} == {"A", "B"}
+        assert {row["plan"]["research_id"] for row in
+                ResearchTasks(journal, "thread", record, state).records()} == {"study"}
         if worker_state.get("planned_clarification_question"):
             result = prepare_requirements(worker_state)
             assert result.goto == "__end__"
@@ -355,7 +363,7 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
     harness.researcher.side_effect = worker_result
     result = invoke(supervisor.supervisor_agent.ainvoke(state))
     assert harness.planner.await_count == 1
-    assert fallback.call_count == (native_result != "valid")
+    assert fallback.call_count == (native_result not in {"valid", "mixed_stop"})
 
     tasks = read_tasks(journal, "thread", "study")
     if native_result != "invalid_json":
@@ -375,7 +383,7 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
     assert replay["supervisor_status"] == result["supervisor_status"]
     assert read_tasks(journal, "thread", "study") == tasks
     assert harness.planner.await_count == 1
-    assert fallback.call_count == (native_result != "valid")
+    assert fallback.call_count == (native_result not in {"valid", "mixed_stop"})
     assert harness.researcher.await_count == (0 if native_result == "invalid_json" else 2)
     if native_result != "invalid_json":
         record = journal.reserve("thread", "answer", {
@@ -389,7 +397,7 @@ def test_managed_supervisor_persists_valid_first_plan_before_dispatch(
         assert worker_state["research_topic"] == "B"
         assert [m.content for m in worker_state["researcher_messages"]] == ["B", question, "3.14"]
         assert "planned_clarification_question" not in worker_state
-        assert fallback.call_count == (native_result != "valid")
+        assert fallback.call_count == (native_result not in {"valid", "mixed_stop"})
 
 
 @pytest.mark.parametrize("stage,action", [

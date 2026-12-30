@@ -22,6 +22,7 @@ from deep_research.scoping_contract import (
     unique,
 )
 from deep_research.scoping_reads import Reads, safe_query
+from deep_research.research_questions import ProposedQuestion, check_questions, question_map
 from deep_research.structured_output_fallback import (
     invoke_with_validated_output,
     proposal_output_formats,
@@ -87,6 +88,7 @@ class Decision(Strict):
     directions: list[Direction] = Field(max_length=32)
     excluded: list[Text] = Field(max_length=32)
     notice: Text | None
+    questions: list[ProposedQuestion] = Field(default_factory=list, max_length=32)
 
 
 def comparison_question(messages):
@@ -114,7 +116,7 @@ def needs_context_search(question, reads, final):
     )
 
 
-def checked_schema(reads, final, previous, op, *, question="", known=()):
+def checked_schema(reads, final, previous, op, *, question="", known=(), question_mode=False, requirements=()):
     """Validate decisions against this round's remaining budget and trusted evidence."""
     evidence = {row["id"]: row for row in reads.evidence()}
     require_context = needs_context_search(question, reads, final)
@@ -123,6 +125,10 @@ def checked_schema(reads, final, previous, op, *, question="", known=()):
     class ScopingDecision(Decision):
         @model_validator(mode="after")
         def verify(self):
+            if self.questions:
+                check_questions(self.questions, self.objects, requirements)
+            elif question_mode and self.action == "ready":
+                raise ValueError("Missing independent questions")
             if self.action == "lookup":
                 if final or not (self.queries or self.read_ids):
                     raise ValueError("Close proposal")
@@ -155,7 +161,7 @@ def checked_schema(reads, final, previous, op, *, question="", known=()):
                 raise ValueError("Missing comparison objects")
             # Validate any partial lookup objects against evidence already collected.
             check = self.model_copy(update={"action": "needs_input"}) if self.action == "lookup" else self
-            proposal_from(check, reads, "check", "check")
+            proposal_from(check, reads, "check", "check", requirements=requirements)
             if self.action == "ready" and previous and op.action == "switch":
                 chosen = {o.slot: o.selected for o in self.objects}
                 if chosen != op.selection.objects:
@@ -173,19 +179,23 @@ def checked_schema(reads, final, previous, op, *, question="", known=()):
     return ScopingDecision
 
 
-def proposal_from(decision, reads, research, turn):
+def proposal_from(decision, reads, research, turn, *, requirements=()):
     used = {sid for o in decision.objects for c in o.candidates for sid in c.source_ids}
-    return Proposal(
+    mapping, directions = (question_map(decision, research, turn, requirements)
+                           if decision.questions else (None, decision.directions))
+    result = Proposal(
         version=1,
         research_id=research,
         proposal_turn_id=turn,
         status=decision.action,
         objects=decision.objects,
-        directions=decision.directions,
+        directions=directions,
         excluded=decision.excluded,
         notice=decision.notice,
         sources=[s for s in reads.sources.values() if s.id in used],
     )
+    result._question_map = mapping
+    return result
 
 
 def decide(schema, prompt):
@@ -211,6 +221,17 @@ notice 简述无法识别的原因，只询问缺失对象的全名或链接。�
 不再推荐。最新意见优先。ready 必须有方向。收束时 queries 和 read_ids 为空，无提示时 notice=null。
 """
 
+QUESTION_INSTRUCTIONS = """\n本次采用独立问题清单。随本次已有决策在 questions 中列出用户需要回答的问题，
+不增加模型或工具步骤。逐项保留原题明确列出的可独立取舍的关注点。每项给出 text、原始需求数组中的
+requirement_index、对应原文的逐字短引 user_requirement、适用的已选择候选 object_ids。
+conditions 只保存必要限定及明确适用的一侧；不把某对象专属条件复制到所有对象。
+不要按逗号、顿号切分产品名枚举、共用前提或不可拆开的限定。普通无命名对象研究允许空 object_ids。
+group 和 title 仅作展示，分组或重排不改变 text、原文关联和适用对象。每问均可独立勾选。
+不要为标题数、问题数或任务数凑数。ready 的 questions 不得为空；directions 可为空，服务从问题生成叶项。
+不能确定语义拆分时保留完整问题及原文关联，在 notice 明确其可编辑范围，不假装已逐项提取。
+自填项保持原选择，不重复推荐。禁止遗漏原题、猜测新目标或把排除项放回问题。
+"""
+
 
 async def generate(state, op, emit):
     """Generate one proposal with an isolated format preference across decisions."""
@@ -224,6 +245,8 @@ async def _generate(state, op, emit):
     messages = requirements(state, selection)
     question = comparison_question(originals(state))
     research, turn = state["active_research_id"], state["active_turn_id"]
+    question_mode = ((state.get("effective_config") or {}).get("report_policy_version") == 2
+                     and not state.get("workflow_binding"))
     constraints = resolve_constraints(messages)
     reads = Reads(constraints, emit)
     known = {}
@@ -294,8 +317,9 @@ async def _generate(state, op, emit):
                     )
                 )
             )
-            schema = checked_schema(reads, final, previous, op, question=question, known=known.values())
-            prompt = INSTRUCTIONS + json.dumps(
+            schema = checked_schema(reads, final, previous, op, question=question, known=known.values(),
+                                    question_mode=question_mode, requirements=messages)
+            prompt = INSTRUCTIONS + (QUESTION_INSTRUCTIONS if question_mode else "") + json.dumps(
                 {
                     **context,
                     "必须收束": final,
@@ -305,6 +329,7 @@ async def _generate(state, op, emit):
                     "正文已尝试": sorted(reads.pages),
                     "检索受限": reads.limited,
                     "材料": reads.evidence(),
+                    **({"原始需求": messages, "当前问题映射": state.get("scoping_question_map")} if question_mode else {}),
                 },
                 ensure_ascii=False,
             )
@@ -314,13 +339,13 @@ async def _generate(state, op, emit):
                     known = {o.slot: o for o in decision.objects if o.selected}
                 await reads.collect(decision.queries, decision.read_ids)
                 continue
-            result = proposal_from(decision, reads, research, turn)
+            result = proposal_from(decision, reads, research, turn, requirements=messages)
             if selection:
                 # Preserve checkbox edits for surviving directions unless explicitly excluded.
                 prior = {d.id: d for d in previous.directions}
                 for d in result.directions:
                     old = prior.get(d.id)
-                    if old and old.title == d.title and d.title not in result.excluded:
+                    if old and (result._question_map is not None or old.title == d.title) and d.title not in result.excluded:
                         if old.checked != (d.id in selection.direction_ids):
                             d.checked = d.id in selection.direction_ids
                 checked = [d.id for d in result.directions if d.checked]
@@ -379,7 +404,7 @@ def fixed_brief(text, fixed, scope=None):
     if not text.strip():
         raise ValueError("Empty brief")
     from deep_research.accepted_research_scope import safe_scope_text
-    organization = "" if scope and scope.get("schema_revision") == 2 else safe_scope_text(text, scope).strip()
+    organization = "" if scope and scope.get("schema_revision") in {2, 3} else safe_scope_text(text, scope).strip()
     brief = fixed + ("\n\n范围内的组织说明：\n" + organization if organization else "")
     return {"research_brief": brief, "supervisor_messages": [HumanMessage(content=brief)]}
 
@@ -391,15 +416,20 @@ def confirmed_requirements(state):
         raise ValueError("Confirmation required")
     texts = [*originals(state), *scope.custom_directions]
     from deep_research.accepted_research_scope import scope_snapshot, safe_scope_text
-    snapshot = scope_snapshot(proposal, texts)
+    snapshot = scope_snapshot(proposal, texts, question_mapping=state.get("scoping_question_map"))
+    directions = ([row["text"] for row in snapshot["questions"]] if snapshot.get("schema_revision") == 3
+                  else scope.directions + scope.custom_directions)
     fixed = (
         "最终确认范围（优先于历史意见，定位链接仅标识对象，不限制或替代正式取证）\n"
         + "\n".join(f"- {o.name} {' '.join(o.urls)}" for o in scope.objects)
         + "\n研究方向："
-        + "、".join(scope.directions + scope.custom_directions)
+        + "、".join(directions)
         + "\n明确排除："
-        + ("、".join(scope.excluded) or "无")
+        + ("、".join(snapshot["excluded"]) or "无")
     )
+    if snapshot.get("schema_revision") == 3:
+        from deep_research.accepted_research_scope import scope_context
+        fixed += "\n" + scope_context(snapshot)
     original = "\n\n".join(safe_scope_text(text, snapshot) for text in texts)
     effective = (
         f"{fixed}\n历史请求（仅保留不冲突的语言、字数、时间、来源和方法等约束，修订优先）\n{original}"

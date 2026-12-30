@@ -19,9 +19,15 @@ export function applyReceipt(
           ? ('interrupted' as const)
           : receipt.run.status,
   }
+  const acceptedVersions = receipt.research_id === research.id
+    ? mergeReportVersions(research.reportVersions, receipt.report_versions, research.id, {
+        turns: research.turns, attempts: receipt.attempts, runId: receipt.run_id,
+        turnId: receipt.turn_id, attemptId: receipt.attempt_id,
+      })
+    : research.reportVersions
   let next =
     server && values
-      ? applySnapshot(research, server, values, receipt.attempt_id, receipt.attempts)
+      ? applySnapshot({ ...research, reportVersions: acceptedVersions }, server, values, receipt.attempt_id, receipt.attempts)
       : { ...research }
   next.reportReaderPolicyVersion =
     research.reportReaderPolicyVersion ?? research.config.report_policy_version
@@ -146,6 +152,12 @@ export function interruptedReview(receipt: SubmissionReceipt) {
 }
 
 export function executionMessage(receipt: SubmissionReceipt): string {
+  if (receipt.supervisor_decision_status?.reason === 'supervisor_decision_not_saved')
+    return receipt.recovery.allowed
+      ? '主管决定未保存，已保留已完成的研究结果。可以从已验证的检查点用已有材料继续，不会重发该轮主管请求。'
+      : '主管决定未保存，已保留已完成的研究结果。当前恢复条件尚未满足，请重新读取状态。'
+  if (receipt.supervisor_decision_status?.reason === 'request_receipt_unknown')
+    return '主管请求回执未知，已保留已有材料等待对账，不会自动重发或重置额度。'
   if (
     [
       'node_implementation_unavailable',

@@ -57,9 +57,14 @@ def install(fixture, directory, count, apause):
                 if any(isinstance(m, ToolMessage) and m.name == "ConductResearch" for m in messages):
                     return AIMessage(content="现有材料足够写作，保留尚待判断条件。", tool_calls=[{"name": "ResearchComplete", "id": "finish", "args": {}}])
                 from deep_research.accepted_research_scope import direction_id
+                import re
+                match = next(re.finditer(r'\{"version":1,"details_version":1,', str(messages[0].content)), None)
+                view = json.JSONDecoder().raw_decode(messages[0].content[match.start():])[0] if match else {}
+                ids = [row["id"] for row in view.get("directions", [])
+                       if set(row.get("dimensions", [])) & {"比较定位", "比较功能"}]
                 return AIMessage(content="", tool_calls=[{"name": "ConductResearch", "id": "accepted-comparison", "args": {
                     "research_topic": "比较 Alpha 与 Beta Desktop 的定位和功能。", "object_ids": ["alpha", "beta-desktop"],
-                    "direction_ids": [direction_id("比较定位"), direction_id("比较功能")],
+                    "direction_ids": ids or [direction_id("比较定位"), direction_id("比较功能")],
                 }}])
             require_dispatch_metering()
             is_review = messages[0].content.startswith("对完整报告")
@@ -87,6 +92,13 @@ def install(fixture, directory, count, apause):
                 material = json.loads(content.split("\n\n同版材料：\n", 1)[1])
                 text = "\n".join(row["text"] for row in material["sources"])
                 quotes = [*data.get("official_quotes", []), *data.get("mobile_quotes", [])]
+                missing = [quote for quote in [*quotes, *data.get("quotes_without_coordinates", [])]
+                           if quote not in text]
+                if missing:
+                    capture("writer-material-rejected", messages,
+                            source_characters=material["source_text_characters"], missing_passages=missing,
+                            source_ranges=[{key: row.get(key) for key in ("url", "start", "end")}
+                                           for row in material["sources"]])
                 assert all(quote in text for quote in quotes)
                 if name == "H3":
                     assert all(quote in text for quote in data["quotes_without_coordinates"])
@@ -121,16 +133,17 @@ def install(fixture, directory, count, apause):
 
     def proposal_decision(schema, prompt):
         count("scope-model")
-        context = json.loads(prompt.removeprefix(scoping_service.INSTRUCTIONS))
+        context = fixture.proposal_context(prompt)
         if not context["查询已使用"]:
             return schema(action="lookup", queries=["Alpha Beta Desktop identity"], read_ids=[], objects=[], directions=[], excluded=[], notice=None)
-        return schema(action="ready", queries=[], read_ids=[], notice=None, excluded=["成本"],
-            objects=[{"slot": "left", "name": "Alpha", "selected": "alpha", "status": "identified", "candidates": [
+        objects = [{"slot": "left", "name": "Alpha", "selected": "alpha", "status": "identified", "candidates": [
                 {"id": "alpha", "name": "Alpha", "description": "所选编程代理", "source_ids": ["s1"]}]},
                 {"slot": "right", "name": "Beta ADE", "selected": "beta-desktop", "status": "identified", "candidates": [
                     {"id": "beta-desktop", "name": "Beta Desktop", "description": "所选桌面工作台", "source_ids": ["s2"]},
-                    {"id": "beta-terminal", "name": "Beta Terminal", "description": "未选择的同名终端", "source_ids": ["s3"]}]}],
-            directions=[{"id": "position", "title": "比较定位", "checked": True}, {"id": "features", "title": "比较功能", "checked": True}])
+                    {"id": "beta-terminal", "name": "Beta Terminal", "description": "未选择的同名终端", "source_ids": ["s3"]}]}]
+        directions = [{"id": "position", "title": "比较定位", "checked": True}, {"id": "features", "title": "比较功能", "checked": True}]
+        return schema(action="ready", queries=[], read_ids=[], notice=None, excluded=["成本"], objects=objects,
+                      directions=directions, **fixture.proposal_question_fields(prompt, context, directions, objects))
 
     model_config.init_chat_model = Model
     fixture.supervisor.supervisor_model_with_tools = Model(role="SUPERVISOR")

@@ -196,6 +196,14 @@ class SubmissionJournal:
                     CREATE INDEX IF NOT EXISTS research_tasks_scope ON research_tasks(thread_id, research_id)
                 """)
                 db.execute("""
+                    CREATE TABLE IF NOT EXISTS research_task_plans (
+                        task_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, research_id TEXT NOT NULL,
+                        origin_turn TEXT NOT NULL, iteration INTEGER NOT NULL, input_hash TEXT NOT NULL,
+                        plan_sha256 TEXT NOT NULL, plan TEXT NOT NULL,
+                        FOREIGN KEY(task_id) REFERENCES research_tasks(id)
+                    )
+                """)
+                db.execute("""
                     CREATE TABLE IF NOT EXISTS research_source_reads (
                         thread_id TEXT NOT NULL, research_id TEXT NOT NULL, turn_id TEXT NOT NULL,
                         scope_hash TEXT NOT NULL, url TEXT NOT NULL,
@@ -432,6 +440,8 @@ class SubmissionJournal:
             if prior[0] != digest(payload):
                 raise SubmissionConflict("submission_payload_conflict")
             return
+        from deep_research.tool_calls_live import accept_in_connection
+        accept_in_connection(db, thread_id, turn_id, payload, configuration)
         db.execute(
             "INSERT INTO submissions VALUES (?, ?, ?, ?, ?, ?)",
             (
@@ -463,6 +473,9 @@ class SubmissionJournal:
         self, record, attempt_id, parent_run_id, checkpoint_id, node, *, kind="resume", supplemental_evidence=None,
         report_sha256=None, report_policy_version=None, report_action=None,
     ):
+        from deep_research.tool_calls_live import selected
+        if selected():
+            raise SubmissionConflict("tool_calls_live_recovery_forbidden")
         with self.connection() as db:
             if record.get("workflow_binding"):
                 from deep_research.workflow_store import WorkflowStore

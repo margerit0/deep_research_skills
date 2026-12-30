@@ -5,6 +5,64 @@ import os
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+
+
+def test_t40_c18_pending_questions_do_not_authorize_another_discovery_round(monkeypatch):
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.multi_agent_supervisor import admitted_delegations, supervisor_tools
+    from deep_research.research_admission import search_allowed
+    from tests.question_plan_fixtures import evidence_state
+    state, findings = evidence_state()
+    from deep_research.research_budget import validate_coverage
+    state["research_coverage"] = validate_coverage(state, findings[:2])
+    state["research_iterations"] = 2
+    q3 = state["research_constraints"]["accepted_scope"]["questions"][2]
+    call = {"id": "pending-only", "name": "ConductResearch", "args": {
+        "research_topic": "再次核对适用限制", "question_ids": [q3["id"]]}}
+    assert not search_allowed(state)
+    batch, admitted, rejected = admitted_delegations(state, ToolBatch([call]), 2, None)
+    assert not admitted and rejected[0]["reason"] == "follow_up_not_authorized"
+    state["supervisor_messages"] = [ToolMessage(content="已取得有效材料。", name="ConductResearch", tool_call_id="prior"),
+        AIMessage(content="", tool_calls=batch.calls, response_metadata={"atlas_rejected_plans": rejected})]
+    from deep_research import multi_agent_supervisor as supervisor
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: None)
+    result = asyncio.run(supervisor_tools(state))
+    assert result.goto == "__end__" and result.update["notes"] == ["已取得有效材料。"]
+    assert result.update["supervisor_status"] == "completed" and result.update["research_errors"] == []
+    assert result.update["question_results"]["questions"][2]["status"] == "pending"
+    assert not result.update["question_results"]["has_independent_limits"]
+
+
+def test_t40_concrete_necessary_gap_is_required_for_new_question_followup():
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.multi_agent_supervisor import admitted_delegations
+    from deep_research.research_budget import validate_coverage
+    from tests.question_plan_fixtures import evidence_state
+    state, findings = evidence_state()
+    q3 = state["research_constraints"]["accepted_scope"]["questions"][2]
+    findings[2].update(support=[], judgment="缺少特定版本的必要条件", gaps=[{
+        "id": "specific-version", "kind": "condition", "object_id": "beta", "dimension": q3["text"],
+        "reason": "Beta Desktop 缺少版本对应的适用限制条件", "necessity": "necessary"}])
+    state.update(research_iterations=2, research_coverage=validate_coverage(state, findings))
+    gap = state["research_coverage"]["directions"][2]["active_gaps"][0]
+    call = {"id": "followup", "name": "ConductResearch", "args": {
+        "research_topic": "核对 Beta Desktop 的特定版本适用限制", "question_ids": [q3["id"]],
+        "object_ids": ["beta"], "gap_id": gap["gap_id"], "evidence_gap": gap["reason"]}}
+    assert len(admitted_delegations(state, ToolBatch([call]), 2, None)[1]) == 1
+    without = {**call, "args": {key: value for key, value in call["args"].items() if key not in {"gap_id", "evidence_gap"}}}
+    assert admitted_delegations(state, ToolBatch([without]), 2, None)[1] == []
+
+
+def test_t39_a_frozen_initial_task_cannot_search_an_already_answered_question():
+    from deep_research.research_admission import search_allowed
+    from deep_research.research_budget import validate_coverage
+    from tests.question_plan_fixtures import evidence_state
+    state, findings = evidence_state()
+    state["research_coverage"] = validate_coverage(state, findings[:2])
+    assert not state["research_coverage"]["complete"]
+    q1 = state["research_constraints"]["accepted_scope"]["questions"][0]
+    state["budget_context"] = {"direction_ids": [q1["id"]], "initial_discovery": True}
+    assert not search_allowed(state)
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 for role in ("SCOPING", "SUPERVISOR", "RESEARCHER", "COMPRESSION", "SUMMARIZATION", "FINAL_REPORT"):

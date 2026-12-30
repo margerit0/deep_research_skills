@@ -145,7 +145,9 @@ function reducer(state: Workspace, action: Action): Workspace {
         action.automatic &&
         (!readingResearch ||
           readingResearch.status === 'running' ||
+          (readingResearch.execution && readingResearch.execution.status !== 'completed') ||
           !!readingResearch.selectedReportSha256 ||
+          readingResearch.turns.at(-1)?.recoveryRequest?.reportAction === 'revise_report' ||
           readingResearch.turns.at(-1)?.runId !== action.expectedRunId ||
           readingResearch.reportSelection?.preferred_report_sha256 !==
             action.expectedPreferredReportSha256)
@@ -157,7 +159,8 @@ function reducer(state: Workspace, action: Action): Workspace {
           ...thread.live,
           researches: thread.live.researches.map((research) =>
             research.id === action.researchId
-              ? { ...research, selectedReportSha256: action.reportSha256 }
+              ? { ...research, selectedReportSha256: action.reportSha256,
+                  selectedReportSource: action.automatic ? 'automatic' : 'user' }
               : research,
           ),
         },

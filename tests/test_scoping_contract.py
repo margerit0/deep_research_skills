@@ -9,6 +9,87 @@ from deep_research.submission_journal import SubmissionConflict
 from deep_research.workflow_registry import standard_document
 
 
+@pytest.mark.parametrize("layout", ["one-group", "three-groups", "reordered"])
+def test_l5_question_identity_is_independent_of_display_groups(layout):
+    from deep_research.research_questions import scope_digest, validate_question_map
+    from tests.question_plan_fixtures import QUESTION_TEXTS, confirm, question_proposal
+    proposal = question_proposal(layout)
+    assert "questions" not in proposal.model_dump() and "_question_map" not in proposal.model_dump()
+    validate_question_map(proposal._question_map, proposal)
+    state, _ = confirm(proposal)
+    scope = state["research_constraints"]["accepted_scope"]
+    reference, _ = confirm(question_proposal())
+    expected = reference["research_constraints"]["accepted_scope"]
+    assert scope["schema_revision"] == 3 and scope_digest(scope) == scope_digest(expected)
+    assert {row["text"] for row in scope["questions"]} == set(QUESTION_TEXTS)
+    assert {row["id"] for row in scope["questions"]} == {row["id"] for row in expected["questions"]}
+    assert all(row["object_ids"] == ["alpha", "beta"] for row in scope["questions"])
+    other = question_proposal(layout, research="another-public-research")
+    assert {row["id"] for row in other._question_map["questions"]}.isdisjoint(row["id"] for row in scope["questions"])
+
+
+def test_l6_three_headings_cannot_replace_a_missing_question_and_legacy_is_literal():
+    from tests.question_plan_fixtures import QUESTION_TEXTS, checked_proposal, confirm, question_proposal
+    missing = question_proposal("missing")
+    state, _ = confirm(missing)
+    assert {row["text"] for row in state["research_constraints"]["accepted_scope"]["questions"]} == set(QUESTION_TEXTS[:2])
+    assert QUESTION_TEXTS[2] not in {row["title"] for row in missing.model_dump()["directions"]}
+    old = checked_proposal()
+    state, _ = confirm(old)
+    scope = state["research_constraints"]["accepted_scope"]
+    assert scope["schema_revision"] == 2 and "questions" not in scope
+    assert scope["directions"][0]["text"] == old.directions[0].title
+
+
+def test_l7_cancel_custom_stale_mapping_and_unknown_version_are_not_reintroduced():
+    from copy import deepcopy
+    from deep_research.research_questions import validate_question_map
+    from tests.question_plan_fixtures import confirm, question_proposal
+    proposal = question_proposal()
+    state, _ = confirm(proposal, direction_ids=[proposal.directions[0].id, proposal.directions[2].id],
+                       custom=["Beta Desktop 的私有环境试用条件"])
+    scope = state["research_constraints"]["accepted_scope"]
+    assert {row["text"] for row in scope["questions"]} == {"运行状态", "适用限制", "Beta Desktop 的私有环境试用条件"}
+    assert "接口兼容性" in scope["excluded"]
+    assert scope["questions"][-1]["object_ids"] == ["beta"]
+    for field, value in [("version", 99), ("proposal_turn_id", "old-tab"), ("research_id", "foreign")]:
+        changed = deepcopy(proposal._question_map)
+        changed[field] = value
+        with pytest.raises(ValueError):
+            validate_question_map(changed, proposal)
+    with pytest.raises(ValueError):
+        confirm(proposal, custom=[f"额外项{i}" for i in range(33)])
+
+
+def test_l6_enumeration_and_object_specific_condition_are_not_split_into_a_matrix():
+    from tests.question_plan_fixtures import checked_proposal, confirm, question_input
+    raw = question_input()
+    raw["questions"] = [raw["questions"][0]]
+    raw["questions"][0].update(text="Alpha、Beta Desktop 的共享运行前提",
+                               conditions=[{"text": "Beta Desktop 的单独试用条件", "object_ids": ["beta"]}])
+    state, _ = confirm(checked_proposal(raw=raw))
+    scope = state["research_constraints"]["accepted_scope"]
+    assert [row["text"] for row in scope["questions"]] == ["Alpha、Beta Desktop 的共享运行前提"]
+    relation = scope["directions"][0]["object_dimensions"]
+    assert relation["alpha"] == ["Alpha、Beta Desktop 的共享运行前提"]
+    assert relation["beta"] == ["Alpha、Beta Desktop 的共享运行前提", "Beta Desktop 的单独试用条件"]
+
+
+@pytest.mark.parametrize("mutation", ["provenance", "foreign_object", "condition_object"])
+def test_l6_l7_question_references_fail_before_any_formal_work(mutation):
+    from tests.question_plan_fixtures import checked_proposal, question_input
+    raw = question_input()
+    question = raw["questions"][0]
+    if mutation == "provenance":
+        question["user_requirement"] = "model-invented requirement"
+    elif mutation == "foreign_object":
+        question["object_ids"] = ["unselected"]
+    else:
+        question["conditions"] = [{"text": "错误对象条件", "object_ids": ["unselected"]}]
+    with pytest.raises(ValueError):
+        checked_proposal(raw=raw)
+
+
 @pytest.fixture
 def state():
     return dict(

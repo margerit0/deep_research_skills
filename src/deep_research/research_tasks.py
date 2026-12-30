@@ -310,6 +310,24 @@ def can_recover(record, state):
         )
 
 
+def decision_recovery_status(journal, record, state):
+    """Safe read-only diagnosis; never alter a checkpoint or recovery license."""
+    if (journal is None or not record.get("payload") or
+            state.get("active_research_id") != record["research_id"]):
+        return None
+    tasks = ResearchTasks(journal, record["thread_id"], record, state)
+    with journal.connection() as db:
+        row = db.execute("SELECT MAX(iteration) FROM research_rounds WHERE thread_id=? AND research_id=?", tasks.scope).fetchone()
+    iteration = (row[0] or 0) + 1
+    try:
+        reason = tasks.missing_decision_reason(iteration)
+    except SubmissionConflict:
+        return None
+    if reason:
+        return {"version": 1, "iteration": iteration, "reason": reason}
+    return None
+
+
 @contextmanager
 def capture_tasks(state):
     try:
@@ -341,10 +359,20 @@ class ResearchTasks:
         self.turn_id = record["turn_id"]
         self.input_hash = input_digest(state)
         self.worker_configuration = record.get("configuration") or state.get("effective_config")
+        self.record = record
+        self.state = self.execution_state(state)
         self.answer_id = record["payload"].get("task_id")
         self.answer = record["payload"]["text"] if self.answer_id else None
         self._source_locks = {}
         self._source_locks_guard = Lock()
+
+    def execution_state(self, state):
+        """Bind task ownership to the accepted submission, including old callers."""
+        owner = state.get("research_id") or state.get("active_research_id")
+        if owner and owner != self.scope[1]:
+            raise SubmissionConflict("research_task_input_changed")
+        return {**state, "research_id": self.scope[1],
+                "turn_id": state.get("turn_id") or self.turn_id}
 
     def records(self):
         """Rebuild task membership from durable decisions and actual receipts."""
@@ -360,12 +388,57 @@ class ResearchTasks:
                             "object_ids": call["args"].get("object_ids", []),
                             "dimensions": call["args"].get("dimensions", []),
                         }
+            plans = {row["task_id"]: json.loads(row["plan"]) for row in db.execute(
+                "SELECT task_id,plan FROM research_task_plans WHERE thread_id=? AND research_id=?", self.scope)}
+            from deep_research.research_plan import work_signature
             return [{"task_id": row["id"], "research_id": self.scope[1],
                      "status": row["status"], "research_topic": row["topic"],
+                     **({"plan": plans[row["id"]], "question_ids": plans[row["id"]]["question_ids"],
+                         "question_bindings": plans[row["id"]]["bindings"],
+                         "work_signature": work_signature(plans[row["id"]])} if row["id"] in plans else {}),
                      **membership[row["id"]], "result": json.loads(row["result"] or "{}")}
                     for row in db.execute("SELECT id,status,topic,result FROM research_tasks WHERE thread_id=? AND research_id=? ORDER BY id", self.scope)
                     if row["id"] in membership and row["status"] != "rejected"
                     and json.loads(row["result"] or "{}").get("dispatch_status") != "not_dispatched"]
+
+    def execution_plan(self, task_id):
+        """Read the plan owned by the original decision, including after an answer."""
+        with self.journal.connection() as db:
+            row = db.execute("""SELECT p.*, t.topic, r.input_hash AS decision_input, r.origin_turn AS decision_turn,
+                r.decision FROM research_task_plans p JOIN research_tasks t ON t.id=p.task_id
+                JOIN research_rounds r ON r.thread_id=p.thread_id AND r.research_id=p.research_id AND r.iteration=p.iteration
+                WHERE p.task_id=? AND p.thread_id=? AND p.research_id=?""", (task_id, *self.scope)).fetchone()
+            if row is None:
+                return None
+            plan = json.loads(row["plan"])
+            decision = AIMessage.model_validate_json(row["decision"])
+            call_id = next((call["id"] for call in decision.tool_calls
+                            if self.task_id(row["iteration"], call["id"]) == task_id), None)
+            expected = decision.response_metadata.get("atlas_task_plans", {}).get(call_id)
+            if (row["input_hash"] != row["decision_input"] or row["origin_turn"] != row["decision_turn"]
+                    or row["plan_sha256"] != plan.get("plan_sha256") or row["topic"] != plan.get("objective")
+                    or expected != plan):
+                return {"version": "unavailable"}
+            return plan
+
+    def verify_legacy_call(self, task_id, call, state):
+        """Old saved topics remain literal; missing question ownership stays unknown."""
+        from deep_research.accepted_research_scope import scope_for, safe_scope_text
+        with self.journal.connection() as db:
+            row = self.task(db, task_id)
+            if call.get("args", {}).get("research_topic") != row["topic"]:
+                return "task_plan_input_changed"
+        scope = scope_for(state)
+        if scope is None:
+            return None
+        if scope.get("version") != 1 or scope.get("schema_revision") == 3:
+            return "task_plan_missing"
+        directions = {value for row in scope["directions"] for value in (row["id"], row.get("source_direction_id"))}
+        if (set(call["args"].get("direction_ids", [])) - directions
+                or set(call["args"].get("object_ids", [])) - {obj["id"] for obj in scope["objects"]}
+                or not safe_scope_text(row["topic"], scope)):
+            return "scope_not_authorized"
+        return None
 
     def rejected_plans(self):
         """Private plan diagnostics do not count as dispatched research tasks."""
@@ -498,8 +571,71 @@ class ResearchTasks:
     def task_id(self, iteration, call_id):
         return str(uuid5(NAMESPACE_URL, json.dumps([*self.scope, iteration, call_id])))
 
-    def save_decision(self, iteration, decision, research_calls):
+    def missing_decision_reason(self, iteration):
+        """Reconcile old settled summaries without inventing a model decision."""
+        from deep_research.usage_accounting import _hash
         with self.journal.connection() as db:
+            first = db.execute("SELECT input_hash FROM research_rounds WHERE thread_id=? AND research_id=? AND iteration=1", self.scope).fetchone()
+            if first and first["input_hash"] != self.input_hash:
+                raise SubmissionConflict("research_task_input_changed")
+            operation = db.execute("""SELECT * FROM research_usage_operations
+                WHERE thread_id=? AND research_id=? AND operation='supervisor_decision' AND step_hash=?""",
+                (*self.scope, _hash(f"supervisor:{iteration}"))).fetchone()
+            if not operation:
+                return None
+            runs = {attempt["run_id"] for attempt in self.record["attempts"]}
+            if operation["turn_id"] != self.turn_id or operation["run_id"] not in runs:
+                raise SubmissionConflict("research_task_input_changed")
+            if operation["status"] in {"sent", "unknown", "reserved"}:
+                return "request_receipt_unknown"
+            if operation["status"] in {"completed", "failed"}:
+                unknown = db.execute("""SELECT 1 FROM research_tasks WHERE thread_id=? AND research_id=?
+                    AND status IN ('running','receipt_unknown','pending','awaiting_input')""", self.scope).fetchone()
+                return "request_receipt_unknown" if unknown else "supervisor_decision_not_saved"
+        return None
+
+    def save_decision(self, iteration, decision, research_calls, *, tool_decision=None):
+        from deep_research.agent_tool_calls import validate_tool_calls
+        from deep_research.multi_agent_supervisor import light_supervisor_tool_definitions, supervisor_tool_definitions
+        from deep_research.accepted_research_scope import scope_for
+        from deep_research.research_plan import verify_plan
+        plans = dict(decision.response_metadata.get("atlas_task_plans", {}))
+        for call in research_calls:
+            plan = plans.get(call["id"]) or call.get("_execution_plan")
+            scope = scope_for(self.state)
+            if plan is not None:
+                if verify_plan(self.state, plan, call):
+                    raise SubmissionConflict("research_task_plan_changed")
+                plans[call["id"]] = plan
+            elif scope and scope.get("schema_revision") == 3:
+                raise SubmissionConflict("research_task_plan_missing")
+        if plans:
+            decision = decision.model_copy(update={"response_metadata": {
+                **decision.response_metadata, "atlas_task_plans": plans}})
+        definitions = light_supervisor_tool_definitions if (self.worker_configuration or {}).get("report_policy_version") == 2 else supervisor_tool_definitions
+        verified = validate_tool_calls(decision, definitions)
+        if verified.needs_correction or len(verified.calls) != len(decision.tool_calls):
+            raise SubmissionConflict("research_decision_not_validated")
+        ids = [call.get("id") for call in research_calls]
+        decision_calls = {call["id"]: call for call in decision.tool_calls}
+        if (len(set(ids)) != len(ids) or any(not isinstance(identity, str) or not identity for identity in ids)
+                or any(call.get("name") != "ConductResearch" or not decision_calls.get(call["id"])
+                       or any(decision_calls[call["id"]].get(key) != call.get(key) for key in ("id", "name", "args"))
+                       or not isinstance(call.get("args"), dict)
+                       or not isinstance(call["args"].get("research_topic"), str)
+                       or not call["args"]["research_topic"].strip() for call in research_calls)):
+            raise SubmissionConflict("research_decision_not_validated")
+        with self.journal.connection() as db:
+            if tool_decision and tool_decision.ledger:
+                if tool_decision.ledger.journal.path != self.journal.path:
+                    raise SubmissionConflict("research_decision_journal_changed")
+                tool_decision._owned(db)
+            previous = db.execute("SELECT input_hash,decision FROM research_rounds WHERE thread_id=? AND research_id=? AND iteration=?",
+                                  (*self.scope, iteration)).fetchone()
+            if previous:
+                if previous["input_hash"] != self.input_hash or digest(json.loads(previous["decision"])) != digest(decision.model_dump(mode="json")):
+                    raise SubmissionConflict("research_decision_changed")
+                return
             db.execute(
                 "INSERT INTO research_rounds VALUES (?, ?, ?, ?, ?, ?)",
                 (
@@ -522,6 +658,12 @@ class ResearchTasks:
                     for call in research_calls
                 ],
             )
+            db.executemany("INSERT INTO research_task_plans VALUES (?, ?, ?, ?, ?, ?, ?, ?)", [
+                (self.task_id(iteration, call["id"]), *self.scope, self.turn_id, iteration, self.input_hash,
+                 plans[call["id"]]["plan_sha256"], json.dumps(plans[call["id"]], ensure_ascii=False))
+                for call in research_calls if call["id"] in plans])
+            if tool_decision and tool_decision.ledger:
+                tool_decision.commit_in_connection(db, decision)
 
     def task(self, db, task_id):
         row = db.execute(

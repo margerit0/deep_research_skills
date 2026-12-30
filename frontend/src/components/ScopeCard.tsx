@@ -255,6 +255,7 @@ export function ScopeCard({
         <small>第 {index} 版</small>
       </div>
       {notice}
+      <p>逐项选择要回答的内容。确认后，研究将按这些问题和所选对象取证。</p>
       {contents}
       <div className="scope-add">
         <input

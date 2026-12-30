@@ -28,6 +28,7 @@ _scope = ContextVar("research_usage_scope", default=None)
 _request = ContextVar("research_usage_request", default=None)
 _logical = ContextVar("research_usage_logical", default=None)
 _mode = ContextVar("research_usage_mode", default="native")
+_tool_decision = ContextVar("research_tool_decision", default=None)
 _dispatch_lock = threading.Lock()
 TOKEN_FIELDS = ("input_tokens", "output_tokens", "total_tokens", "cache_read_tokens", "reasoning_tokens")
 PHASES = {
@@ -86,6 +87,14 @@ def initialize_usage_tables(db):
     for column in ("started_at", "dispatched_at"):
         if column not in columns:
             db.execute(f"ALTER TABLE research_usage_attempts ADD COLUMN {column} REAL")
+    # Validated decisions belong to private execution storage, not to the
+    # public usage ledger. No malformed assistant payload is retained.
+    db.execute("""CREATE TABLE IF NOT EXISTS research_tool_decisions (
+        operation_id TEXT PRIMARY KEY, role TEXT NOT NULL, input_hash TEXT NOT NULL,
+        run_id TEXT NOT NULL, owner TEXT NOT NULL, state TEXT NOT NULL,
+        correction_claimed INTEGER NOT NULL DEFAULT 0,
+        original_batch TEXT, final_response TEXT, reason TEXT,
+        FOREIGN KEY(operation_id) REFERENCES research_usage_operations(id))""")
 
 
 def configured_usage_rates():
@@ -286,21 +295,25 @@ class UsageLedger:
         if not reservation or not reservation.allowed:
             raise UsageBudgetExceeded("reservation_not_owned")
         with self.connection() as db:
-            self._fence(db, scope)
-            row = db.execute("SELECT status,token FROM research_usage_operations WHERE id=?", (reservation.id,)).fetchone()
-            if not row or row["token"] != reservation.token:
-                raise UsageBudgetExceeded("reservation_not_owned")
-            if status == "released" and row["status"] != "reserved":
-                raise UsageBudgetExceeded("dispatched_reservation_cannot_release")
-            if status == "sent" and row["status"] != "reserved":
-                raise UsageBudgetExceeded("operation_already_dispatched")
-            if row["status"] in {"completed", "failed"}:
-                return
-            db.execute("UPDATE research_usage_operations SET status=?,result=?,reason=? WHERE id=? AND token=?",
-                       (status, json.dumps({"receipt_hash": _hash(result)}) if result is not None else None,
-                        reason, reservation.id, reservation.token))
-            self._bump(db, scope)
+            self.change_in_connection(db, scope, reservation, status, result, reason)
         reservation.status = status
+
+    def change_in_connection(self, db, scope, reservation, status, result=None, reason=None):
+        """Commit a business decision with its tasks using the same transaction."""
+        self._fence(db, scope)
+        row = db.execute("SELECT status,token FROM research_usage_operations WHERE id=?", (reservation.id,)).fetchone()
+        if not reservation.allowed or not row or row["token"] != reservation.token:
+            raise UsageBudgetExceeded("reservation_not_owned")
+        if status == "released" and row["status"] != "reserved":
+            raise UsageBudgetExceeded("dispatched_reservation_cannot_release")
+        if status == "sent" and row["status"] != "reserved":
+            raise UsageBudgetExceeded("operation_already_dispatched")
+        if row["status"] in {"completed", "failed"}:
+            return
+        db.execute("UPDATE research_usage_operations SET status=?,result=?,reason=? WHERE id=? AND token=?",
+                   (status, json.dumps({"receipt_hash": _hash(result)}) if result is not None else None,
+                    reason, reservation.id, reservation.token))
+        self._bump(db, scope)
 
     def local(self, scope, operation, step_key, outcome):
         reservation = self.reserve(scope, operation, step_key)
@@ -345,6 +358,19 @@ class UsageLedger:
         identifier = _hash([scope.thread_id, scope.research_id, operation, _hash(step_key)])
         with self.connection() as db:
             self._fence(db, scope)
+            decision = db.execute("SELECT * FROM research_tool_decisions WHERE operation_id=?", (identifier,)).fetchone()
+            if decision:
+                active_decision = _tool_decision.get()
+                if (active_decision is None or decision["owner"] != active_decision.owner
+                        or decision["run_id"] != scope.run_id or decision["state"] != "reading"):
+                    raise UsageBudgetExceeded("tool_decision_not_owned")
+                count = db.execute("SELECT count(*) FROM research_usage_attempts WHERE operation_id=? AND status!='released'",
+                                   (identifier,)).fetchone()[0]
+                if count >= active_decision.maximum:
+                    raise UsageBudgetExceeded("model_request_budget_exhausted")
+                if mode == "correction" and db.execute("""SELECT 1 FROM research_usage_attempts
+                    WHERE operation_id=? AND mode='correction' AND status!='released'""", (identifier,)).fetchone():
+                    raise UsageBudgetExceeded("correction_already_sent")
             row = db.execute("SELECT * FROM research_usage_operations WHERE id=?", (identifier,)).fetchone()
         if row is None:
             reserved = self.reserve(scope, operation, step_key)
@@ -408,7 +434,8 @@ class UsageLedger:
                 raise UsageBudgetExceeded("dispatched_request_cannot_release")
             db.execute("UPDATE research_usage_attempts SET status='released',reason=? WHERE id=?", (reason, identifier))
             prior = db.execute("SELECT status FROM research_usage_attempts WHERE operation_id=? AND status IN ('completed','failed','sent','unknown') ORDER BY ordinal DESC LIMIT 1", (row["operation_id"],)).fetchone()
-            db.execute("UPDATE research_usage_operations SET status=? WHERE id=?", (prior[0] if prior else "released", row["operation_id"]))
+            if not db.execute("SELECT 1 FROM research_tool_decisions WHERE operation_id=?", (row["operation_id"],)).fetchone():
+                db.execute("UPDATE research_usage_operations SET status=? WHERE id=?", (prior[0] if prior else "released", row["operation_id"]))
             self._bump(db, scope)
 
     def finish_attempt(self, scope, identifier, *, outcome="completed", reason=None, usage=None, actual=None, hidden_retries=False):
@@ -439,7 +466,8 @@ class UsageLedger:
                 actual_amount=?,currency=?,estimated_amount=?,rate_version=?,hidden_retries=?,settled_order=? WHERE id=?""",
                 (final, reason if row["settled_order"] is None else row["reason"], *(fields[key] for key in TOKEN_FIELDS),
                  amount, currency, estimate, rate_version, int(hidden_retries or row["hidden_retries"]), settled, identifier))
-            db.execute("UPDATE research_usage_operations SET status=? WHERE id=?", (final, row["operation_id"]))
+            if not db.execute("SELECT 1 FROM research_tool_decisions WHERE operation_id=?", (row["operation_id"],)).fetchone():
+                db.execute("UPDATE research_usage_operations SET status=? WHERE id=?", (final, row["operation_id"]))
             self._bump(db, scope)
 
     def summary(self, thread_id, research_id, run_id):
@@ -822,7 +850,10 @@ def operation_scope(operation, step_key, phase=None):
 
 @contextmanager
 def request_mode(mode):
-    token = _mode.set(mode if mode in {"native", "fallback", "correction"} else "native")
+    # A one-send correction may use a JSON compatibility reader, but it is
+    # still the correction in the same logical operation.
+    token = _mode.set("correction" if _mode.get() == "correction" else
+                      mode if mode in {"native", "fallback", "correction"} else "native")
     try:
         yield
     finally:
@@ -879,11 +910,15 @@ def mark_usage_dispatched():
 
 
 def _http_dispatch(request):
+    current = _request.get()
+    if current and not current.dispatched:
+        from deep_research.tool_calls_live import audit_dispatch
+        audit_dispatch(current, request)
     mark_usage_dispatched()
 
 
 async def _async_http_dispatch(request):
-    mark_usage_dispatched()
+    _http_dispatch(request)
 
 
 def install_sdk_dispatch_hooks(client):
@@ -952,6 +987,9 @@ def request_attempt(model=None, messages=None, *, operation="model_request", kin
     step = [scope.turn_id, scope.command_id, scope.node_id, scope.task_id,
             step_key if step_key is not None else _hash(messages)]
     observation = RequestObservation(scope)
+    observation.kind, observation.revision, observation.provider = kind, revision, provider
+    from deep_research.tool_calls_live import require_model
+    require_model(model, scope, kind, revision)
     observation.strict_dispatch = _install_model_dispatch(model)
     observation.id = scope.ledger.start_attempt(scope, operation, step, kind, revision, provider, _mode.get())
     if observation.strict_dispatch:

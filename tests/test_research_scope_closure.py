@@ -441,6 +441,10 @@ def test_h2_light_four_rounds_keep_seven_deliveries_without_fifth_or_fake_iterat
     gap = {"id": "version-exception", "kind": "condition", "object_id": "beta-desktop",
            "dimension": direction["dimensions"][1], "reason": "Beta Desktop 运行形态仍缺少版本例外的交叉核对条件"}
     findings = coverage_decision(seed, "third-decision", gaps=[gap])
+    # The actual light tool schema uses short visible material references.
+    # This scenario tests the concrete gap, not a strict excerpt proof.
+    for finding in findings:
+        finding["support"] = []
     calls = []
     for i, task in enumerate(fixture["tasks"], 1):
         args = {"research_topic": task["research_topic"], "direction_ids": [direction["id"]]}
@@ -473,3 +477,138 @@ def test_h2_light_four_rounds_keep_seven_deliveries_without_fifth_or_fake_iterat
     assert len(result["notes"]) == 7 and {row["code"] for row in result["research_errors"]} == {"coverage_gap"}
     assert result["research_stop_reason"] == "budget_exhausted"
     assert receipt_usage(journal, "thread", fixture["research_id"], "run")["budget"]["supervisor"]["used"] == 4
+
+
+@pytest.mark.parametrize("path", ["normal", "json_plan", "later_correction"])
+def test_t31_three_directions_without_optional_ids_keep_actual_worker_queries_distinct(monkeypatch, tmp_path, path):
+    import hashlib
+    from deep_research import multi_agent_supervisor as supervisor, research_agent_skills as worker, utils
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.tool_decision import ToolDecision
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope
+    from deep_research.research_events import capture_research_events
+    from deep_research.research_budget import dispatch_query
+    raw = deepcopy(confirmed_state()["scoping"])
+    titles = ["定位", "隔离", "支持范围；Beta Desktop 的独立工作区"]
+    raw["directions"] = [{"id": f"d-{i}", "title": title, "checked": True} for i, title in enumerate(titles)]
+    raw["confirmed_scope"].update(directions=titles, custom_directions=[])
+    raw["excluded"] = list(raw["confirmed_scope"]["excluded"])
+    scope = scope_snapshot(Proposal.model_validate(raw), [])
+    descriptions = ["定位", "隔离", "Beta Desktop 的独立工作区"]
+    args = [{"research_topic": "核对" + text, "dimensions": [text]} for text in descriptions]
+    good = AIMessage(content="", tool_calls=[{"id": f"original-{i}", "name": "ConductResearch", "args": value}
+                                             for i, value in enumerate(args, 1)])
+    bad = AIMessage(content="", tool_calls=[{"id": f"original-{i}", "name": "ConductResearch", "args": {"dimensions": [text]}}
+                                            for i, text in enumerate(descriptions, 1)])
+    repaired = AIMessage(content="", tool_calls=[{**call, "id": f"repair_{i}"} for i, call in enumerate(good.tool_calls, 1)])
+    received, queries = [], []
+    def worker_decide(messages):
+        if any(isinstance(message, ToolMessage) and message.name == "tavily_search" for message in messages):
+            return AIMessage(content="已取得本任务材料，结束检索。")
+        topic = next(message.content for message in messages if isinstance(message, HumanMessage))
+        return AIMessage(content="", tool_calls=[{"id": "query", "name": "tavily_search", "args": {"query": topic}}])
+    def search(names, **kwargs):
+        dispatch_query()
+        queries.extend(names)
+        url = "https://docs.example.org/" + hashlib.sha256(names[0].encode()).hexdigest()[:12]
+        return [{"results": [{"title": names[0], "url": url, "content": "已确认本任务对象的必要条件。"}]}]
+    async def investigate(inputs):
+        received.append(inputs)
+        return await worker.researcher_agent_skills.ainvoke(inputs)
+    monkeypatch.setattr(worker, "model_with_tools", SimpleNamespace(invoke=worker_decide))
+    monkeypatch.setattr(worker, "compress_model", SimpleNamespace(invoke=lambda _: AIMessage(content="本任务条件已确认 [1]。")))
+    monkeypatch.setattr(utils, "tavily_search_multiple", search)
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=investigate))
+    state = {"research_id": scope["research_id"], "turn_id": "turn", "research_iterations": 1,
+        "research_constraints": {"accepted_scope": scope, "required_skills": [], "allowed_source_urls": None},
+        "effective_config": {"report_policy_version": 2, "research_budget": profile_snapshot("standard")},
+        "coverage_requirements": scope["directions"], "user_requirements": "分别核对三个方向", "sources": []}
+    journal = SubmissionJournal(tmp_path / "distinct.sqlite3")
+    messages = [HumanMessage(content="分别核对三个已确认方向")]
+    async def run():
+        with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id="run"):
+            decision = ToolDecision("SUPERVISOR", "supervisor_decision", "scope-input", messages)
+            planner = AsyncMock(side_effect=[good] if path == "normal" else [AIMessage(content="no plan")] if path == "json_plan" else [bad, repaired])
+            if path == "json_plan":
+                monkeypatch.setattr(supervisor, "current_tasks", lambda: True)
+                monkeypatch.setattr(supervisor, "invoke_with_structured_output_fallback",
+                    lambda model, schema, prompt, **kwargs: schema.model_validate({"delegations": args}))
+            else:
+                monkeypatch.setattr(supervisor, "current_tasks", lambda: None)
+            with decision:
+                response = await supervisor.validate_supervisor_decision(state, SimpleNamespace(ainvoke=planner), messages, decision,
+                                                                        first=path != "later_correction")
+            batch, admitted, rejected = supervisor.admitted_delegations(state, ToolBatch(response.tool_calls), 1, None)
+            assert len(admitted) == 3 and not rejected
+            with capture_research_events(scope["research_id"], "turn") as events:
+                results = await asyncio.gather(*(supervisor.execute_research(state, call, None) for call in admitted))
+            assert all(status == "completed" for status, _ in results)
+            return events
+    events = asyncio.run(run())
+    topics = [inputs["research_topic"] for inputs in received]
+    assert len(set(topics)) == len(set(queries)) == 3
+    assert "定位" in topics[0] and "隔离" not in topics[0]
+    assert "隔离" in topics[1] and "定位" not in topics[1]
+    assert "Beta Desktop" in topics[2] and "独立工作区" in topics[2] and "Alpha" not in topics[2]
+    assert received[2]["budget_context"]["object_ids"] == ["beta-desktop"]
+    assert len({event["task_id"] for event in events}) == 3
+
+
+@pytest.mark.parametrize("expression", ["topic", "dimensions", "id", "both"])
+@pytest.mark.parametrize("layout", ["legacy", "one-group", "three-groups", "reordered"])
+def test_t35_t36_merged_proposal_keeps_three_actual_worker_objectives(monkeypatch, tmp_path, expression, layout):
+    """Before refactoring: ID-only loses focus at execution; dimensions rejects two."""
+    import hashlib
+    from deep_research import multi_agent_supervisor as supervisor, research_agent_skills as worker, utils
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.research_tasks import ResearchTasks
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope
+    from tests.question_plan_fixtures import QUESTION_TEXTS, checked_proposal, confirm, delegations, question_proposal
+
+    state, _ = confirm(checked_proposal() if layout == "legacy" else question_proposal(layout))
+    calls = delegations(state, expression)
+    received, queries = {}, []
+    def decide(messages):
+        if any(isinstance(m, ToolMessage) and m.name == "tavily_search" for m in messages):
+            return AIMessage(content="已取得本任务资料，结束。")
+        objective = next(m.content for m in messages if isinstance(m, HumanMessage))
+        from deep_research.research_events import current_research_task_id
+        received[current_research_task_id()] = objective
+        return AIMessage(content="", tool_calls=[{"id": "search", "name": "tavily_search", "args": {"query": objective}}])
+    def search(names, **kwargs):
+        from deep_research.research_budget import dispatch_query
+        dispatch_query()
+        queries.extend(names)
+        return [{"results": [{"title": names[0],
+            "url": "https://alpha.example.org/" + hashlib.sha256(names[0].encode()).hexdigest()[:12],
+            "content": names[0] + "。本页只支持本任务的取证重点。"}]}]
+    monkeypatch.setattr(worker, "model_with_tools", SimpleNamespace(invoke=decide))
+    monkeypatch.setattr(worker, "compress_model", SimpleNamespace(invoke=lambda _: AIMessage(content="本任务已查明 [1]。")))
+    monkeypatch.setattr(utils, "tavily_search_multiple", search)
+    monkeypatch.setattr(supervisor, "researcher_agent", worker.researcher_agent_skills)
+    monkeypatch.setattr(supervisor, "background_workers_enabled", lambda: False)
+    journal = SubmissionJournal(tmp_path / "question-counterexample.sqlite3")
+    record = journal.reserve("thread", state["turn_id"], {"research_id": state["research_id"],
+        "text": "合成确认", "expected_turn_id": None}, state["effective_config"])
+    tasks = ResearchTasks(journal, "thread", record, state)
+    with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id=record["attempts"][-1]["run_id"]):
+        batch, admitted, rejected = supervisor.admitted_delegations(state, ToolBatch(calls), 1, tasks)
+        assert len(admitted) == 3 and rejected == [], rejected
+        response = AIMessage(content="", tool_calls=batch.calls)
+        tasks.save_decision(1, response, admitted)
+        results = asyncio.run(_execute_counterexample(supervisor, state, admitted, tasks))
+    assert [status for status, _ in results] == ["completed"] * 3
+    topics = [received[tasks.task_id(1, call["id"])] for call in admitted]
+    assert topics == [call["args"]["research_topic"] for call in admitted]
+    assert len(set(topics)) == len(set(queries)) == 3, topics
+    for index, topic in enumerate(topics):
+        assert "核对" + QUESTION_TEXTS[index] in topic
+    records = tasks.records()
+    assert len(records) == 3 and all(row["status"] == "completed" for row in records)
+    assert len({row["result"]["sources"][0]["url"] for row in records}) == 3
+
+
+async def _execute_counterexample(supervisor, state, calls, tasks):
+    return await asyncio.gather(*(supervisor.execute_research(state, call, tasks) for call in calls))

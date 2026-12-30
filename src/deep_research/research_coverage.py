@@ -390,11 +390,17 @@ def visible_materials(state):
         duplicate = identity in unique
         row = unique.setdefault(identity, {"id": identity, "url": ref["url"], "title": record.get("title", "")[:160],
                                             "text": excerpt, "reference": ref, "task_ids": []})
+        if scope.get("schema_revision") == 3:
+            row["question_ids"] = sorted(set(row.get("question_ids", [])) | set(task.get("question_ids", []) if task else []))
         if task and task.get("task_id") and task["task_id"] not in row["task_ids"]:
             row["task_ids"].append(task["task_id"])
-        if duplicate:
+        if duplicate and scope.get("schema_revision") != 3:
             continue
-        for key in applicable or [None]:
+        grouping = (["object:" + (identity or "") + "|question:" + key
+                     for key in (task.get("question_ids", []) if task else [])
+                     for identity in ([value for value in applicable if value in task.get("object_ids", [])] or [None])]
+                    if scope.get("schema_revision") == 3 else applicable or [None])
+        for key in grouping:
             groups[key].append((min(candidates)[0], row["url"], row["reference"]["body_sha256"], row))
     from deep_research.research_budget import policy_for
     policy = policy_for(state)
@@ -488,7 +494,8 @@ def _bind_visible_findings(state, findings, requirements):
                             or not isinstance(gap.get("dimension"), str)
                             or (gap.get("object_id"), gap.get("dimension")) not in _required_pairs(requirement)
                             or _reference(material["reference"], gap.get("object_id"), objects, archives, excluded,
-                                          scope.get("excluded_objects", [])) is None):
+                                          scope.get("excluded_objects", []), question_id=value.get("direction_id")
+                                          if scope.get("schema_revision") == 3 else None) is None):
                         continue
                     text = material["title"] + "\n" + material["text"]
                     role_content = {"capability_table": r"能力表|capability table|\|.*\|",
@@ -556,7 +563,7 @@ def _directory(record):
     return not re.sub(r"[\s\-*|#>\d.)]+", "", remainder)
 
 
-def _reference(ref, object_id, objects, archives, excluded, excluded_names=()):
+def _reference(ref, object_id, objects, archives, excluded, excluded_names=(), *, question_id=None):
     url = normalized_url(ref.get("url", "")) if isinstance(ref.get("url"), str) else None
     start, end = ref.get("start"), ref.get("end")
     if (not url or type(start) is not int or type(end) is not int or start >= end
@@ -564,6 +571,9 @@ def _reference(ref, object_id, objects, archives, excluded, excluded_names=()):
             or not isinstance(ref.get("text_sha256"), str) or not re.fullmatch(r"[a-f0-9]{64}", ref["text_sha256"])):
         return None
     for record, task in archives:
+        if question_id is not None and (not task or question_id not in task.get("question_ids", [])
+                                       or (object_id is not None and object_id not in task.get("object_ids", []))):
+            continue
         if (normalized_url(record["url"]) != url or record["body_sha256"] != ref["body_sha256"]
                 or not record["start"] <= start < end <= record["end"] or _directory(record)):
             continue
@@ -619,7 +629,7 @@ def _support_identity(item):
 
 
 def _evaluate(observation, pairs, objects, archives, excluded, materials, *, require_observed=False,
-              excluded_names=()):
+              excluded_names=(), question_id=None):
     support, invalid = [], bool(observation["invalid_reasons"])
     if any(url not in materials for url in observation["source_urls"]):
         invalid = True
@@ -631,7 +641,7 @@ def _evaluate(observation, pairs, objects, archives, excluded, materials, *, req
                 or _UNKNOWN.search(item["judgment"]) or not item["evidence"]):
             invalid = True
             continue
-        references = [_reference(ref, item["object_id"], objects, archives, excluded, excluded_names)
+        references = [_reference(ref, item["object_id"], objects, archives, excluded, excluded_names, question_id=question_id)
                       for ref in item["evidence"]]
         if any(ref is None for ref in references):
             invalid = True
@@ -917,7 +927,8 @@ def rebuild_coverage(state, findings, requirements, required_pages):
             continue
         evaluated = _evaluate(observation, _required_pairs(by_requirement[observation["direction_id"]]),
                               objects, archives, excluded, materials,
-                              excluded_names=(scope or {}).get("excluded_objects", []))
+                              excluded_names=(scope or {}).get("excluded_objects", []),
+                              question_id=observation["direction_id"] if (scope or {}).get("schema_revision") == 3 else None)
         # Freeze whether the evidence was actually available at this decision.
         # A later capture or duplicate delivery cannot validate a premature
         # judgment; a later independent decision may assess the new material.
@@ -939,7 +950,8 @@ def rebuild_coverage(state, findings, requirements, required_pages):
     for requirement in requirements:
         pairs = _required_pairs(requirement)
         evaluated = [_evaluate(row, pairs, objects, archives, excluded, materials, require_observed=True,
-                               excluded_names=(scope or {}).get("excluded_objects", []))
+                               excluded_names=(scope or {}).get("excluded_objects", []),
+                               question_id=requirement["id"] if (scope or {}).get("schema_revision") == 3 else None)
                      for row in observations if row["direction_id"] == requirement["id"]]
         necessity_text = None
         if (state.get("effective_config") or {}).get("report_policy_version") == 2:

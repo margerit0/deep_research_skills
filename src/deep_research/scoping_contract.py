@@ -5,7 +5,7 @@ import re
 from typing import Annotated, Literal, Self
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, StringConstraints, field_validator, model_validator
 
 from deep_research.research_requirements import normalized_url
 
@@ -140,6 +140,7 @@ class ConfirmedScope(Strict):
 
 
 class Proposal(Versioned):
+    _question_map: dict | None = PrivateAttr(default=None)
     research_id: Identity
     proposal_turn_id: Identity
     status: Literal["needs_input", "ready", "confirmed"]

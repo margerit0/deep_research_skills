@@ -46,6 +46,12 @@ npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --gre
 
 S 的真实本地后端到浏览器串联继续使用工作台契约 1B 专用隔离入口，运行 `npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --grep gaps --output=test-results/gaps-native --reporter=list`。该组从浏览器确认新范围，经真实结算、父图和 GET 到一次显式修订、不同稿复查或同稿跳过、默认稿保护及重启回读。模型、搜索、页面均为可计数的本地替身；不将合成数据或结构校验称作真实供应商验收。
 
+主管及研究员每轮工具校验、一次有界纠正与决策事务的定向入口为 [test_agent_tool_calls.py](../tests/test_agent_tool_calls.py)、[test_tool_call_workers.py](../tests/test_tool_call_workers.py) 和 [test_tool_decision_recovery.py](../tests/test_tool_decision_recovery.py)。`submission-api.spec.ts` 的 `tool calls native:` 三项通过原隔离服务核对 T26/T32/S13 的确认、原任务恢复、完整初稿、一次轻量审阅与刷新回读；可执行 `npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --retries=0 --grep=tool.calls.native:`。普通测试保持零真实外发。
+
+独立的 [deepseek-tool-calls-live.spec.ts](../frontend/tests/deepseek-tool-calls-live.spec.ts) 仅在显式授权及两个真实开关同时启用时执行一次公开研究，未启用时跳过。启动和费用边界见 [维护手册](../docs/maintenance.md#唯一一次真实工具调用专项)，无外发误配守卫见 [test_tool_calls_live_guard.py](../tests/test_tool_calls_live_guard.py) 与 [deepseek-tool-calls-guard.spec.ts](../frontend/tests/deepseek-tool-calls-guard.spec.ts)。合成异常覆盖与真实调用结果必须分别记录，跳过、受限和失败不记为真实验收通过。
+
+独立问题、稳定准入计划与按问题取证的定向入口包括 [test_scoping_contract.py](../tests/test_scoping_contract.py)、[test_scoping_service.py](../tests/test_scoping_service.py)、[test_research_scope_closure.py](../tests/test_research_scope_closure.py)、[test_tool_decision_recovery.py](../tests/test_tool_decision_recovery.py) 和 [test_research_coverage.py](../tests/test_research_coverage.py)。原生 `question plans native:` 比较两份等义分组的实际研究员消息、查询、来源、正文、同稿审阅及重启，使用原隔离入口运行 `npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --retries=0 --grep='question plans native:'`。修复前反例、首次真实失败和新授权实跑分别留证。
+
 ## 如何使用原有文档
 
 - [工作台接口](../frontend/docs/backend-contract.md)保留请求、回执、事件字段和原生测试步骤。[流程契约](../docs/graph-canvas-editor-contract.md)保留节点目录、约束、错误码和事务细节，[JSON Schema](../docs/contracts/workflow-v1.schema.json)由契约代码生成。

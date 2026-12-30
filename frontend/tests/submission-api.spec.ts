@@ -74,6 +74,7 @@ async function fixture(
   scope = false,
   stabilize?: 'H3' | 'H4',
   gaps?: 'tools' | 'venues',
+  toolCalls?: 'T26' | 'T32' | 'S13' | 'questions-one-group' | 'questions-three-groups',
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
@@ -83,6 +84,7 @@ async function fixture(
   await writeFile(join(directory, 'fixture-owner'), id)
   if (stabilize) await writeFile(join(directory, 'stabilize-fixture'), stabilize)
   if (gaps) await writeFile(join(directory, 'gaps-fixture'), gaps)
+  if (toolCalls) await writeFile(join(directory, 'tool-calls-fixture'), toolCalls)
   if (/^(1B native:|configuration native:|report native:)/.test(info.title)) {
     await writeFile(join(directory, 'legacy-report-policy'), '1')
   }
@@ -375,6 +377,215 @@ async function assertBrowserSubmissionAccepted(request: BrowserRequest) {
   })
 }
 
+function questionTrace(inspection: any, scope: any, expected: string[]) {
+  const questions = new Map<string, any>(scope.questions.map((row: any) => [row.id, row]))
+  if (JSON.stringify([...questions.values()].map(row => row.text).sort()) !== JSON.stringify([...expected].sort()))
+    throw new Error('confirmed_question_missing')
+  const result = inspection.tasks.map((task: any) => {
+    const worker = inspection.inputs.filter((row: any) => row.kind === 'researcher' && row.task_id === task.id)
+    if (worker.length !== 1 || task.topic !== task.plan.objective || worker[0].objective !== task.plan.objective
+      || worker[0].messages.find((row: any) => row.type === 'human')?.content !== task.plan.objective)
+      throw new Error('actual_worker_objective_changed')
+    const queries = inspection.inputs.filter((row: any) => row.kind === 'query' && row.task_id === task.id)
+    if (!queries.length || queries.some((row: any) => !row.query.startsWith(task.plan.objective)))
+      throw new Error('actual_query_objective_changed')
+    const produced = new Set(queries.flatMap((row: any) => row.sources))
+    if (task.result.sources.some((row: any) => !produced.has(row.url))) throw new Error('source_task_membership_changed')
+    return { objective: task.plan.objective,
+      questions: task.plan.question_ids.map((id: string) => { if (!questions.has(id)) throw new Error('task_question_unknown'); return questions.get(id).text }).sort(),
+      objects: task.plan.delegation.object_ids,
+      queries: queries.map((row: any) => row.query).sort(), sources: [...produced].sort() }
+  }).sort((a: any, b: any) => a.objective.localeCompare(b.objective))
+  for (const question of questions.values()) {
+    if (!result.some((row: any) => row.questions.includes(question.text))) throw new Error('question_has_no_actual_work')
+    for (const kind of ['writing', 'review'])
+      if (!inspection.inputs.some((row: any) => row.kind === kind && row.messages.join('\n').includes(question.text)))
+        throw new Error('report_question_range_changed')
+  }
+  return result
+}
+
+test('question plans native: equivalent groups preserve actual targets, citations and restart', async ({ page }, info) => {
+  test.setTimeout(480000)
+  const expected = ['运行状态', '接口兼容性', '适用限制']
+  const traces: any[] = []
+  const observations: any[] = []
+  for (const layout of ['questions-one-group', 'questions-three-groups'] as const) {
+    const f = await fixture(page.request, info, false, false, false, false, undefined, true, undefined, undefined, layout)
+    const posts: string[] = []
+    const capture = (request: BrowserRequest) => {
+      if (request.method() === 'POST' && /\/(submissions|recoveries|runs)(\/|$)/.test(new URL(request.url()).pathname)) posts.push(request.url())
+    }
+    page.on('request', capture)
+    try {
+      await f.pause('tool-call-review')
+      await page.goto('/')
+      await page.evaluate(() => localStorage.clear())
+      await page.reload()
+      await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('比较 Alpha 与 Beta Desktop，分别核对运行状态、接口兼容性和适用限制。仅使用所选对象的官方资料。')
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      const card = page.getByRole('region', { name: '研究范围提案' })
+      await expect(card.getByRole('button', { name: '确认并开始研究' })).toBeEnabled({ timeout: 45000 })
+      for (const question of expected) await expect(card.getByRole('checkbox', { name: question, exact: true })).toBeChecked()
+      const sent = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/submissions/'))
+      await card.getByRole('button', { name: '确认并开始研究' }).click()
+      const confirmed = await sent
+      await assertBrowserSubmissionAccepted(confirmed)
+      const path = new URL(confirmed.url()).pathname.replace(/^\/api/, '')
+      await f.entered('tool-call-review', 60000)
+      const delivered = await (await f.get(`${path}?report_policy_version=2`)).json()
+      expect(delivered.report_versions[0].complete).toBe(true)
+      await expect(page.getByTestId('live-report').last()).toContainText('报告已生成')
+      await f.release('tool-call-review')
+      const final = await f.completed(path)
+      const state = (await (await f.get(`/threads/${final.thread_id}/state`)).json()).values
+      expect(state.research_status).toBe('succeeded')
+      expect(state.research_phase).toBe('complete')
+      const scope = state.research_constraints.accepted_scope
+      expect(scope.schema_revision).toBe(3)
+      const inspectionPath = `/atlas-tool-call/inspection?thread_id=${final.thread_id}&research_id=${final.research_id}`
+      const inspection = await (await f.get(inspectionPath)).json()
+      const trace = questionTrace(inspection, scope, expected)
+      traces.push(trace)
+      const tampered = structuredClone(inspection)
+      tampered.tasks[0].plan.objective = '改成另一个目标'
+      expect(() => questionTrace(tampered, scope, expected)).toThrow('actual_worker_objective_changed')
+      expect(() => questionTrace(inspection, { ...scope, questions: scope.questions.slice(1) }, expected)).toThrow('confirmed_question_missing')
+      expect(inspection.rounds).toHaveLength(2)
+      expect(inspection.rounds[0].decision.response_metadata.atlas_task_plans).toBeTruthy()
+      const version = final.report_versions![0]
+      expect(final.report_versions).toHaveLength(1)
+      const review = (version as any).report_review_summary ?? (version as any).review?.report_review_summary
+      expect(review).toMatchObject({ status: 'completed', report_sha256: version.report_sha256 })
+      for (const question of expected) expect(version.text).toContain(question)
+      expect(posts).toHaveLength(2)
+      const before = { calls: await f.counts(), runs: await f.runs(final.thread_id), posts: posts.length, report: version.report_sha256, review }
+      await page.reload()
+      await expect(page.getByTestId('live-report').last()).toContainText('报告已生成', { timeout: 30000 })
+      expect(await f.counts()).toEqual(before.calls)
+      expect(await f.runs(final.thread_id)).toEqual(before.runs)
+      expect(posts).toHaveLength(before.posts)
+      await f.stop()
+      await f.start()
+      const reread = await f.completed(path)
+      const restarted = await (await f.get(inspectionPath)).json()
+      expect(questionTrace(restarted, scope, expected)).toEqual(trace)
+      expect(reread.report_versions?.[0].report_sha256).toBe(before.report)
+      expect(await f.counts()).toEqual(before.calls)
+      observations.push({ layout, scope, trace, counts: before.calls, report: before.report, review })
+      await writeFile(info.outputPath('question-plan-observations.json'), JSON.stringify(observations, null, 2))
+    } finally {
+      page.off('request', capture)
+      await f.finish()
+    }
+  }
+  expect(traces[1]).toEqual(traces[0])
+  expect(observations[1].counts).toEqual(observations[0].counts)
+})
+
+for (const scenario of ['T26', 'T32', 'S13'] as const) {
+  test(`tool calls native: ${scenario} preserves forty sources, delivery and restart`, async ({ page }, info) => {
+    test.setTimeout(240000)
+    const f = await fixture(page.request, info, false, false, false, false, undefined, true, undefined, undefined, scenario)
+    const posts: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && /\/(submissions|recoveries|runs)(\/|$)/.test(new URL(request.url()).pathname)) posts.push(request.url())
+    })
+    try {
+      await f.pause('tool-call-review')
+      await page.goto('/')
+      await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('分别核对定位、隔离和支持范围，保留已完成的研究成果。')
+      await page.getByRole('button', { name: '发送消息', exact: true }).click()
+      const proposal = page.getByRole('region', { name: '研究范围提案' })
+      await expect(proposal.getByRole('button', { name: '确认并开始研究', exact: true })).toBeEnabled({ timeout: 30000 })
+      const confirmation = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/submissions/'))
+      await proposal.getByRole('button', { name: '确认并开始研究', exact: true }).click()
+      const sent = await confirmation
+      await assertBrowserSubmissionAccepted(sent)
+      const path = new URL(sent.url()).pathname.replace(/^\/api/, '')
+      if (scenario === 'S13') {
+        await expect.poll(async () => {
+          try {
+            return (await (await f.get(path)).json()).status
+          } catch (error) {
+            if (error instanceof Error && error.message.includes('apiRequestContext.get: Timeout')) return 'waiting_for_read'
+            throw error
+          }
+        }, { timeout: 45000 }).toBe('interrupted')
+        const crashed = await (await f.get(path)).json()
+        expect(crashed.supervisor_decision_status.reason).toBe('supervisor_decision_not_saved')
+        expect(crashed.recovery.allowed).toBe(false)
+        expect(crashed.recovery.reason).toBe('restart_required')
+        expect(crashed.usage_summary.budget.supervisor.remaining).toBe(2)
+        await f.stop()
+        await f.start()
+        await page.reload()
+        await expect(page.getByTestId('execution-recovery-note')).toContainText('主管决定未保存', { timeout: 25000 })
+        const readable = await (await f.get(path)).json()
+        expect(readable.recovery).toMatchObject({ allowed: true, reason: 'resume_saved_research_material' })
+        const before = await f.counts()
+        const recovery = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/recoveries/'), { timeout: 30000 })
+        await page.getByRole('button', { name: '从检查点继续', exact: true }).click()
+        await assertBrowserRecovery(await recovery)
+        await f.entered('tool-call-review', 45000)
+        const after = await f.counts()
+        expect(after.supervisor).toBe(before.supervisor)
+        expect(after.researcher).toBe(before.researcher)
+        expect(after.search).toBe(before.search)
+        expect(after.compression).toBe(before.compression)
+      } else await f.entered('tool-call-review', 45000)
+      const delivered = await (await f.get(`${path}?report_policy_version=2`)).json()
+      expect(delivered.report_versions).toHaveLength(1)
+      expect(delivered.report_versions[0].text.trim()).not.toBe('')
+      expect(delivered.tasks).toHaveLength(3)
+      expect(delivered.tasks.every((task: any) => task.status === 'completed' && task.note)).toBe(true)
+      expect(new Set(delivered.tasks.flatMap((task: any) => task.sources.map((source: any) => source.url))).size).toBe(40)
+      await expect(page.getByTestId('live-report')).toContainText('报告已生成', { timeout: 25000 })
+      await f.release('tool-call-review')
+      const completed = await f.completed(path)
+      const state = (await (await f.get(`/threads/${completed.thread_id}/state`)).json()).values
+      expect(state.research_status).toBe('succeeded')
+      expect(state.research_phase).toBe('complete')
+      expect(state.notes).toHaveLength(3)
+      expect(state.sources).toHaveLength(40)
+      expect(completed.report_versions).toHaveLength(1)
+      const version = completed.report_versions![0]
+      const review = version.report_review_summary ?? (version.review && 'report_review_summary' in version.review
+        ? version.review.report_review_summary : undefined)
+      expect(review).toMatchObject({ status: 'completed', report_sha256: version.report_sha256 })
+      expect(await f.counts()).toMatchObject({ supervisor: scenario === 'S13' ? 2 : 3,
+        researcher: 6, compression: 3, search: 15, writer: 1, 'light-review': 1 })
+      const before = { calls: await f.counts(), runs: await f.runs(completed.thread_id), posts: posts.length,
+        report: version.report_sha256, review }
+      await page.reload()
+      await expect(page.getByTestId('live-report')).toContainText('报告已生成', { timeout: 25000 })
+      const reread = await f.completed(path)
+      expect(reread.report_versions?.[0].report_sha256).toBe(before.report)
+      const rereadVersion = reread.report_versions?.[0]
+      expect(rereadVersion?.report_review_summary ?? (rereadVersion?.review && 'report_review_summary' in rereadVersion.review
+        ? rereadVersion.review.report_review_summary : undefined)).toEqual(review)
+      expect(await f.counts()).toEqual(before.calls)
+      expect(await f.runs(completed.thread_id)).toEqual(before.runs)
+      expect(posts).toHaveLength(before.posts)
+      await f.stop()
+      await f.start()
+      const restarted = await f.completed(path)
+      expect(restarted.report_versions?.[0].report_sha256).toBe(before.report)
+      expect(await f.counts()).toEqual(before.calls)
+      await info.attach('tool-calls-native-result', { contentType: 'application/json',
+        body: JSON.stringify({ scenario, counters: before.calls, sourceCount: state.sources.length,
+          notes: state.notes.length, researchStatus: state.research_status, report: before.report, review,
+          modelAndSearchSubstitutes: true, realExternalRequests: 0 }) })
+    } finally { await f.finish() }
+  })
+}
+
+async function assertBrowserRecovery(request: BrowserRequest) {
+  const response = await request.response()
+  expect(response?.ok()).toBe(true)
+  expect((await response!.json()).attempts.at(-1).kind).toBe('resume')
+}
+
 async function stabilizeCache(page: Page): Promise<LiveThread> {
   return page.evaluate(async () => {
     const path = '/src/data/workspaceStorage.ts'
@@ -522,6 +733,7 @@ for (const scenario of [
       expect(businessPosts).toHaveLength(postsBeforeRead)
 
       await f.pause('gaps-write')
+      if (scenario.outcome === 'clean') await f.pause('gaps-recheck')
       const recoveryPost = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/recoveries/'), { timeout: 30000 })
       await page.getByRole('button', { name: '修订报告', exact: true }).click()
       const sent = await recoveryPost
@@ -534,6 +746,19 @@ for (const scenario of [
       expect(repeated.ok()).toBe(true)
       expect(await f.counts()).toEqual(countsDuringWrite)
       await f.release('gaps-write')
+      if (scenario.outcome === 'clean') {
+        await f.entered('gaps-recheck')
+        // Select the parent manuscript while both versions are readable and
+        // the revision review has yet to promote the server default.
+        await report.getByLabel('阅读报告版本').selectOption(parentHash)
+        await expect.poll(async () => (await stabilizeCache(page)).researches.at(-1)?.selectedReportSource,
+          { timeout: 20000 }).toBe('user')
+        const selected = (await stabilizeCache(page)).researches.at(-1)!
+        expect(selected.selectedReportSha256).toBe(parentHash)
+        observations.explicitSelection = { reportSha256: selected.selectedReportSha256,
+          source: selected.selectedReportSource, reviewPending: true }
+        await f.release('gaps-recheck')
+      }
       await f.completed(path)
       const result = await read()
       const after = await f.counts()
@@ -579,8 +804,8 @@ for (const scenario of [
         } else {
           expect(result.report_selection?.preferred_report_sha256).toBe(revised.report_sha256)
           expect(revised.report_review_summary?.issues).toEqual([])
-          // A successful promotion changes the server default while retaining
-          // the manuscript the reader selected before this explicit revision.
+          // A successful promotion retains the manuscript explicitly selected
+          // by the reader before the revision review completed.
           await expect(report.getByLabel('阅读报告版本')).toHaveValue(parentHash, { timeout: 20000 })
           await report.getByLabel('阅读报告版本').selectOption(revised.report_sha256)
           await expect(report.getByLabel('阅读报告版本')).toHaveValue(revised.report_sha256)
@@ -1110,6 +1335,8 @@ test('native proposal reconciles a stale tab without replaying confirmation', as
     await expect(confirm).toBeEnabled({ timeout: 30000 })
     const live = await cache(page)
     const run = live.researches[0]
+    const architecture = run.turns[0].proposal?.directions.find(row => row.title === '底层架构')?.id
+    expect(architecture).toBeTruthy()
     const path = '/atlas/threads/' + live.threadId + '/submissions/' + crypto.randomUUID()
     expect(
       (
@@ -1123,7 +1350,7 @@ test('native proposal reconciles a stale tab without replaying confirmation', as
             base_turn_id: run.turns[0].id,
             selection: {
               objects: { left: 'cc', right: 'a' },
-              direction_ids: ['architecture'],
+              direction_ids: [architecture!],
               custom_directions: [],
             },
           },

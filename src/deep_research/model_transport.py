@@ -34,6 +34,10 @@ class IncompleteModelStream(ValueError):
     """The provider closed its stream without completing a model response."""
 
 
+class StoppedModelResponse(ValueError):
+    """A complete provider response explicitly stopped without a usable result."""
+
+
 class RepeatedModelReasoning(IncompleteModelStream):
     """A reasoning summary is repeating before the model emits text."""
 
@@ -145,7 +149,7 @@ def is_compatible_model(model):
     return isinstance(model, ChatOpenAI)
 
 
-def complete_research_message(model, response):
+def complete_research_message(model, response, *, tool_decision=False):
     if not is_compatible_model(model):
         return response
     metadata = response.response_metadata
@@ -153,10 +157,12 @@ def complete_research_message(model, response):
         metadata.get("status") == "incomplete" and
         (metadata.get("incomplete_details") or {}).get("reason") in {"max_output_tokens", "content_filter"}
     ):
-        raise ValueError("Research response stopped by an output constraint")
+        raise StoppedModelResponse("Research response stopped by an output constraint")
     complete = (metadata.get("status") == "completed" if is_responses_model(model)
                 else metadata.get("finish_reason") in {"stop", "tool_calls", "function_call"})
-    if not complete or response.invalid_tool_calls:
+    if metadata.get("status") in {"failed", "cancelled"} or response.additional_kwargs.get("refusal"):
+        raise StoppedModelResponse("Research response was refused or cancelled")
+    if not complete or (response.invalid_tool_calls and not tool_decision):
         raise IncompleteModelStream("Incomplete buffered research response")
     return response
 
@@ -177,6 +183,16 @@ def retryable_model_read(exc):
             exc.status_code in {408, 409, 429} or 500 <= exc.status_code < 600
         )
     return isinstance(exc, APIError) and isinstance(code, str) and code in TRANSIENT_STREAM_ERROR_CODES
+
+
+def tool_correction_failure(exc):
+    """Only known read failures can end a correction with retained actions."""
+    from deep_research.structured_output_fallback import StructuredOutputStreamError
+    from deep_research.usage_accounting import UsageBudgetExceeded
+    if isinstance(exc, UsageBudgetExceeded):
+        return exc.reason in {"model_request_budget_exhausted", "correction_already_sent"}
+    return (isinstance(exc, (StoppedModelResponse, StructuredOutputStreamError, APIError))
+            or retryable_model_read(exc))
 
 
 def grok_retry_options(*, retryable=retryable_model_read):
@@ -240,6 +256,26 @@ def single_request_model(model, *, application_retries=True):
     return model
 
 
+def tool_read_attempts(model):
+    """Keep non-compatible providers' original application retry allowance."""
+    from langchain_core.runnables.retry import RunnableRetry
+    while isinstance(model, RunnableBindingBase):
+        if isinstance(model, RunnableRetry):
+            return min(RESEARCH_READ_ATTEMPTS, model.max_attempt_number)
+        model = model.bound
+    return RESEARCH_READ_ATTEMPTS if is_compatible_model(model) else 1
+
+
+def can_limit_tool_correction(model):
+    """Do not buy a correction through an SDK whose retries cannot be fenced."""
+    while isinstance(model, RunnableBindingBase):
+        model = model.bound
+    if is_compatible_model(model):
+        return True
+    retries = getattr(model, "max_retries", 0)
+    return type(retries) is int and retries == 0
+
+
 def invoke_measured(model, messages, **options):
     model = single_request_model(model)
     with request_attempt(model, messages) as usage:
@@ -265,6 +301,21 @@ async def ainvoke_measured(model, messages, **options):
 
 
 def invoke_with_stream_retry(model, messages, *, compression=False):
+    from deep_research.usage_accounting import _tool_decision, _mode
+    decision = _tool_decision.get()
+    if decision is not None:
+        original_allowance = tool_read_attempts(model)
+        model = single_request_model(model, application_retries=False)
+        maximum = 1 if _mode.get() == "correction" else min(decision.remaining, original_allowance)
+        if maximum < 1:
+            from deep_research.usage_accounting import UsageBudgetExceeded
+            raise UsageBudgetExceeded("model_request_budget_exhausted")
+        status = CallStatus("model", maximum)
+        def read_decision():
+            decision.before_attempt()
+            with status.reading():
+                return complete_research_message(model, invoke_measured(model, messages, **streaming_options(model)), tool_decision=True)
+        return Retrying(**research_retry_options(maximum), before_sleep=status.before_sleep)(read_decision)
     from langchain_core.runnables.retry import RunnableRetry
     if isinstance(model, RunnableRetry) and usage_enabled():
         status = CallStatus("model", model.max_attempt_number)
@@ -347,6 +398,21 @@ async def ainvoke_compression(model, messages):
 
 async def ainvoke_with_stream_retry(model, messages, *, before_attempt=None, max_attempts=None, operation=None):
     """Retry a buffered response before any tools or audit actions are dispatched."""
+    from deep_research.usage_accounting import _tool_decision, _mode
+    decision = _tool_decision.get()
+    if decision is not None:
+        original_allowance = tool_read_attempts(model)
+        model = single_request_model(model, application_retries=False)
+        maximum = 1 if _mode.get() == "correction" else min(decision.remaining, original_allowance)
+        if maximum < 1:
+            from deep_research.usage_accounting import UsageBudgetExceeded
+            raise UsageBudgetExceeded("model_request_budget_exhausted")
+        status = CallStatus("model", maximum)
+        async def read_decision():
+            decision.before_attempt()
+            with status.reading():
+                return complete_research_message(model, await ainvoke_measured(model, messages, **streaming_options(model)), tool_decision=True)
+        return await AsyncRetrying(**research_retry_options(maximum), before_sleep=status.before_sleep)(read_decision)
     from langchain_core.runnables.retry import RunnableRetry
     if isinstance(model, RunnableRetry) and usage_enabled():
         max_attempts = min(max_attempts, model.max_attempt_number) if max_attempts is not None else model.max_attempt_number

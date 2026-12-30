@@ -141,6 +141,11 @@ _SCOPING_CORRECTION_RULES = {
     "Repeated query": ("queries", "只使用尚未执行的新查询，不重复已成功的搜索"),
     "Comparison needs context": ("action", "比较对象尚未明确，改用 lookup，结合另一对象或领域生成新的公开关键词，不重复孤立名称查询；已有充分依据时直接 ready 并提供对象和来源"),
     "Missing comparison objects": ("objects", "分别列出比较双方，保留有来源的对象，无法核实的对象使用 needs_input、missing、selected=null 和空 candidates，不得虚构候选"),
+    "Missing independent questions": ("questions", "在本次原决策中列出可独立选择的问题，保留原始需求、适用对象与限定；不能可靠拆分时保留完整问题并说明可编辑范围"),
+    "Invalid question requirement": ("questions.user_requirement", "逐字引用原始需求中对应的短语，并填写其有效 requirement_index，不得引用模型补充内容"),
+    "Invalid question objects": ("questions.object_ids", "只引用本提案已经选择的候选 ID；必要条件只绑定明确适用的对象"),
+    "Missing question objects": ("questions.object_ids", "命名对象的问题须给出明确适用的已选择候选 ID，不可从展示分组猜测对象"),
+    "Question selection limit": ("questions", "提案和自填项分别最多 32 项，保留完整原意，不得静默截断"),
     "Unsafe query": ("queries", "查询须为不超过 120 字符的公开关键词，不含私密信息、链接或地址"),
     "Invalid read request": ("read_ids", "只引用材料中存在且尚未读取的来源 ID，累计正文请求不得超过两份"),
     "Unexpected tool request": ("queries/read_ids", "ready 和 needs_input 的 queries 与 read_ids 必须为空数组"),
@@ -583,6 +588,8 @@ def invoke_with_responses_json_fallback(model, schema, prompt, *, _budget=None):
     messages = [HumanMessage(content=build_json_fallback_prompt(
         schema, prompt, disable_thinking=False,
     ))]
+    if _budget is not None:
+        _budget.model, _budget.prompt = fallback, messages
     def read():
         response = fallback.invoke(messages)
         observe_usage(response)
@@ -626,6 +633,8 @@ def invoke_with_raw_http_json_fallback(
             ),
         }
     ]
+    if _budget is not None:
+        _budget.model, _budget.prompt = model, request_messages
     extra_body: dict[str, object] | None = (
         {"enable_thinking": False} if disable_thinking else None
     )
@@ -760,6 +769,10 @@ def invoke_with_structured_output_fallback(
     from deep_research.model_transport import single_request_model, is_compatible_model
     from deep_research.usage_accounting import UsageBudgetExceeded
     model = single_request_model(model)
+    if _budget is not None:
+        # The caller owns the remaining allowance; this reader binds the
+        # actual selected transport and input without resetting that counter.
+        _budget.model, _budget.prompt = model, [HumanMessage(content=prompt)]
     resolved_base_url, api_key = model_connection(model, base_url, api_key)
     disable_thinking = should_disable_thinking_for_json_fallback(
         model,

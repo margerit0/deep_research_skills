@@ -17,6 +17,10 @@ def background_workers_enabled():
 
 
 def enqueue(tasks, task_id, payload, capacity):
+    from deep_research.research_plan import verify_plan
+    plan = tasks.execution_plan(task_id)
+    if plan is not None and (payload.get("plan") != plan or verify_plan(payload["state"], plan, payload["call"])):
+        raise SubmissionConflict("research_worker_plan_changed")
     with tasks.journal.connection() as db:
         task = tasks.task(db, task_id)
         generation = int(bool(db.execute(
@@ -69,18 +73,35 @@ def claim_next(journal):
         ).fetchone()[0] >= quota["capacity"]:
             return None
         job = db.execute(
-            """SELECT j.id, j.task_id, j.turn_id, j.payload, t.thread_id, t.result, t.answer
+            """SELECT j.id, j.task_id, j.turn_id, j.payload, t.thread_id, t.research_id, t.topic, t.result, t.answer,
+                      p.plan AS stored_plan, p.plan_sha256
                FROM research_worker_jobs j JOIN research_tasks t ON t.id=j.task_id
+               LEFT JOIN research_task_plans p ON p.task_id=t.id
                WHERE j.status='queued' AND t.status='pending' ORDER BY j.id LIMIT 1""",
         ).fetchone()
         if job is None:
             return None
+        payload = json.loads(job["payload"])
+        if job["stored_plan"] is not None:
+            from deep_research.research_plan import verify_plan
+            plan = json.loads(job["stored_plan"])
+            reason = ("task_plan_input_changed" if payload.get("plan") != plan or job["topic"] != plan.get("objective")
+                      or job["plan_sha256"] != plan.get("plan_sha256")
+                      or payload.get("state", {}).get("research_id") != job["research_id"]
+                      else verify_plan(payload["state"], plan, payload.get("call")))
+            if reason:
+                result = {"dispatch_status": "not_dispatched", "failure_reason": reason}
+                db.execute("UPDATE research_worker_jobs SET status='finished',delivery=? WHERE id=?",
+                           (json.dumps(["rejected", result]), job["id"]))
+                db.execute("UPDATE research_tasks SET status='rejected',result=? WHERE id=? AND status='pending'",
+                           (json.dumps(result), job["task_id"]))
+                return None
         db.execute(
             "UPDATE research_worker_jobs SET status='running', owner=?, lease_until=? WHERE id=?",
             (INSTANCE_ID, now + LEASE_SECONDS, job["id"]),
         )
         db.execute("UPDATE research_tasks SET status='running', owner=? WHERE id=?", (INSTANCE_ID, job["task_id"]))
-        return {**dict(job), "payload": json.loads(job["payload"]), "saved": json.loads(job["result"] or "{}")}
+        return {**dict(job), "payload": payload, "saved": json.loads(job["result"] or "{}")}
 
 
 def renew(journal, job_id):

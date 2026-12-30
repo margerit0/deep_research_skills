@@ -11,6 +11,49 @@ from uuid import uuid4
 
 import httpx
 import pytest
+
+
+def test_l8_e24_initial_review_and_explicit_revision_keep_question_scope_and_real_limit(setup_report, monkeypatch):
+    from tests.question_plan_fixtures import evidence_state
+    from deep_research.research_budget import validate_coverage
+    fixture, state, record, parent = setup_report.make()
+    evidence, findings = evidence_state(research=state["active_research_id"], turn="turn")
+    q3 = evidence["research_constraints"]["accepted_scope"]["questions"][2]
+    findings[2].update(support=[], judgment="该版本的适用限制尚待核对", gaps=[{
+        "id": "version-condition", "kind": "condition", "object_id": "beta", "dimension": q3["text"],
+        "reason": "Beta Desktop 缺少特定版本的适用限制条件", "necessity": "necessary"}])
+    state.update({key: evidence[key] for key in ("research_constraints", "research_brief", "user_requirements", "sources", "source_evidence", "task_records")})
+    state.update(report_versions=[], report_selection={}, report_reviews=[], notes=[evidence["task_records"][0]["result"]["compressed_research"]],
+                 supervisor_status="partial", research_status="running", research_phase="writing",
+                 research_errors=[{"code": "coverage_gap", "node": "supervisor_subgraph", "message": "Beta Desktop 的特定版本条件尚未解决。"}],
+                 research_coverage=validate_coverage(evidence, findings))
+    scope_before = deepcopy(state["research_constraints"]["accepted_scope"])
+    report = "# 合成问题报告\n\n运行状态：在已有文档条件下可用。[1]\n\n接口兼容性：按受支持版本核对。[1]\n\n适用限制：Beta Desktop 的特定版本条件尚未取得，不能推广到该版本。\n\n### 来源\n[1] Official " + state["sources"][0]["url"]
+    issue = {"severity": "general", "category": "fact", "problem": "适用限制仍有特定版本条件待核对。", "suggestion": "保留明确局限，不补造事实。"}
+    model = CountedModel(report, [issue])
+    monkeypatch.setattr(full, "selected_model", lambda *_: model)
+    with usage_scope(state, "final_report_generation", journal=setup_report.journal, thread_id="thread", run_id=parent["run_id"], managed=True):
+        initial = asyncio.run(full.final_report_generation(state))
+    assert model.calls == ["write", "review"]
+    assert initial["research_status"] == "partial" and initial["report_versions"][0]["complete"]
+    assert initial["report_reviews"][-1]["report_review_summary"]["status"] == "completed"
+    for messages in model.inputs:
+        text = "\n".join(message.content for message in messages)
+        assert all(question["text"] in text for question in scope_before["questions"])
+        assert state["source_evidence"][0]["text"] in text
+    state.update(initial)
+    old_scope = deepcopy(state["research_constraints"]["accepted_scope"])
+    original_version = state["report_versions"][0]["report_sha256"]
+    _, attempt = setup_report.command(record, state)
+    revised = CountedModel(report.replace("不能推广到该版本", "尚不能据此推广到该版本"))
+    result = run_action(setup_report, state, parent, attempt, revised, monkeypatch)
+    assert revised.calls == ["write", "review"]
+    assert state["research_constraints"]["accepted_scope"] == old_scope == scope_before
+    assert result["research_status"] == "partial" and len(result["report_versions"]) == 2
+    assert {row["report_sha256"] for row in result["report_versions"]} >= {original_version}
+    assert result["report_reviews"][-1]["report_review_summary"]["status"] == "completed"
+    for messages in revised.inputs:
+        assert all(question["text"] in "\n".join(message.content for message in messages) for question in scope_before["questions"])
 from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 
@@ -107,6 +150,26 @@ def run_action(setup, state, parent, attempt, model, monkeypatch):
     monkeypatch.setattr(full, "selected_model", lambda *_: model)
     with usage_scope(state, "final_report_generation", journal=setup.journal, thread_id="thread", run_id=attempt["run_id"], managed=True):
         return asyncio.run(full.light_report_action(state, "thread", parent, attempt, action=attempt["report_action"]))
+
+
+def test_legacy_unpositioned_quote_clues_reach_actual_revision_and_recheck(setup_report, monkeypatch):
+    fixture, state, record, _ = setup_report.make("H3", None)
+    original = deepcopy(state["report_reviews"])
+    parent, attempt = setup_report.command(record, state)
+    revised = fixture["report"].replace("Supported desktop accounts need", "Documented supported desktop accounts need", 1)
+    model = CountedModel(revised)
+    result = run_action(setup_report, state, parent, attempt, model, monkeypatch)
+    assert model.calls == ["write", "review"]
+    writer = json.loads(model.inputs[0][-1].content.split("\n\n同版材料：\n", 1)[1])
+    reviewer = json.loads(model.inputs[1][-1].content)
+    for views in (writer["sources"], reviewer["same_version_material"]):
+        text = "\n".join(row["text"] for row in views)
+        assert all(quote in text for quote in fixture["quotes_without_coordinates"])
+        assert sum(len(row["text"]) for row in views) <= 48000
+    assert state["report_reviews"] == original
+    assert result["report_versions"][-1]["report_sha256"] == sha(revised)
+    usage = receipt_usage(setup_report.journal, "thread", state["active_research_id"], attempt["run_id"])
+    assert usage["run_totals"]["model_requests"] == 2 and usage["run_totals"]["search_requests"] == 0
 
 
 @pytest.mark.parametrize("theme,renumber,outcome", [("tools", False, "important"), ("venues", True, "important"),

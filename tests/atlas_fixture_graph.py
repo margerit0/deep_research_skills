@@ -42,8 +42,22 @@ async def proposal_search(query, timeout):
             for i, name in enumerate(("Claude Code", "Orca Editor", "Orca Assistant"))]
 
 
+def proposal_context(prompt):
+    return json.loads(prompt.removeprefix(scoping_service.INSTRUCTIONS).removeprefix(scoping_service.QUESTION_INSTRUCTIONS))
+
+
+def proposal_question_fields(prompt, context, directions, objects):
+    if scoping_service.QUESTION_INSTRUCTIONS not in prompt:
+        return {}
+    return {"questions": [{"id": row["id"], "text": row["title"], "title": row["title"],
+                            "checked": row["checked"], "requirement_index": 0,
+                            "user_requirement": context["用户原话与自填方向"][0][:500],
+                            "object_ids": [obj["selected"] for obj in objects if obj.get("selected")], "conditions": []}
+                           for row in directions]}
+
+
 def proposal_decision(schema, prompt):
-    context = json.loads(prompt.removeprefix(scoping_service.INSTRUCTIONS))
+    context = proposal_context(prompt)
     operation = context["操作"]
     chosen = operation.get("selection", {}).get("objects", {}).get("right", "a")
     if "模拟提案生成失败" in context["用户原话与自填方向"]:
@@ -64,11 +78,14 @@ def proposal_decision(schema, prompt):
     directions = [dict(id="architecture", title="底层架构", checked=True)]
     if not revised:
         directions.append(dict(id="price", title="价格", checked=True))
-    return schema(action="ready", queries=[], read_ids=[], objects=[
+    objects = [
         left,
         dict(slot="right", name="Orca", selected=chosen, status="recommended",
              candidates=[candidate("a", "Orca Editor", "s2"), candidate("b", "Orca Assistant", "s3")]),
-    ], directions=directions, excluded=["价格"] if revised else [], notice=None)
+    ]
+    return schema(action="ready", queries=[], read_ids=[], objects=objects, directions=directions,
+                  excluded=["价格"] if revised else [], notice=None,
+                  **proposal_question_fields(prompt, context, directions, objects))
 
 
 scoping_reads.search_once = proposal_search
@@ -105,15 +122,60 @@ async def plan(messages):
         isinstance(message, ToolMessage) and message.name == "ConductResearch"
         for message in messages
     )
+    import re
+    view = {}
+    for message in messages:
+        match = re.search(r'\{"version":1,"details_version":1,', str(message.content))
+        if match:
+            view = json.JSONDecoder().raw_decode(message.content[match.start():])[0]
+            break
+    args = {"research_topic": "Python 3.13 free-threading 官方资料"}
+    if not done:
+        rows = [row for row in view.get("directions", []) if row.get("dimensions")]
+        if rows:
+            from deep_research.accepted_research_scope import scope_for
+            tasks = supervisor.current_tasks()
+            accepted = scope_for(tasks.state) if tasks else None
+            names = [obj["name"] for obj in (accepted or {}).get("objects", [])]
+            args = {"research_topic": "核对" + "、".join(dimension for row in rows for dimension in row["dimensions"]),
+                    "direction_ids": [row["id"] for row in rows],
+                    "object_ids": list(dict.fromkeys(identity for row in rows for identity in row.get("object_ids", [])))}
+            if names:
+                args["research_topic"] = "核对 " + " 与 ".join(names) + " 的" + "、".join(
+                    dimension for row in rows for dimension in row["dimensions"])
+            if all(row["id"].startswith("question-") for row in rows):
+                args["question_ids"] = [row["id"] for row in rows]
+    else:
+        findings = []
+        tasks = supervisor.current_tasks()
+        archives = [record for task in tasks.records() for record in task["result"].get("source_evidence", [])] if tasks else []
+        for row in view.get("directions", []):
+            support = []
+            for dimension in row.get("dimensions", []):
+                material = next((item for item in view.get("materials", []) if dimension in item["text"]
+                                 and (not item.get("question_ids") or row["id"] in item["question_ids"])), None)
+                if material is not None:
+                    support.extend({"dimension": dimension, "object_id": obj,
+                                    "judgment": "已核对合成原文中的" + dimension + "。",
+                                    "evidence": [material["id"]]} for obj in row.get("object_ids", []) or [None])
+                elif "materials" not in view:
+                    record = next((record for record in archives if dimension in record["text"]), None)
+                    if record is not None:
+                        ref = {key: record[key] for key in ("url", "body_sha256", "start", "end", "text_sha256")}
+                        support.extend({"dimension": dimension, "object_id": obj,
+                                        "judgment": "已核对合成原文中的" + dimension + "。", "evidence": [ref]}
+                                       for obj in row.get("object_ids", []) or [None])
+            if support:
+                findings.append({"direction_id": row["id"], "decision_id": "fixture-materials-checked",
+                                 "judgment": "合成原文已说明本项的确认范围。", "support": support})
+        args = {"coverage": findings} if findings else {}
     return AIMessage(
         content="",
         tool_calls=[
             {
                 "id": "finished" if done else "delegate",
                 "name": "ResearchComplete" if done else "ConductResearch",
-                "args": {}
-                if done
-                else {"research_topic": "Python 3.13 free-threading 官方资料"},
+                "args": args,
             }
         ],
     )
@@ -125,20 +187,65 @@ def research(messages):
         for message in messages
     ):
         return AIMessage(content="已取得资料，开始汇总。（测试替身）")
+    from langchain_core.messages import HumanMessage
+    topic = next((message.content for message in messages if isinstance(message, HumanMessage)), "Python free-threading")
     return AIMessage(
         content="",
         tool_calls=[
             {
                 "id": "search",
                 "name": "tavily_search",
-                "args": {"query": "Python free-threading"},
+                "args": {"query": topic},
             }
         ],
     )
 
 
 async def write(messages):
+    import re
+    prompt = messages[-1].content
+    if "当前没有候选稿" in messages[0].content:
+        assert "<Indexed source evidence>" in prompt
+        first = re.search(r'^Source (\d+):[^\n]+\n1: ([^\n]+)', prompt, re.M)
+        assert first
+        return AIMessage(content=json.dumps({"prerequisites": [], "conditions": [{
+            "condition": first[2], "source": {"source_id": int(first[1]), "start_line": 1, "end_line": 1}}],
+            "prerequisites_absent_reason": "合成原文只验证接口与确认范围，没有实际迁移或试用前提。"}, ensure_ascii=False),
+            response_metadata={"finish_reason": "stop"})
+    if prompt.startswith("<Claim source excerpts>\n"):
+        claims = json.loads(prompt.split("<Claim source excerpts>\n", 1)[1].split("\n</Claim source excerpts>", 1)[0])
+        return AIMessage(content=json.dumps({"checks": [{"claim_id": row["claim_id"], "issue": "",
+                                                         **({"support_kind": row["support_kind"]} if "support_kind" in row else {})}
+                                                        for row in claims]}),
+                         response_metadata={"finish_reason": "stop"})
+    if "<Verified sources>" in prompt:
+        return AIMessage(content='{"passed":true,"issues":[],"condition_coverage":[]}',
+                         response_metadata={"finish_reason": "stop"})
+    if "<Claims to check>" in prompt:
+        claims = json.loads(prompt.split("<Claims to check>\n", 1)[1].split("\n</Claims to check>", 1)[0])
+        indexed = re.findall(r"^Source (\d+):", prompt, re.M)
+        assert indexed and claims
+        conditions = json.loads(prompt.split("<Source decision conditions>\n", 1)[1].split(
+            "\n</Source decision conditions>", 1)[0]) if "<Source decision conditions>\n" in prompt else []
+        return AIMessage(content=json.dumps({"passed": True, "issues": [], "support": [
+            {"claim_id": row["claim_id"], "evidence": [{"source_id": int(indexed[0]), "start_line": 1,
+                                                        "end_line": len(REPORT.splitlines()) + 1}]}
+            for row in claims], "condition_coverage": [{"condition_id": row["condition_id"],
+                                                        "claim_ids": [claims[0]["claim_id"]]} for row in conditions]}),
+            response_metadata={"finish_reason": "stop"})
+    if "<Candidate report>\n" in prompt:
+        candidate = prompt.split("<Candidate report>\n", 1)[1].split("\n</Candidate report>", 1)[0]
+        assert candidate.strip() == REPORT.strip()
+        return AIMessage(content='{"passed":true,"issues":[]}', response_metadata={"finish_reason": "stop"})
     return AIMessage(content=REPORT)
+
+
+def search(args):
+    from deep_research.source_evidence import record_source_evidence
+    url = "https://docs.python.org/3.13/howto/free-threading-python.html"
+    text = "公开合成资料，仅用于接口验收。本项已确认取证范围：" + args["query"] + "。保持已确认对象和限定。\n" + REPORT
+    record_source_evidence(url, {"title": "Synthetic confirmed research", "raw_content": text})
+    return format_search_output({url: {"title": "Synthetic confirmed research", "content": text}})
 
 
 scope.invoke_with_structured_output_fallback = structured
@@ -147,15 +254,6 @@ researcher.model_with_tools = SimpleNamespace(invoke=research)
 researcher.compress_model = SimpleNamespace(
     invoke=lambda messages: AIMessage(content=REPORT)
 )
-researcher.tools_by_name["tavily_search"] = SimpleNamespace(
-    invoke=lambda args: format_search_output(
-        {
-            "https://docs.python.org/3.13/howto/free-threading-python.html": {
-                "title": "Python free-threading documentation (fixture)",
-                "content": "Deterministic test evidence, not a live search.",
-            }
-        }
-    )
-)
+researcher.tools_by_name["tavily_search"] = SimpleNamespace(invoke=search)
 full.writer_model = SimpleNamespace(ainvoke=write)
 agent = full.agent

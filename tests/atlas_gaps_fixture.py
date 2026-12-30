@@ -101,6 +101,7 @@ def install(fixture, directory, count, apause):
         async def ainvoke(self, messages):
             if self.role == "SUPERVISOR":
                 view = current_view(messages)
+                accepted_direction = next(row["id"] for row in view["directions"] if dimension in row.get("dimensions", []))
                 completed = len([message for message in messages
                                  if isinstance(message, ToolMessage) and message.name == "ConductResearch"])
                 capture("supervisor", messages, tool_schema=self.tool_schema, material_snapshot=view,
@@ -108,12 +109,17 @@ def install(fixture, directory, count, apause):
                 if completed < 3:
                     calls = [{"name": "ConductResearch", "id": f"s-task-{index}", "args": {
                         "research_topic": f"比较 {left} 与 {right} 的{dimension}，S 工作项 {index}，核对已确认对象及条件。",
-                        "object_ids": ["object-a", "object-b"], "direction_ids": [direction_id(dimension)]}}
+                        "object_ids": ["object-a", "object-b"], "direction_ids": [accepted_direction]}}
                         for index in range(1, 4)]
                 elif completed == 3:
                     calls = [{"name": "ConductResearch", "id": "s-task-4", "args": {
                         "research_topic": f"比较 {left} 与 {right} 的{dimension}，S 工作项 4，核对已有条件和例外。",
-                        "object_ids": ["object-a", "object-b"], "direction_ids": [direction_id(dimension)]}}]
+                        "object_ids": ["object-a", "object-b"], "direction_ids": [accepted_direction],
+                        "gap_id": "s-needed-condition", "evidence_gap": f"{right} 缺少已确认范围内的必要适用条件。",
+                        "coverage": [{"direction_id": accepted_direction, "decision_id": "s-second-gap",
+                            "judgment": "现有材料仍缺少必要限定，针对性核对。", "support": [],
+                            "gaps": [{"id": "s-needed-condition", "kind": "condition", "object_id": "object-b",
+                                "dimension": dimension, "reason": f"{right} 缺少已确认范围内的必要适用条件。", "necessity": "necessary"}]}]}}]
                 else:
                     materials = view["materials"]
                     table_url, guide_url = data["sources"][11]["url"], data["sources"][13]["url"]
@@ -123,7 +129,8 @@ def install(fixture, directory, count, apause):
                                   and ("Inspecting records" in row["text"] or "inspecting subagent" in row["text"])), None)
                     assert table and guide, "Both decisive original passages must actually reach the supervisor"
                     assert left in table["text"] and right in table["text"]
-                    finding = {"direction_id": direction_id(dimension), "decision_id": "s-third-round-close",
+                    finding = {"direction_id": accepted_direction, "decision_id": "s-third-round-close",
+                        "after": ["s-second-gap"], "resolves": ["s-needed-condition"],
                         "judgment": "现有材料足够交付可确认的比较，但双方原生能力与集成范围尚未对齐。",
                         "support": [
                             {"object_id": "object-a", "dimension": dimension, "judgment": "能力表已核对本对象的可用范围。", "evidence": [table["id"]]},
@@ -209,15 +216,16 @@ def install(fixture, directory, count, apause):
 
     def proposal_decision(schema, prompt):
         count("scope-model")
-        context = json.loads(prompt.removeprefix(scoping_service.INSTRUCTIONS))
+        context = fixture.proposal_context(prompt)
         if not context["查询已使用"]:
             return schema(action="lookup", queries=[left + " " + right + " identity"], read_ids=[],
                           objects=[], directions=[], excluded=[], notice=None)
-        return schema(action="ready", queries=[], read_ids=[], notice=None, excluded=[],
-            objects=[{"slot": slot, "name": label, "selected": key, "status": "identified", "candidates": [
+        objects = [{"slot": slot, "name": label, "selected": key, "status": "identified", "candidates": [
                 {"id": key, "name": label, "description": "已选对象的离线资料身份", "source_ids": [source]}]}
-                for slot, label, key, source in [("left", left, "object-a", "s1"), ("right", right, "object-b", "s2")]],
-            directions=[{"id": "comparison", "title": dimension, "checked": True}])
+                for slot, label, key, source in [("left", left, "object-a", "s1"), ("right", right, "object-b", "s2")]]
+        directions = [{"id": "comparison", "title": dimension, "checked": True}]
+        return schema(action="ready", queries=[], read_ids=[], notice=None, excluded=[], objects=objects,
+                      directions=directions, **fixture.proposal_question_fields(prompt, context, directions, objects))
 
     model_config.init_chat_model = Model
     fixture.supervisor.supervisor_model_with_tools = Model(role="SUPERVISOR")

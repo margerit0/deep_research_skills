@@ -5,6 +5,25 @@ import type { ServerRun } from '../src/api/langgraph'
 import { fakeLangGraph } from './langgraph-fixture'
 import { choices, proposalSchema } from '../src/data/scoping'
 import { turnSchema } from '../src/data/liveSchema'
+import { submissionReceiptSchema } from '../src/data/liveSchema'
+import { executionMessage } from '../src/data/executionRecovery'
+
+test('S13 missing supervisor decision is distinct from exhausted budget and never grants recovery', () => {
+  const raw = { version: 1, thread_id: 'thread', research_id: 'research', turn_id: 'turn', attempt_id: 'attempt',
+    run_id: 'run', event_run_id: 'run', status: 'interrupted', reason: 'restart_required', retry_allowed: false,
+    attempts: [{ attempt_id: 'attempt', run_id: 'run', kind: 'submit' }], run: null,
+    recovery: { allowed: false, reason: 'restart_required' },
+    supervisor_decision_status: { version: 1, iteration: 2, reason: 'supervisor_decision_not_saved', PRIVATE: 'secret' } }
+  const receipt = submissionReceiptSchema.parse(raw)
+  expect(executionMessage(receipt)).toContain('主管决定未保存')
+  expect(executionMessage(receipt)).not.toContain('额度')
+  expect(receipt.recovery.allowed).toBe(false)
+  expect(JSON.stringify(receipt)).not.toContain('secret')
+  const unknown = submissionReceiptSchema.parse({ ...raw,
+    supervisor_decision_status: { version: 1, iteration: 2, reason: 'request_receipt_unknown' } })
+  expect(executionMessage(unknown)).toContain('等待对账')
+  expect(unknown.recovery.allowed).toBe(false)
+})
 
 test('proposal draft belongs only to its own checkpoint version', () => {
   const proposal = proposalSchema.parse({

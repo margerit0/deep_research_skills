@@ -58,6 +58,7 @@ export function LiveReport({
       delivery &&
       onSelectVersion &&
       research.status !== 'running' &&
+      (!research.execution || research.execution.status === 'completed') &&
       !research.selectedReportSha256 &&
       (!readingSelection ||
         delivery.report.reportSha256 === readingSelection.preferred_report_sha256) &&
@@ -69,6 +70,7 @@ export function LiveReport({
     readingSelection?.preferred_report_sha256,
     research.selectedReportSha256,
     research.status,
+    research.execution?.status,
     research.reportSelection,
     research.reportVersions,
     onSelectVersion,

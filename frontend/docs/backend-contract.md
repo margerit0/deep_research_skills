@@ -1,5 +1,13 @@
 # 星图工作台后端接口约定 · v1
 
+## 主管决定恢复诊断
+
+受理 GET 可附 `supervisor_decision_status: {version:1,iteration,reason}`，`iteration` 为正整数。`reason` 仅接受 `supervisor_decision_not_saved` 或 `request_receipt_unknown`：前者表示已结算主管操作缺少同轮决定，已完成成果仍保留；后者表示已发送操作待对账，禁止重复发出。未知版本、非法轮次和未知原因忽略，不公开原始模型载荷。此字段是只读说明，不增加恢复、写作或修订权限，也不等同于预算耗尽。
+
+原生检查点、配置、任务与租约仍决定 `recovery.allowed/reason`。旧缺决定研究只有原边界通过且用户显式恢复时，才可按已有材料本地收束。`resume_saved_research_material` 表示这种受控恢复；`restart_required` 继续优先提示重启，未知回执继续阻塞。刷新、重复 GET 和同稿回读均不发模型、搜索或恢复请求。
+
+专用真实验收服务另附 `tool_calls_live_acceptance: {version:1,mode:'real',enabled:true,graph:'research_agent_full',model,provider,effort,build}`。它仅供单个 `deepseek-tool-calls-live.spec.ts` 验证构建和真实身份，不改变普通工作台协议或默认配置。两端校验必须在首个业务 POST 前完成；启用冲突、目标修订缺失或误连均停止。启动、费用与现场保留见 [维护手册](../../docs/maintenance.md#唯一一次真实工具调用专项)。
+
 ## 报告交付策略版本 2
 
 `GET /atlas/config` 返回 `report_policy_version: 2`，新研究在提交顶层发送同名字段，服务端将其固定在不可变受理配置中。未知版本拒绝。省略字段的旧客户端保留原快照和原严格审核契约；已绑定发布流程继续受原绑定约束。
@@ -7,6 +15,8 @@
 旧稿由新工作台读取时，使用 `GET /atlas/threads/{thread_id}/submissions/{turn_id}?report_policy_version=2` 声明读者能力。它只选择本次回执的报告操作协议，不改写该研究的 `configuration`、预算、费率、已受理命令或原始审核。无 query 的旧读者保持旧恢复边界，不能获得仅对新版读者开放的报告动作；未知 query 版本返回 400 `report_policy_version_unsupported`。补答不能用提交字段将旧研究改为策略 2。
 
 版本 2 在写作结束摘要、正文连续性和归属可验证后，先持久保存完整报告版本，再发出一次整体轻量审阅。回执在节点终态前也可提供可信的 `report_versions[].text`；重启或事件过期时从已保存交付记录回读。`final_report` 和 `report_research_id` 不承担轻量稿的正式发布语义，可能为空，客户端应按完整版本阅读与导出。审阅异常只更新本次结果，不撤回正文。研究覆盖、执行失败和真实局限单独展示。
+
+终态判断先合并同一回执的可信版本，再应用仅保存引用的检查点。错误研究、空正文和不可信版本仍不能补齐报告。浏览器以可选 `selectedReportSource: automatic | user` 保存阅读选择来源；旧缓存省略该字段时按用户选择保留。显式修订只释放自动保存的阅读选择，未结算或中断的受理不能重新固定自动选择；明确选稿、正文哈希与原操作权限继续核对。
 
 每稿的独立 `report_review_summary` 为 `{version:2,status,report_sha256,writing_attempt_id,review_attempt_id,issues?,reason?}`，可出现在该稿及其 `review` 中。`status` 为 `pending | running | completed | unavailable`；完整结果必须有合法 `issues` 列表和同稿非空身份。每项包含 `category: coverage | fact | logic | citation | quality`、`severity: important | general | suggestion`、`problem`、`suggestion`、可选章节或整稿 `location` 与合法 `source_refs`。缺少可选位置可降级为整稿提示，来源编号按本稿来源关系解释，不按材料目录顺序猜测。
 
@@ -203,6 +213,10 @@ Grok 后端读取窗口为 240 秒，连接超时为 10 秒；这属于模型 HT
 仅在配置声明 `scoping_proposal_version: 1` 时为新研究启用。沿用 submissions POST 和受理回执。首次附带 `scope: {version: 1, action: "start"}`。后续 `revise`、`switch`、`confirm` 均在 scope 内附带生成该版的 `base_turn_id` 与 `selection: {objects: {槽位: 候选ID}, direction_ids: [], custom_directions: []}`。外层 selection 仍为模型和 Skill。修改用真实意见，重试生成用「重新生成提案」，切换和确认分别使用固定 text「切换研究对象」「确认并开始研究」。不得混用 task_id。旧请求省略 scope。
 
 检查点的 `scoping` 按版本替换。状态为 needs_input、ready 或 confirmed，只有 ready 可以确认并固定 confirmed_scope。选择错误返回 400 invalid_scope_selection，格式错误返回 400 invalid_submission。409 scope_required、scope_changed、thread_changed 需升级客户端或重新读取原会话。重复相同 turn 与内容复用回执，更改内容返回 409 submission_payload_conflict。缺少澄清节点返回 409 workflow_scoping_required，不创建执行。
+
+新标准策略 2 的预研问题展平成可独立选择的 `directions[]` 叶项，继续回传原 `direction_ids`。分组和展示标题不作为权限；内部问题映射不加入严格 v1 提案对象。问题身份包括研究、原文和适用对象关系，同一版本的纯展示变更保持身份。对象或实质问题变化时须确认新版，旧标签页不能恢复取消项。提案和自填各保留 32 项上限，超出时保留草稿并拒绝。
+
+服务在原检查点保存 `scoping_question_map`，确认后保存 `accepted_scope.schema_revision=3`。初稿、审阅、显式修订及恢复使用相同问题和来源规则；对外仍使用原覆盖与报告协议。任务准入后保存唯一计划及摘要，派发、队列和 Worker 校验原计划，不能从方向标题或默认维度重新推导目标。旧提案和历史记录保持原权限，未知格式只读保留，不能作为升级授权的依据。
 
 工作台默认使用 `research_agent_full`，已绑定的发布流程使用 `research_workflow`。自定义接口提供配置、事件回放、幂等受理和受限执行恢复。会话、运行、检查点与 SSE 仍由 LangGraph 管理。前端不持有模型、Tavily 或 LangSmith 凭据。各接口对应的验收场景见 [OpenSpec 索引](../../openspec/README.md)。
 

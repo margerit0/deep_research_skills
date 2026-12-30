@@ -64,9 +64,14 @@ from deep_research.utils import (
 from deep_research.workflow_contract import (
     extract_search_sources, is_research_note, log_node_failure, merge_sources, message_text, research_error,
 )
-from deep_research.source_evidence import capture_source_evidence, merge_source_evidence
+from deep_research.source_evidence import capture_source_evidence, has_compression_fallback, merge_source_evidence
 from deep_research.call_retries import retry_read
 from deep_research.activity_events import activity_tool
+from deep_research.agent_tool_calls import (
+    ToolBatch, correction_messages, merge_correction, paired_history, validate_tool_calls, validated_response,
+)
+from deep_research.tool_decision import ToolDecision
+from deep_research.usage_accounting import UsageBudgetExceeded, request_mode
 
 logger = logging.getLogger(__name__)
 
@@ -232,21 +237,78 @@ def llm_call(state: ResearcherState):
                     "不换词重复已解决的问题。证据足够时立即结束检索，说明仍无法核实的限制。"
                 )
             ]
-        messages += decision_messages(state["researcher_messages"])
-        from deep_research.usage_accounting import operation_scope
+        messages += paired_history(decision_messages(state["researcher_messages"]))
         history_key = hashlib.sha256(json.dumps([
             {"type": message.type, "content": message_text(message.content),
              "tool_calls": getattr(message, "tool_calls", None), "tool_call_id": getattr(message, "tool_call_id", None)}
             for message in state["researcher_messages"]
         ], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
-        with operation_scope("investigation", [state.get("budget_task_id"), history_key], phase="investigation"):
-            response = invoke_with_stream_retry(selected, messages)
+        decision = ToolDecision("RESEARCHER", "investigation", [state.get("budget_task_id"), history_key], messages)
+        if not decision.allowed:
+            # A known or unknown paid receipt is never a new model decision.
+            response = validated_response(AIMessage(content=""), ToolBatch(), stop=True, reason=decision.reason)
+        elif decision.response is not None:
+            response = decision.response
+        else:
+            with decision:
+                response = AIMessage(content="")
+                if decision.batch is None:
+                    response = invoke_with_stream_retry(selected, messages)
+                    batch = validate_tool_calls(response, tools, semantic=lambda name, args: worker_parameter_problem(state, name, args),
+                                                forbidden_tools={"request_user_input"})
+                    decision.save_batch(batch)
+                else:
+                    batch = decision.batch
+                corrected, stop = False, False
+                authorized = ((state.get("effective_config") or {}).get("report_policy_version") == 2
+                              and bool(policy_for(state)) and not state.get("workflow_binding"))
+                from deep_research.model_transport import can_limit_tool_correction
+                if batch.needs_correction and authorized and can_limit_tool_correction(selected) and decision.claim_correction():
+                    corrected = True
+                    try:
+                        with request_mode("correction"):
+                            repaired = invoke_with_stream_retry(selected, correction_messages(messages, batch, role="RESEARCHER"))
+                        batch = merge_correction(batch, repaired, tools,
+                            semantic=lambda name, args: worker_parameter_problem(state, name, args))
+                        stop = batch.needs_correction
+                    except Exception as exc:
+                        from deep_research.model_transport import tool_correction_failure
+                        if not tool_correction_failure(exc):
+                            raise
+                        stop = True
+                elif batch.needs_correction:
+                    stop = True
+                response = validated_response(response, batch, stop=stop,
+                                              reason="tool_decision_unavailable" if stop else None, corrected=corrected)
+                decision.save_validated(response, response.response_metadata["atlas_tool_validation"].get("reason"))
+        if decision.allowed:
+            decision.commit(response)
     except Exception as exc:
         emit_research_event("model_failed")
         pause_transient_read(state, "decision", exc)
         raise
     emit_research_event("model_finished")
-    return {"researcher_messages": [response]}
+    return {"researcher_messages": [response],
+            "tool_decision_stopped": response.response_metadata.get("atlas_tool_validation", {}).get("stop") is True}
+
+
+def worker_parameter_problem(state, name, args):
+    """Permissions are local refusals; only malformed parameters ask the model."""
+    from deep_research.accepted_research_scope import query_within_scope
+    if name == "tavily_search":
+        if not query_within_scope(state, args["query"]):
+            return "args.query", "scope_not_authorized", "查询越出已确认范围，未执行", False
+        try:
+            validate_tavily_query(args["query"])
+        except InvalidTavilyQuery:
+            return "args.query", "query_keywords", "加入具体待核实事实的关键词，保留原有站点限定；不能只有 site:", True
+    if name == "load_skill":
+        from deep_research.run_configuration import active_skills
+        from deep_research.skills_loader import SKILLS_BODY
+        selected = active_skills()
+        if args["skill_name"] not in (selected if selected is not None else SKILLS_BODY):
+            return "args.skill_name", "skill_not_authorized", "该 Skill 不在本次允许集合中，未执行", False
+    return None
 
 
 def _search_key(args):
@@ -265,7 +327,9 @@ def tool_node(state: ResearcherState):
     """执行上一条 LLM 响应中的所有工具调用。"""
     from deep_research.accepted_research_scope import query_within_scope
     from deep_research.research_admission import QueryNotAdmitted, search_allowed
-    tool_calls = state["researcher_messages"][-1].tool_calls
+    latest = state["researcher_messages"][-1]
+    validated = validate_tool_calls(latest, tools)
+    tool_calls = validated.calls
     search_results = dict(state.get("successful_searches", {}))
     reusable = {_search_key(json.loads(key)): result for key, result in search_results.items()}
     tool_ids = dict(state.get("search_call_ids", {}))
@@ -407,7 +471,11 @@ def tool_node(state: ResearcherState):
                     state.get("source_evidence", []), evidence, sources=confirmed,
                 ), dict(search_results), dict(tool_ids), count)
         tool_outputs.append(ToolMessage(content=observation, name=name, tool_call_id=tc["id"]))
-    return {"researcher_messages": tool_outputs, "sources": confirmed, "successful_searches": search_results,
+    replacement = []
+    if validated.needs_correction or latest.invalid_tool_calls:
+        replacement = [validated_response(latest, validated, stop=True, reason="tool_decision_unavailable")]
+    return {"researcher_messages": [*replacement, *tool_outputs], "sources": confirmed, "successful_searches": search_results,
+            "tool_decision_stopped": state.get("tool_decision_stopped", False) or validated.needs_correction,
             "search_count": count,
             "search_call_ids": tool_ids,
             "source_evidence": merge_source_evidence(
@@ -446,12 +514,20 @@ async def acompress_research(state: ResearcherState) -> dict:
     if not _has_real_search_results(researcher_messages):
         searches = [m for m in researcher_messages if isinstance(m, ToolMessage) and m.name == "tavily_search"]
         invalid_only = bool(searches) and all(m.status == "error" for m in searches)
+        retained = merge_source_evidence(state.get("source_evidence", []), sources=sources)
+        errors = list(state.get("research_errors", []))
+        fallback_error = research_error("compression_failed", "未取得可压缩的检索回执，已保留确认的原文。", "compress_research")
+        raw_available = has_compression_fallback({**state, "sources": sources, "source_evidence": retained,
+                                                  "research_errors": [*errors, fallback_error]})
+        if raw_available and not any(error["code"] == "compression_failed" for error in errors):
+            errors.append(fallback_error)
         return {
             "compressed_research": "## 研究未完成\n\n搜索查询无效，未执行检索。" if invalid_only else _RESEARCH_FAILED_MARKER,
             "raw_notes": ["\n".join(raw_notes)],
             "sources": sources,
-            "source_evidence": [],
-            "evidence_missing": not invalid_only,
+            "source_evidence": retained,
+            "evidence_missing": not invalid_only and not raw_available,
+            **({"research_errors": errors} if errors else {}),
         }
 
     compression_date = state.get("compression_date") or get_today_str()
