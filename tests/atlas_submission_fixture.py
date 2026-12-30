@@ -434,6 +434,9 @@ if not getattr(fixture, "_atlas_submission_instrumented", False):
     if (directory / "stabilize-fixture").exists():
         from tests.atlas_stabilize_fixture import install
         fixture._atlas_stabilize_routes = install(fixture, directory, count, apause)
+    if (directory / "gaps-fixture").exists():
+        from tests.atlas_gaps_fixture import install
+        fixture._atlas_stabilize_routes = install(fixture, directory, count, apause)
 agent = fixture.agent
 app = Starlette(
     routes=[*atlas_app.routes, Route("/atlas-fixture/identity", identity), *getattr(fixture, "_atlas_stabilize_routes", [])],

@@ -181,6 +181,7 @@ async function backend(page: Page) {
     completed: true,
     partialReport: false,
     limitedCoverage: false,
+    richCoverage: false,
     researcherCount: 0,
   }
   const creations: string[] = []
@@ -306,20 +307,28 @@ async function backend(page: Page) {
         ],
         sources: [],
         research_errors: [],
-        ...(control.limitedCoverage
+        ...(control.limitedCoverage || control.richCoverage
           ? {
               research_coverage: {
                 version: 1 as const,
                 details_version: 1 as const,
                 complete: false,
                 source_count: 67,
+                research_id: receipt.research_id,
+                settled_round: 3,
+                observation_count: 4,
                 directions: [
                   {
                     id: 'boundary',
                     text: '适用边界',
-                    status: 'pending' as const,
+                    status: control.richCoverage ? ('limited' as const) : ('pending' as const),
                     confirmed: false,
                     object_ids: ['a', 'b'],
+                    object_labels: { a: '场馆甲', b: '场馆乙' },
+                    object_source_urls: {
+                      a: ['https://example.org/source?edition=3'],
+                      b: ['https://example.org/source?edition=3'],
+                    },
                     dimensions: ['边界'],
                     source_urls: ['https://example.org/source?edition=3'],
                     gaps: [],
@@ -327,6 +336,30 @@ async function backend(page: Page) {
                   },
                 ],
                 required_pages_missing: [],
+                ...(control.richCoverage
+                  ? {
+                      explanation: {
+                        version: 1 as const,
+                        items: [
+                          {
+                            direction_id: 'boundary',
+                            object_id: 'b',
+                            object_label: '场馆乙',
+                            dimension: '边界',
+                            kind: 'required_page_partial' as const,
+                            focus: 'necessary_condition' as const,
+                            subject: 'group_booking' as const,
+                            evidence: [
+                              {
+                                role: 'required_page' as const,
+                                url: 'https://example.org/source?edition=3',
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    }
+                  : {}),
               },
             }
           : {}),
@@ -403,7 +436,9 @@ async function backend(page: Page) {
   })
   const open = async () => {
     await page.goto(`/#workflows/${revision.workflow_id}/revisions/${revision.revision_id}`)
-    await expect(page.getByRole('button', { name: '使用此版本发起研究' })).toBeVisible()
+    await expect(page.getByRole('button', { name: '使用此版本发起研究' })).toBeVisible({
+      timeout: 15000,
+    })
     await page.getByRole('button', { name: '使用此版本发起研究' }).click()
     await expect(page.locator('.cw-workflow-choice')).toContainText('M3 流程 · v1')
   }
@@ -595,7 +630,7 @@ test('published report delivery preserves a partial node and exposes the complet
   expect(f.reads.filter((path) => /^POST .*\/runs/.test(path))).toEqual([])
 })
 
-test('published report delivery keeps scope restrictions separate from the bound node result and readback creates no new execution', async ({
+test('published report delivery keeps pending scope separate from the bound node result and readback creates no new execution', async ({
   page,
 }) => {
   const f = await backend(page)
@@ -607,9 +642,9 @@ test('published report delivery keeps scope restrictions separate from the bound
   await expect(reportNode).toHaveAttribute('data-status', 'partial')
   await expect(reportNode).toContainText('报告已生成')
   await expect(reportNode).toContainText('暂无核验记录')
-  await expect(reportNode).toContainText('研究范围受限')
+  await expect(reportNode).toContainText('研究范围待判断')
   await expect(reportNode).toHaveAccessibleName(
-    '最终报告，报告已生成，暂无核验记录，研究范围受限，查看节点详情',
+    '最终报告，报告已生成，暂无核验记录，研究范围待判断，查看节点详情',
   )
   await expect(page.getByTestId('live-report').getByTestId('research-coverage')).toContainText('67')
   await reportNode.click()
@@ -618,7 +653,7 @@ test('published report delivery keeps scope restrictions separate from the bound
   )
   await page.getByRole('button', { name: '刷新状态', exact: true }).click()
   await page.reload()
-  await expect(reportNode).toContainText('研究范围受限')
+  await expect(reportNode).toContainText('研究范围待判断')
   expect(f.submissions).toHaveLength(1)
   expect(f.submissions[0].body.workflow_ref).toEqual({
     workflow_id: f.revision.workflow_id,
@@ -626,6 +661,50 @@ test('published report delivery keeps scope restrictions separate from the bound
   })
   expect(f.reads.filter((path) => /^POST .*\/runs/.test(path))).toEqual([])
 })
+
+for (const width of [1440, 360]) {
+  test.describe(`gap workflow ${width}px`, () => {
+    test.use({ hasTouch: width === 360 })
+    test(`gap workflow: confirmed required-page cause reaches the published graph inspector at ${width}px`, async ({
+      page,
+    }) => {
+      await page.setViewportSize({ width, height: 960 })
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      const f = await backend(page)
+      f.control.partialReport = true
+      f.control.richCoverage = true
+      await f.open()
+      await f.send()
+      const reportNode = page.locator('[data-flow-node="final_report_generation"]')
+      await expect(reportNode).toContainText('研究范围受限')
+      await expect(reportNode).toHaveAttribute('data-status', 'partial')
+      if (width === 360) await reportNode.tap()
+      else {
+        await reportNode.focus()
+        await reportNode.press('Enter')
+      }
+      const scope = page.locator('#cw-inspector').getByTestId('research-coverage')
+      await expect(scope.getByTestId('coverage-first-reason')).toContainText('场馆乙的边界')
+      await expect(scope.getByTestId('coverage-first-reason')).toContainText('团体预约条件')
+      const open = scope.getByRole('button', { name: '查看原因', exact: true })
+      await open.press('Enter')
+      await expect(scope.getByTestId('coverage-reason')).toContainText('完整条款及例外')
+      await scope.getByTestId('coverage-reason').press('Escape')
+      await expect(open).toBeFocused()
+      await page.getByRole('button', { name: '收起节点检查器' }).click()
+      await page.getByRole('button', { name: '刷新状态', exact: true }).click()
+      await page.reload()
+      await expect(
+        page.getByTestId('live-report').getByTestId('coverage-first-reason'),
+      ).toContainText('团体预约条件')
+      expect(f.submissions).toHaveLength(1)
+      expect(f.reads.filter((path) => /^POST .*\/runs/.test(path))).toEqual([])
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      ).toBe(true)
+    })
+  })
+}
 
 test('each use of a published version creates a separate local session', async ({ page }) => {
   const f = await backend(page)
@@ -682,6 +761,9 @@ test('clarification replies keep the same thread and published revision', async 
   f.control.awaiting = false
   await f.send('补充研究范围')
   await expect.poll(() => f.submissions.length).toBe(2)
+  await expect(page.getByTestId('live-report')).toHaveClass(/\bcw-report-card\b/, {
+    timeout: 15000,
+  })
   await expect(page.getByRole('heading', { name: 'M3 浏览器测试报告' })).toBeVisible()
   expect(f.submissions[1].thread).toBe(f.submissions[0].thread)
   expect(f.submissions[1].body.workflow_ref).toEqual(f.submissions[0].body.workflow_ref)

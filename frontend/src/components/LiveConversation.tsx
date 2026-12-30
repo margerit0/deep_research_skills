@@ -22,6 +22,7 @@ import { useReportDelivery } from '../state/useReportDelivery'
 import { ResearchUsage } from './ResearchUsage'
 import { reportRecoveryMatchesReading } from '../data/reportVersions'
 import './researchTasks.css'
+import { openResearchScope } from './ResearchCoverage'
 
 const MarkdownReport = lazy(() => import('./ReportText'))
 
@@ -63,7 +64,14 @@ function ResearchStatus({ research: run, thread }: { research: LiveResearch; thr
             {delivery.presentation.verificationLabel}
           </span>
           {delivery.presentation.researchRestricted && (
-            <span className="cw-verification-state">研究范围受限</span>
+            <button
+              type="button"
+              className="cw-quiet cw-verification-state"
+              aria-label="查看研究范围原因"
+              onClick={(event) => openResearchScope(run.id, event.currentTarget)}
+            >
+              {delivery.presentation.scopeLabel ?? '研究范围受限'} · 查看原因
+            </button>
           )}
         </>
       )}

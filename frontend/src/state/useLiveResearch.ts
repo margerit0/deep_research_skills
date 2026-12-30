@@ -475,7 +475,11 @@ export function useLiveResearch(
         // Re-read its accepted fixed checkpoint even if an older browser kept
         // the report body but stripped rejection locations and proof metadata.
         if (turn.submissionVersion === 1 && !historicalSnapshots.current.has(key)) {
-          const receipt = await submissions.getReceipt(live, old, capabilities.current.get(live.serverUrl)?.report_policy_version)
+          const receipt = await submissions.getReceipt(
+            live,
+            old,
+            capabilities.current.get(live.serverUrl)?.report_policy_version,
+          )
           if (receipt.run && receipt.checkpoint_id) {
             const snapshot = await api.getState(live, receipt.checkpoint_id)
             const currentThread = current.current.threads.find((item) => item.id === thread.id)
@@ -924,7 +928,11 @@ export function useLiveResearch(
         },
       ],
     }
-    const receipt = await submissions.getReceipt(live, next, capabilities.current.get(live.serverUrl)?.report_policy_version)
+    const receipt = await submissions.getReceipt(
+      live,
+      next,
+      capabilities.current.get(live.serverUrl)?.report_policy_version,
+    )
     if (!receipt.scope || receipt.scope.action === 'start' || !receipt.checkpoint_id) return false
     const exact = await api.getState(live, receipt.checkpoint_id)
     const latest = current.current.threads.find((t) => t.id === thread.id)?.live?.researches.at(-1)
@@ -978,7 +986,10 @@ export function useLiveResearch(
         )
           return
         if (!capabilities.current.has(thread.live.serverUrl))
-          capabilities.current.set(thread.live.serverUrl, await api.getConfig(thread.live.serverUrl))
+          capabilities.current.set(
+            thread.live.serverUrl,
+            await api.getConfig(thread.live.serverUrl),
+          )
         const readerPolicy = capabilities.current.get(thread.live.serverUrl)?.report_policy_version
         const receipt = await submissions.getReceipt(thread.live, research, readerPolicy)
         const snapshot =
@@ -991,7 +1002,11 @@ export function useLiveResearch(
           ?.live?.researches.at(-1)
         if (!latest || latest.id !== research.id || latest.turns.at(-1)?.id !== turnId) return
         submissions.validateReceipt(thread.live, latest, receipt)
-        const next = applyReceipt({...latest, reportReaderPolicyVersion: readerPolicy}, receipt, snapshot?.values)
+        const next = applyReceipt(
+          { ...latest, reportReaderPolicyVersion: readerPolicy },
+          receipt,
+          snapshot?.values,
+        )
         commitRef.current({ type: 'live', threadId, research: next, refresh: true })
         updateSync(threadId, { state: 'ready' })
         syncRetries.current.delete(threadId)
@@ -1419,12 +1434,9 @@ export function useLiveResearch(
       const receipt = await submissions.submitResearch(thread.live, research)
       if (mounted.current)
         commitRef.current({
-          type: 'live', threadId,
-          research: {
-            ...applyReceipt(research, receipt),
-            ...(research.turns.at(-1)?.recoveryRequest?.node === 'final_report_generation'
-              ? { selectedReportSha256: undefined } : {}),
-          },
+          type: 'live',
+          threadId,
+          research: applyReceipt(research, receipt),
         })
     } catch {
       updateSync(threadId, {
@@ -1454,7 +1466,11 @@ export function useLiveResearch(
     let reread = true
     try {
       // A displayed button is not proof that a checkpoint is still current.
-      const receipt = await submissions.getReceipt(thread.live, research, capabilities.current.get(thread.live.serverUrl)?.report_policy_version)
+      const receipt = await submissions.getReceipt(
+        thread.live,
+        research,
+        capabilities.current.get(thread.live.serverUrl)?.report_policy_version,
+      )
       let next = applyReceipt(research, receipt)
       const boundary = receipt.recovery
       const existing = next.turns.at(-1)!.recoveryRequest
@@ -1499,7 +1515,9 @@ export function useLiveResearch(
         }),
         ...(reportSourceUrl ? { reportSourceUrl } : {}),
         ...(boundary.report_sha256 ? { reportSha256: boundary.report_sha256 } : {}),
-        ...(boundary.reason === 'revise_report' || boundary.reason === 'retry_report_review' || boundary.reason === 'add_report_evidence'
+        ...(boundary.reason === 'revise_report' ||
+        boundary.reason === 'retry_report_review' ||
+        boundary.reason === 'add_report_evidence'
           ? { reportAction: boundary.reason, reportPolicyVersion: boundary.report_policy_version }
           : {}),
       }
@@ -1520,11 +1538,9 @@ export function useLiveResearch(
       const accepted = await submissions.resumeResearch(thread.live, next)
       if (mounted.current)
         commitRef.current({
-          type: 'live', threadId,
-          research: {
-            ...applyReceipt(next, accepted),
-            ...(boundary.node === 'final_report_generation' ? { selectedReportSha256: undefined } : {}),
-          },
+          type: 'live',
+          threadId,
+          research: applyReceipt(next, accepted),
         })
     } catch (error) {
       const sourceErrors: Record<string, string> = {

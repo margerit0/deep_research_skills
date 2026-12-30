@@ -148,7 +148,7 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
         )}
         {presentation?.researchRestricted && (
           <span className="cw-node-verification" data-research-restricted="true">
-            研究范围受限
+            {presentation.scopeLabel ?? '研究范围受限'} · 查看原因
           </span>
         )}
       </button>
@@ -198,7 +198,7 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
               ? '报告写作时中断 · 终态未确认'
               : liveRun
                 ? delivery
-                  ? `${delivery.presentation.verificationLabel}${delivery.presentation.researchRestricted ? ' · 研究范围受限' : ''}`
+                  ? `${delivery.presentation.verificationLabel}${delivery.presentation.researchRestricted ? ` · ${delivery.presentation.scopeLabel ?? '研究范围受限'}` : ''}`
                   : livePhaseText[liveRun.phase]
                 : '等待提交研究问题'
             : demo.active && run?.stage === 'research'

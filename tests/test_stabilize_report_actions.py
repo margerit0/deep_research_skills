@@ -20,6 +20,7 @@ from deep_research.report_versions import keep_report_version, public_versions, 
 from deep_research.run_configuration import resolve_selection
 from deep_research.usage_accounting import receipt_usage, usage_scope
 from tests.stabilize_delivery_fixtures import material_state, sample, unfamiliar, unfamiliar_long
+from tests.gaps_citation_fixtures import gaps_sample
 
 
 def sha(text):
@@ -106,6 +107,67 @@ def run_action(setup, state, parent, attempt, model, monkeypatch):
     monkeypatch.setattr(full, "selected_model", lambda *_: model)
     with usage_scope(state, "final_report_generation", journal=setup.journal, thread_id="thread", run_id=attempt["run_id"], managed=True):
         return asyncio.run(full.light_report_action(state, "thread", parent, attempt, action=attempt["report_action"]))
+
+
+@pytest.mark.parametrize("theme,renumber,outcome", [("tools", False, "important"), ("venues", True, "important"),
+                                                   ("tools", True, "clean"), ("venues", False, "same")])
+def test_e14_e17_s_real_revision_and_recheck_inputs_preserve_conditions_and_default(setup_report, monkeypatch, theme, renumber, outcome):
+    fixture, state, record, _ = setup_report.make(fixture_data=gaps_sample(theme, reverse=True))
+    parent, attempt = setup_report.command(record, state)
+    changed = gaps_sample(theme, renumber=renumber)
+    revised = fixture["report"] if outcome == "same" else changed["revision_report"]
+    important = {"category": "fact", "severity": "important", "problem": "The unchanged comparison table still has a material native capability conflict.",
+                 "suggestion": "Preserve the version boundary and independently verify the comparison.", "source_refs": [changed["ref_numbers"][12]]}
+    model = CountedModel(revised, [important] if outcome == "important" else [])
+    result = run_action(setup_report, state, parent, attempt, model, monkeypatch)
+    assert model.calls == (["write"] if outcome == "same" else ["write", "review"])
+    writer_input = model.inputs[0][-1].content
+    material = json.loads(writer_input.split("\n\n同版材料：\n", 1)[1])
+    feedback = json.loads(writer_input.split("\n\n同稿审阅意见：\n", 1)[1].split("\n\n已有来源：\n", 1)[0])
+    conservative_original = sum(len(row["text"]) for row in material["sources"]) + sum(len(json.dumps(row, ensure_ascii=False)) for row in feedback)
+    assert conservative_original <= 48000
+    assert material["issue_material"][2]["status"] == "unlocated"
+    prompts = [material["sources"]]
+    if outcome != "same":
+        review = json.loads(model.inputs[1][-1].content)
+        assert review["report"] == revised
+        prompts.append(review["same_version_material"])
+        assert sum(len(row["text"]) for row in review["same_version_material"]) <= 48000
+        assert str(changed["ambiguous_ref"]) not in review["source_refs"]
+        public = public_versions(result, state["active_research_id"])
+        new = next(row for row in public["report_versions"] if row["report_sha256"] == sha(revised))
+        assert {"ref": changed["ambiguous_ref"], "kind": "ambiguous_version"} in new["report_review_summary"]["material_limits"]["items"]
+        assert "_light_material" not in json.dumps(public)
+        assert public["report_selection"]["preferred_report_sha256"] == sha(fixture["report"] if outcome == "important" else revised)
+        assert len(new["report_review_summary"]["issues"]) == (1 if outcome == "important" else 0)
+    for sources in prompts:
+        text = "\n".join(row["text"] for row in sources)
+        assert fixture["key_passages"]["table_header"] in text
+        assert all(row in text for row in fixture["key_passages"]["table_rows"])
+        assert all(fixture["key_passages"][key] in text for key in ("guide", "terminology", "limitation", "exception"))
+    usage = receipt_usage(setup_report.journal, "thread", state["active_research_id"], attempt["run_id"])
+    assert usage["run_totals"]["model_requests"] == len(model.calls)
+    assert usage["run_totals"]["search_requests"] == 0
+
+
+def test_e16_s_smaller_context_reselects_locally_before_one_write_and_one_recheck(setup_report, monkeypatch):
+    fixture, state, record, _ = setup_report.make(fixture_data=gaps_sample())
+    parent, attempt = setup_report.command(record, state)
+    model = CountedModel(fixture["revision_report"], capacity=50000)
+    result = run_action(setup_report, state, parent, attempt, model, monkeypatch)
+    assert model.calls == ["write", "review"]
+    for messages in model.inputs:
+        assert sum(len(message.content) for message in messages) <= 50000
+    writer = json.loads(model.inputs[0][-1].content.rsplit("\n\n同版材料：\n", 1)[1])
+    reviewer = json.loads(model.inputs[1][-1].content)
+    assert writer["source_text_characters"] < 48000
+    assert sum(len(row["text"]) for row in reviewer["same_version_material"]) < 48000
+    for sources in (writer["sources"], reviewer["same_version_material"]):
+        text = "\n".join(row["text"] for row in sources)
+        assert fixture["key_passages"]["table_header"] in text
+        assert all(row in text for row in fixture["key_passages"]["table_rows"])
+    assert any(row["status"] != "visible" for row in writer["reference_material"])
+    assert result["report_versions"]
 
 
 @pytest.mark.parametrize("name,policy", [("H3", None), ("H4", 2)])

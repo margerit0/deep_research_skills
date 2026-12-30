@@ -2,7 +2,11 @@ import type { VerificationFinding } from '../data/reportDelivery'
 import type { ReportPresentation } from '../data/reportPresentation'
 import type { ReportVerification as Verification } from '../state/useReportDelivery'
 import { ResearchCoverage } from './ResearchCoverage'
-import { lightCategoryLabels, lightSeverityLabels } from '../data/lightReportReview'
+import {
+  lightCategoryLabels,
+  lightSeverityLabels,
+  materialLimitText,
+} from '../data/lightReportReview'
 import './reportVerification.css'
 
 export function ReportVerification({
@@ -76,6 +80,23 @@ export function ReportVerification({
           </summary>
           {open && (
             <div className="cw-verification-details">
+              {!!light?.material_limits?.items.length && (
+                <div data-testid="review-material-limits" role="note" aria-label="本稿复查材料限制">
+                  <h4>本稿复查材料限制</h4>
+                  <ul>
+                    {light.material_limits.items.map((item) => (
+                      <li
+                        key={`${item.ref}-${item.kind}`}
+                        data-material-ref={item.ref}
+                        data-kind={item.kind}
+                      >
+                        {materialLimitText(item)}
+                      </li>
+                    ))}
+                  </ul>
+                  <p>这里只说明本次复查看到的材料范围；研究限制和已有审阅意见分别保留。</p>
+                </div>
+              )}
               {light &&
                 (light.status === 'completed' ? (
                   light.issues?.length ? (
@@ -166,6 +187,8 @@ export function ReportVerification({
       <ResearchCoverage
         coverage={presentation.researchCoverage}
         issues={presentation.scopeIssues}
+        reasons={presentation.scopeReasons}
+        researchId={presentation.researchId}
       />
     </>
   )

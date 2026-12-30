@@ -15,6 +15,109 @@ from tests.evidence_control_fixtures import confirmed_state
 from tests.test_research_coverage import coverage_state, decision
 
 
+def _legacy_visible_materials(state):
+    """Frozen pre-change selection, to keep the old S failure observable."""
+    import json
+    import hashlib
+    import re
+    from deep_research.research_coverage import _archives, _directory
+    owner = state["research_id"]
+    values = {}
+    for record, _ in _archives(state, owner)[2]:
+        if _directory(record):
+            continue
+        body = record["text"]
+        if len(body) <= 1200:
+            spans = [(0, len(body))]
+        else:
+            matches = list(re.finditer(r"(?m)^.*(?:仅|条件|例外|不支持|unless|except|only|supports|require).*$", body, re.I))
+            spans = [(max(0, match.start() - 160), min(len(body), match.start() + 1040)) for match in matches[:3]]
+            if not spans:
+                spans = [(0, min(1000, len(body)))]
+        for start, end in spans:
+            reference = {"url": record["url"], "body_sha256": record["body_sha256"], "start": start, "end": end,
+                         "text_sha256": hashlib.sha256(body[start:end].encode()).hexdigest()}
+            identity = "material-" + hashlib.sha256(json.dumps([owner, reference], ensure_ascii=False,
+                                                                sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+            values[identity] = {"id": identity, "url": record["url"], "title": record["title"], "text": body[start:end][:480]}
+    selected, used = [], 0
+    for key in sorted(values):
+        row = values[key]
+        size = len(json.dumps(row, ensure_ascii=False, sort_keys=True, separators=(",", ":")))
+        if used + size + 1 <= 1800:
+            selected.append(row)
+            used += size + 1
+    return selected
+
+
+@pytest.mark.parametrize("topic", ["tools", "venues"])
+def test_t22_s_actual_supervisor_messages_cover_objects_both_scopes_and_late_condition(monkeypatch, tmp_path, topic):
+    import json
+    from deep_research import multi_agent_supervisor as supervisor
+    from deep_research.research_coverage import visible_materials
+    from langchain_core.utils.function_calling import convert_to_openai_tool
+    from tests.research_gaps_scope_fixtures import capture, scope_sample
+    state, terms = scope_sample(topic)
+    original = state["sources"][2]
+    body = "Background. " * 180 + original["text"]
+    replacement = capture(original["url"], body, original["title"])
+    state["sources"][2] = state["source_evidence"][2] = replacement
+    for task in state["task_records"]:
+        for key in ("sources", "source_evidence"):
+            task["result"][key] = [replacement if row["url"] == replacement["url"] else row
+                                   for row in task["result"][key]]
+    old = _legacy_visible_materials(state)
+    assert not any(terms["term"] in row["text"] and row["url"] == replacement["url"] for row in old)
+    visible = visible_materials(state)
+    assert {state["sources"][index]["url"] for index in range(3)} <= {row["url"] for row in visible}
+    assert any(terms["term"] in row["text"] and "不能据此" in row["text"] for row in visible if row["url"] == replacement["url"])
+    received, schemas = [], []
+    def select(role, default, *, tools):
+        schemas.extend(convert_to_openai_tool(tool) for tool in tools)
+        return SimpleNamespace()
+    async def invoke(model, messages):
+        received.append(json.loads(json.dumps([message.model_dump(mode="json") for message in messages], ensure_ascii=False)))
+        return AIMessage(content="", tool_calls=[])
+    monkeypatch.setattr(supervisor, "selected_model", select)
+    monkeypatch.setattr(supervisor, "current_tasks", lambda: None)
+    monkeypatch.setattr(supervisor, "ainvoke_with_stream_retry", invoke)
+    state["supervisor_messages"] = [HumanMessage(content="核对本次已确认的方向。")]
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope, receipt_usage
+    journal = SubmissionJournal(tmp_path / "scope-materials.sqlite3")
+    with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id="run"):
+        asyncio.run(supervisor.supervisor(state))
+    assert len(received) == 1
+    content = received[0][0]["content"]
+    position = content.index('{"version":1,"details_version":1')
+    payload, _ = json.JSONDecoder().raw_decode(content[position:])
+    assert payload["materials"] == [{key: row[key] for key in ("id", "url", "title", "text")} for row in visible]
+    assert payload["directions"][0]["object_ids"] == ["object-a", "object-b"]
+    schema = json.dumps(schemas)
+    assert "material_id" in schema and "category" in schema and "body_sha256" not in schema
+    assert "text_sha256" not in schema and len(coverage_prompt(state)) <= 4000
+    reordered = deepcopy(state)
+    for key in ("sources", "source_evidence", "task_records"):
+        reordered[key].reverse()
+    assert visible_materials(reordered) == visible
+    assert len(state["sources"]) == 43 and len(state["source_evidence"]) == 44
+    usage = receipt_usage(journal, "thread", state["research_id"], "run")
+    assert usage["budget"]["supervisor"]["used"] == 1 and usage["run_totals"]["search_requests"] == 0
+
+
+def test_t22_t23_insufficient_supervisor_window_keeps_pending_without_new_search(monkeypatch):
+    from deep_research.research_coverage import visible_materials, public_coverage
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    state, terms = scope_sample()
+    original = sample_finding(state, terms, benchmark_only=True)
+    state["effective_config"]["research_budget"]["supervisor_context_chars"] = 1800
+    assert visible_materials(state) == []
+    coverage = validate_coverage(state, original)
+    assert not coverage["complete"] and coverage["directions"][0]["status"] == "pending"
+    assert all(row["kind"] == "pending" for row in public_coverage(coverage)["explanation"]["items"])
+    assert len(coverage_prompt(state)) <= 600
+
+
 def accepted_comparison():
     raw = confirmed_state()["scoping"]
     raw["directions"][0]["title"] = "比较 Alpha 的定位与 Beta 的功能"

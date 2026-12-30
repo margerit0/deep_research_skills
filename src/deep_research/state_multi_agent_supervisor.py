@@ -151,8 +151,33 @@ class LightCoverageSupport(BaseModel):
         description="Short material IDs from the currently visible snapshot; the program resolves source positions.")
 
 
+class LightGapEvidence(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    material_id: str = Field(min_length=1, max_length=128,
+                             description="One short ID actually visible in this decision's material snapshot.")
+    role: Literal["capability_table", "integration_guide", "native_feature_list", "official_document",
+                  "comparison", "required_page", "terms", "schedule", "quote"]
+
+
+class LightCoverageGap(CoverageGap):
+    category: Literal["pending", "missing_condition", "scope_difference", "conflicting_evidence",
+                      "required_page_missing", "required_page_partial", "detail_unavailable"] | None = None
+    focus: Literal["native_capability", "integration_capability", "applicable_version", "necessary_condition",
+                   "comparable_benchmark", "time_scope", "region_scope"] | None = None
+    subject: Literal["subagent", "parallel_workspace", "orchestration", "benchmark", "group_booking",
+                     "opening_hours", "holiday_hours", "fees", "accessibility"] | None = None
+    dimension_id: str | None = Field(default=None, max_length=128)
+    required_url: str | None = Field(default=None, max_length=4096)
+    necessity: Literal["necessary", "additional", "undetermined"] | None = Field(default=None,
+        description="Additional comparison is not a gap unless required by accepted scope or a conclusion premise.")
+    evidence: list[LightGapEvidence] = Field(default=[], max_length=4,
+        description="For scope difference or conflict, identify each visible side and its actual role; never invent links.")
+
+
 class LightCoverageFinding(CoverageFinding):
     support: list[LightCoverageSupport] = Field(default=[], max_length=512)
+    gaps: list[str | LightCoverageGap] = Field(default=[], max_length=32)
+    conflicts: list[str | LightCoverageGap] = Field(default=[], max_length=32)
 
 
 class LightResearchDelegation(ResearchDelegation):

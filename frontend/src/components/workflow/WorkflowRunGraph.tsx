@@ -64,7 +64,7 @@ function WorkflowRunGraphForTurn({ controller }: { controller: WorkspaceControll
         aria-pressed={selected.id === node.id}
         aria-expanded={selected.id === node.id && state.inspectorOpen}
         aria-controls="cw-inspector"
-        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}${presentation.researchRestricted ? '，研究范围受限' : ''}` : ''}，查看节点详情`}
+        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}${presentation.researchRestricted ? `，${presentation.scopeLabel ?? '研究范围受限'}` : ''}` : ''}，查看节点详情`}
         onClick={() => inspectNode(node.id)}
       >
         <span className="cw-row">
@@ -84,7 +84,7 @@ function WorkflowRunGraphForTurn({ controller }: { controller: WorkspaceControll
         )}
         {presentation?.researchRestricted && (
           <span className="cw-node-verification" data-research-restricted="true">
-            研究范围受限
+            {presentation.scopeLabel ?? '研究范围受限'} · 查看原因
           </span>
         )}
       </button>

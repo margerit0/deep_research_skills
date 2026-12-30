@@ -621,9 +621,13 @@ def _light_source_references(state, report, records):
     """Resolve manuscript labels against frozen captures, never catalog positions."""
     labels = _reference_urls(report)
     frozen = defaultdict(set)
+    writer_captures = defaultdict(set)
     for row in [*state.get("_writer_ranges", []), *state.get("writing_source_evidence", [])]:
         if isinstance(row, dict) and isinstance(row.get("url"), str) and row.get("body_sha256"):
             frozen[normalized_url(row["url"])].add(row["body_sha256"])
+    for row in state.get("_writer_ranges", []):
+        if isinstance(row, dict) and isinstance(row.get("url"), str) and row.get("body_sha256"):
+            writer_captures[normalized_url(row["url"])].add(row["body_sha256"])
     explicit = state.get("report_source_refs") or {}
     resolved = {}
     for number, urls in sorted(labels.items()):
@@ -631,9 +635,17 @@ def _light_source_references(state, report, records):
             continue
         url = normalized_url(next(iter(urls)))
         matches = {source_key(row) for row in records if normalized_url(row["url"]) == url}
-        stated = explicit.get(str(number), explicit.get(number)) if isinstance(explicit, dict) else None
-        if isinstance(stated, dict) and normalized_url(stated.get("url", "")) == url:
-            matches = {key for key in matches if key[1] == stated.get("body_sha256")}
+        # A revision can reorder its bibliography.  Transfer trusted capture
+        # identities by their URL, never by applying a parent's number to it.
+        stated = {row.get("body_sha256") for row in explicit.values()
+                  if isinstance(row, dict) and normalized_url(row.get("url", "")) == url} \
+            if isinstance(explicit, dict) else set()
+        if stated:
+            matches = {key for key in matches if key[1] in stated}
+        elif writer_captures[url]:
+            # A saved all-archive inventory is broader than the actual writer
+            # input.  It cannot make a uniquely adopted capture ambiguous.
+            matches = {key for key in matches if key[1] in writer_captures[url]}
         elif frozen[url]:
             matches = {key for key in matches if key[1] in frozen[url]}
         if len(matches) == 1:
@@ -653,6 +665,14 @@ def _light_terms(text):
     # Shared selector terms are relevance hints. They never prove a claim.
     from deep_research.evidence_selection import _terms
     return _terms(re.sub(r"https?://\S+", "", text))
+
+
+def _light_issue_numbers(issue, text):
+    values = {number for number in issue.get("source_refs", []) if type(number) is int} \
+        if isinstance(issue.get("source_refs"), list) else set()
+    for match in re.finditer(r"\[(\d+)\]|(?:来源|引用|source|ref(?:erence)?|citation)\s*(?:编号\s*)?(\d+)", text, re.I):
+        values.add(int(match[1] or match[2]))
+    return values
 
 
 def _light_passages(record, text, *, maximum=6):
@@ -687,18 +707,38 @@ def _light_passages(record, text, *, maximum=6):
         selected.append((score, start, end))
         if len(selected) == maximum:
             break
-    # Keep a small amount of adjacent original context around the relevance
-    # hit, including following exceptions which need not repeat the title.
-    return [{"url": record["url"], "body_sha256": record["body_sha256"],
-             "start": record["start"] + max(0, start - 200),
-             "end": record["start"] + min(len(body), end + 400),
-             "relevance": score} for score, start, end in selected]
+    result = []
+    for score, start, end in selected:
+        left, right = max(0, start - 200), min(len(body), end + 400)
+        # Repair line boundaries and an intersecting Markdown table as a unit.
+        # A data-row match must retain its column names, not just its cells.
+        line_start = body.rfind("\n", max(0, left - 320), left)
+        if line_start >= 0:
+            left = line_start + 1
+        line_end = body.find("\n", right, min(len(body), right + 320))
+        if line_end >= 0:
+            right = line_end + 1
+        lines = list(re.finditer(r"[^\n]*(?:\n|$)", body))
+        tables = []
+        for line in lines:
+            if line.group().strip().startswith("|") and "|" in line.group().strip()[1:]:
+                if tables and tables[-1][1] == line.start():
+                    tables[-1] = tables[-1][0], line.end()
+                else:
+                    tables.append((line.start(), line.end()))
+        for lo, hi in tables:
+            if lo < right and left < hi and hi - lo <= 4096:
+                left, right = min(left, lo), max(right, hi)
+        result.append({"url": record["url"], "body_sha256": record["body_sha256"],
+                       "start": record["start"] + left, "end": record["start"] + right,
+                       "relevance": score})
+    return result
 
 
-def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT):
+def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT, issues_report=None, issue_source_refs=None):
     """Choose one bounded same-capture view for each advisory report step.
 
-    A fresh view gives important issues first use of the original-text budget.
+    Every cited condition gets a readable unit before competing old opinions.
     Report labels, task labels and catalog positions remain different namespaces.
     The returned ``issue_material`` and ranges are private selection receipts;
     they contain no duplicate source prose and grant no writing permission.
@@ -711,6 +751,14 @@ def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT):
     owner = state.get("active_research_id") or state.get("research_id")
     records = _accepted_records(state.get("source_evidence", []), state.get("sources", []), research_id=owner)
     references = _light_source_references(state, report, records)
+    issues_report = issues_report if isinstance(issues_report, str) else state.get("_light_revision_issue_report", report)
+    issue_source_refs = issue_source_refs if isinstance(issue_source_refs, dict) else state.get("_light_revision_issue_source_refs")
+    issue_state = {**state, **({"report_source_refs": issue_source_refs} if isinstance(issue_source_refs, dict) else {})}
+    if isinstance(issue_source_refs, dict) and issues_report != report:
+        # The new writer's selected capture cannot retroactively settle an
+        # unresolved parent citation.  Its saved mapping is the parent scope.
+        issue_state["_writer_ranges"] = list(issue_source_refs.values())
+    issue_references = _light_source_references(issue_state, issues_report, records)
     by_key = defaultdict(list)
     for row in records:
         by_key[source_key(row)].append(row)
@@ -719,6 +767,7 @@ def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT):
     for key in by_key:
         versions[normalized_url(key[0])].add(key[1])
     hints, required, material = {}, [], []
+    reference_units, extras = {}, []
     severity = {"important": 0, "general": 1, "suggestion": 2}
     ordered_issues = sorted(enumerate(issues), key=lambda pair: (
         severity.get(pair[1].get("severity"), 3) if isinstance(pair[1], dict) else 3, pair[0]))
@@ -740,15 +789,60 @@ def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT):
             return False
         required[:] = trial
         return True
+    # A genuine important finding also has a minimum readable unit.  Reserve
+    # one candidate per exact source, rather than all six alternate passages.
+    # General and optional historical advice waits until current citations.
+    for _, issue in ordered_issues:
+        if not isinstance(issue, dict) or issue.get("severity") != "important":
+            continue
+        text = "\n".join(issue.get(key, "") for key in ("problem", "suggestion", "location")
+                         if isinstance(issue.get(key), str))
+        numbers = _light_issue_numbers(issue, text)
+        if numbers and any(str(number) not in issue_references for number in numbers):
+            continue
+        keys = {source_key(issue_references[str(number)]) for number in numbers}
+        candidates = [row for row in records if source_key(row) in keys] if keys else [
+            row for row in records if len(versions[normalized_url(row["url"])]) == 1]
+        passages = [(row, _light_passages(row, text)) for row in candidates]
+        passages = [(row, spans) for row, spans in passages if spans]
+        if not keys and passages:
+            best = max(max(span["relevance"] for span in spans) for _, spans in passages)
+            winners = {source_key(row) for row, spans in passages if max(span["relevance"] for span in spans) == best}
+            passages = [(row, spans) for row, spans in passages if source_key(row) in winners] if len(winners) == 1 else []
+        for row, spans in passages:
+            hints[source_key(row)] = hints.get(source_key(row), "") + "\n" + text
+            reserve(spans[0])
+    # First give each actual manuscript citation its best complete condition.
+    # Secondary windows and old opinions cannot starve an unchanged citation.
+    for number, reference in references.items():
+        related = [line for line in report.splitlines() if f"[{number}]" in line and not extract_urls(line)]
+        key = source_key(reference)
+        titles = "\n".join(row.get("title", "") for row in by_key[key] if isinstance(row.get("title"), str))
+        text = "\n".join(related) + "\n" + titles + "\n" + state.get("user_requirements", "")
+        hints[key] = hints.get(key, "") + "\n" + text
+        units = [span for row in by_key[key] for span in _light_passages(row, text, maximum=2)]
+        units.sort(key=lambda row: (-row["relevance"], row["start"], row["end"]))
+        reference_units[number] = units
+    primary = [(number, units[0]) for number, units in reference_units.items() if units]
+    for number, span in sorted(primary, key=lambda pair: (source_key(pair[1]), pair[1]["start"])):
+        reserve(span)
+    # Keep a complete late condition before broad optional old-issue context.
+    for number, units in sorted(reference_units.items(), key=lambda pair: source_key(references[pair[0]])):
+        for span in units[1:]:
+            reserve(span)
+
     for index, issue in ordered_issues:
         if not isinstance(issue, dict):
             material.append({"issue_index": index, "status": "unlocated", "source_versions": []})
             continue
         text = "\n".join(issue.get(key, "") for key in ("problem", "suggestion", "location")
                          if isinstance(issue.get(key), str))
-        declared = [references[str(number)] for number in issue.get("source_refs", [])
-                    if type(number) is int and str(number) in references] if isinstance(issue.get("source_refs"), list) else []
-        if issue.get("source_refs") and not declared:
+        # A textual [10] has exactly the same manuscript namespace as an
+        # explicit array.  Its unresolved version must never become another
+        # page's high-scoring quotation.
+        numbers = _light_issue_numbers(issue, text)
+        declared = [issue_references[str(number)] for number in sorted(numbers) if str(number) in issue_references]
+        if numbers and len(declared) != len(numbers):
             material.append({"issue_index": index, "status": "unlocated", "source_versions": []})
             continue
         keys = {source_key(row) for row in declared}
@@ -765,30 +859,28 @@ def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT):
         selected = []
         for row, spans in passages:
             hints[source_key(row)] = hints.get(source_key(row), "") + "\n" + text
-            for span in spans:
+            # Buy one good unit per source before its alternative candidates.
+            for span in spans[:1]:
                 if not reserve(span):
                     continue
                 selected.append({key: value for key, value in span.items() if key != "relevance"})
+            extras.extend(spans[1:])
+            if not selected:
+                for span in required:
+                    if source_key(span) != source_key(row):
+                        continue
+                    lo, hi = span["start"] - row["start"], span["end"] - row["start"]
+                    if _light_terms(text) & _light_terms(row["text"][lo:hi]):
+                        selected.append(span)
         material.append({"issue_index": index, "status": "located" if selected else "unlocated",
                          "source_versions": selected})
-    # First reads also seek the manuscript's actual citations and its exceptions.
-    for number, reference in references.items():
-        related = []
-        for line in report.splitlines():
-            if f"[{number}]" in line and not extract_urls(line):
-                related.append(line)
-        key = source_key(reference)
-        # Adopted titles are local relevance hints as well. They let a fresh
-        # manuscript locate its cited conditions across languages before any
-        # review exists; neither a title nor a match supplies semantic proof.
-        titles = "\n".join(row.get("title", "") for row in by_key[key] if isinstance(row.get("title"), str))
-        text = "\n".join(related) + "\n" + titles + "\n" + state.get("user_requirements", "")
-        hints[key] = hints.get(key, "") + "\n" + text
-        for row in by_key[key]:
-            for span in _light_passages(row, text, maximum=2):
-                reserve(span)
+    for span in extras:
+        reserve(span)
     windows = allocate_required_excerpts(records, limit, required, hints=hints)
-    bounded = [_slice(row, offset, size) for row, offset, size in windows if size]
+    # A fair allocator may have only one punctuation character left for a page.
+    # Do not send that token and call it a readable source.
+    bounded = [_slice(row, offset, size) for row, offset, size in windows
+               if size >= min(80, len(row["text"])) and re.search(r"[\w\u4e00-\u9fff]", row["text"][offset:offset + size])]
     total = sum(len(row["text"]) for row in bounded)
     if total > limit:
         raise ValueError("light_material_budget_exceeded")
@@ -803,10 +895,34 @@ def light_evidence_payload(state, report, *, issues=(), limit=WRITER_LIMIT):
         if cursor < row["end"]:
             omitted.append({"url": row["url"], "body_sha256": row["body_sha256"], "start": cursor, "end": row["end"]})
     adopted = {normalized_url(row.get("url", "")) for row in state.get("sources", []) if isinstance(row, dict)}
+    reference_material = []
+    def shown(span):
+        return any(source_key(view) == source_key(span) and view["start"] <= span["start"]
+                   and span["end"] <= view["end"] for view in bounded)
+    for number, urls in sorted(_reference_urls(report).items(), key=lambda pair: int(pair[0])):
+        reference = references.get(str(number))
+        if len(urls) != 1:
+            status = "ambiguous_version"
+        elif reference is None:
+            url = normalized_url(next(iter(urls)))
+            status = "ambiguous_version" if any(normalized_url(row["url"]) == url for row in records) else "no_body"
+        else:
+            candidates = by_key[source_key(reference)]
+            views = [view for view in bounded if source_key(view) == source_key(reference)]
+            units = reference_units.get(str(number), [])
+            if not any(row.get("body_kind") == "raw_content" for row in candidates):
+                status = "no_body"
+            elif not views:
+                status = "not_shown"
+            elif units:
+                status = "visible" if all(shown(span) for span in units) else "partial"
+            else:
+                status = "visible" if all(shown(row) for row in candidates) else "partial"
+        reference_material.append({"ref": int(number), "status": status})
     return {"sources": bounded, "missing_source_text": sorted(url for url in adopted
                 if url and not any(normalized_url(row["url"]) == url for row in bounded)),
             "omitted_source_ranges": _unique_dicts(omitted), "issue_material": sorted(material, key=lambda row: row["issue_index"]),
-            "source_refs": references, "source_text_characters": total}
+            "source_refs": references, "source_text_characters": total, "reference_material": reference_material}
 
 
 def _range(item):

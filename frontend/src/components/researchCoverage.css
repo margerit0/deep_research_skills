@@ -18,11 +18,13 @@
     gap: 6px 10px;
   }
   h4,
+  h5,
   p,
   ul {
     margin: 0;
   }
   h4,
+  h5,
   b {
     color: var(--cw-text);
     font-size: 12px;
@@ -33,6 +35,41 @@
   .cw-coverage-count {
     margin-left: auto;
     font-variant-numeric: tabular-nums;
+  }
+  .cw-coverage-first {
+    margin-top: 10px;
+    color: var(--cw-text);
+  }
+  .cw-coverage-toggle {
+    margin-top: 8px;
+    min-height: 32px;
+    white-space: normal;
+    text-align: left;
+  }
+  .cw-coverage-explanations {
+    margin-top: 10px;
+  }
+  .cw-coverage-explanations article {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--cw-line);
+    min-width: 0;
+    outline-offset: 3px;
+  }
+  .cw-coverage-explanations p {
+    margin-top: 6px;
+  }
+  .cw-coverage-evidence {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    list-style: none;
+    padding: 0;
+    margin-top: 8px;
+  }
+  .cw-coverage-evidence a {
+    display: inline-block;
+    padding: 4px 0;
   }
   .cw-coverage-state {
     padding: 2px 7px;

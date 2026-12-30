@@ -56,6 +56,212 @@ def decision(state, identity="complete"):
              "support": support, "gaps": [], "conflicts": [], "after": [], "resolves": []}]
 
 
+def test_t24_pending_survives_parent_and_receipt_public_processing():
+    from deep_research.research_coverage import public_coverage
+    state = coverage_state()
+    result = validate_coverage(state, [])
+    first = public_coverage(result, research_id=state["research_id"])
+    second = public_coverage(first, research_id=state["research_id"])
+    assert first == second
+    assert first["directions"][0]["status"] == "pending"
+    assert first["directions"][0]["gaps"] == []
+    assert first["explanation"]["items"][0]["kind"] == "pending"
+
+
+@pytest.mark.parametrize("topic", ["tools", "venues"])
+def test_t20_s_scope_difference_is_retained_and_unrequested_benchmark_is_not_a_gap(topic):
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample(topic)
+    result = validate_coverage(state, sample_finding(state, terms))
+    active = result["directions"][0]["active_gaps"]
+    assert [row["gap_id"] for row in active] == ["scope-difference"]
+    public = public_coverage(result, research_id=state["research_id"])
+    assert public_coverage(public, research_id=state["research_id"]) == public
+    item = next(row for row in public["explanation"]["items"] if row["kind"] == "scope_difference")
+    assert item["object_id"] == "object-b" and item["object_label"] == terms["names"][1]
+    assert item["subject"] == terms["subject"] and item["focus"] == "native_capability"
+    assert {row["role"] for row in item["evidence"]} == {"capability_table", "integration_guide"}
+    assert len(item["evidence"]) == 2 and result["required_pages_missing"] == []
+    extra = validate_coverage(state, sample_finding(state, terms, benchmark_only=True))
+    assert extra["directions"][0]["active_gaps"] == []
+
+
+def test_t20_explicit_benchmark_cannot_be_ignored_by_models_additional_flag():
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample(benchmark_required=True)
+    result = validate_coverage(state, sample_finding(state, terms, benchmark_only=True))
+    assert [row["gap_id"] for row in result["directions"][0]["active_gaps"]] == ["extra-benchmark"]
+    item = next(row for row in public_coverage(result)["explanation"]["items"] if row["kind"] == "missing_condition")
+    assert item["focus"] == "comparable_benchmark" and item["subject"] == "benchmark"
+
+
+@pytest.mark.parametrize("reason", ["能力表与集成指南分别讨论自身能力和接入功能。",
+                                    "两份说明分别讨论自身功能和接入功能。", "已核对两类资料的层次。"])
+def test_t23_verified_scope_difference_does_not_depend_on_private_reason_keywords(reason):
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample()
+    finding = sample_finding(state, terms)
+    finding[0]["conflicts"][0]["reason"] = reason
+    result = validate_coverage(state, finding)
+    assert [row["gap_id"] for row in result["directions"][0]["active_gaps"]] == ["scope-difference"]
+    item = next(row for row in public_coverage(result)["explanation"]["items"] if row["kind"] == "scope_difference")
+    assert item["object_id"] == "object-b" and item["subject"] == "subagent"
+    assert len(item["evidence"]) == 2
+    finding[0]["conflicts"][0]["evidence"] = []
+    finding[0]["conflicts"][0]["category"] = "pending"
+    finding[0]["conflicts"][0]["reason"] = "待判断"
+    pending = validate_coverage(state, finding)
+    assert pending["directions"][0]["active_gaps"] == []
+
+
+@pytest.mark.parametrize("public_old_snapshot", [False, True])
+def test_t24_later_resolution_survives_old_snapshot_and_preserves_monotonic_settlement(public_old_snapshot):
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample()
+    finding = sample_finding(state, terms)
+    first = validate_coverage(state, finding)
+    closure = deepcopy(finding)
+    closure[0].update(decision_id="fourth-round-resolved", after=["third-round-close"], resolves=["scope-difference"],
+                      gaps=[], conflicts=[])
+    state.update(research_coverage=first, research_iterations=4)
+    later = validate_coverage(state, closure)
+    assert later["complete"] and later["directions"][0]["active_gaps"] == []
+    assert "scope-difference" in {row["gap_id"] for row in later["directions"][0]["resolved_gaps"]}
+    old = public_coverage(first) if public_old_snapshot else first
+    state["task_records"][0]["result"]["budget_context"] = {"research_coverage": old}
+    replayed = validate_coverage({**state, "research_coverage": later}, [])
+    assert replayed == later and public_coverage(replayed)["explanation"]["items"] == []
+    assert public_coverage(replayed)["settled_round"] == 4
+    assert public_coverage(replayed)["observation_count"] > public_coverage(first)["observation_count"]
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_t21_only_accepted_required_page_creates_a_missing_or_partial_reason(partial):
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding, capture as sample_capture
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample("venues")
+    scope = state["research_constraints"]["accepted_scope"]
+    required = "https://research.example.invalid/venues/required-terms"
+    scope["required_pages"] = [required]
+    if partial:
+        record = sample_capture(required, "场馆乙开放时间已取得，团体预约条件尚在未取得的后半页。", "指定条款页")
+        record.update(truncated=True, body_characters=record["end"] + 400)
+        state["sources"].append(record)
+        state["source_evidence"].append(record)
+    finding = sample_finding(state, terms, benchmark_only=True)
+    finding[0]["gaps"].append({"id": "fake-locator-required", "kind": "required_page", "object_id": "object-a",
+                               "dimension": terms["dimension"], "required_url": scope["locator_pages"][0],
+                               "reason": "定位页未取得必要正文。"})
+    result = validate_coverage(state, finding)
+    assert result["required_pages_missing"] == [required]
+    assert len(result["directions"][0]["active_gaps"]) == 1
+    item = public_coverage(result)["explanation"]["items"][0]
+    assert item["kind"] == ("required_page_partial" if partial else "required_page_missing")
+    assert item["evidence"] == [{"role": "required_page", "url": required}]
+
+
+@pytest.mark.parametrize("variant", ["failure", "budget", "rejected", "recovered", "unknown"])
+def test_t23_real_task_limit_is_scoped_and_recovery_or_rejection_does_not_create_a_gap(variant):
+    from tests.research_gaps_scope_fixtures import scope_sample
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample()
+    task = state["task_records"][-1]
+    task.update(status="receipt_unknown" if variant == "unknown" else "failed", object_ids=["object-b"],
+                dimensions=[terms["dimension"]], result={})
+    if variant == "budget":
+        task["result"]["failure_reason"] = "query_limit"
+    elif variant == "rejected":
+        task["result"]["dispatch_status"] = "not_dispatched"
+    elif variant == "recovered":
+        task["status"] = "completed"
+    result = validate_coverage(state, [])
+    items = public_coverage(result)["explanation"]["items"]
+    limited = [row for row in items if row["kind"] != "pending"]
+    if variant in {"rejected", "recovered"}:
+        assert limited == [] and result["directions"][0]["status"] == "pending"
+    else:
+        assert len(limited) == 1 and limited[0]["object_id"] == "object-b"
+        assert limited[0]["kind"] == ("budget_limited" if variant == "budget" else "task_incomplete")
+        if variant == "budget":
+            assert limited[0]["budget"] == "query"
+        assert result["directions"][0]["status"] == "limited"
+
+
+def test_t23_same_scope_opposing_lists_have_distinct_classification_and_no_invented_subtopic():
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding, capture as sample_capture
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample()
+    for index, polarity in [(1, "支持"), (2, "不支持")]:
+        original = state["sources"][index]
+        record = sample_capture(original["url"], f"工具乙版本3原生功能清单：{polarity}子代理。", "工具乙原生功能清单")
+        state["sources"][index] = state["source_evidence"][index] = record
+        for task in state["task_records"]:
+            for key in ("sources", "source_evidence"):
+                task["result"][key] = [record if row["url"] == record["url"] else row for row in task["result"][key]]
+    finding = sample_finding(state, terms)
+    gap = finding[0]["conflicts"][0]
+    gap.update(category="conflicting_evidence", reason="同一对象版本3原生子代理功能清单存在相反说明。")
+    for evidence in gap["evidence"]:
+        evidence["role"] = "native_feature_list"
+    result = public_coverage(validate_coverage(state, finding))
+    item = next(row for row in result["explanation"]["items"] if row["kind"] != "pending")
+    assert item["kind"] == "conflicting_evidence" and item["subject"] == "subagent"
+    assert len(item["evidence"]) == 2 and {row["role"] for row in item["evidence"]} == {"native_feature_list"}
+    gap.pop("subject")
+    result = public_coverage(validate_coverage(state, finding))
+    assert "subject" not in next(row for row in result["explanation"]["items"] if row["kind"] != "pending")
+
+
+@pytest.mark.parametrize("variant", ["external_service", "other_object", "unseen_material", "missing_subject"])
+def test_t23_venue_external_service_role_requires_actual_visible_object_and_subject(variant):
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding, capture as sample_capture
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample("venues")
+    objects = state["research_constraints"]["accepted_scope"]["objects"]
+    objects[0]["name"], objects[1]["name"] = "North Gallery", "River Museum"
+    for index in range(2):
+        prior = state["sources"][index]
+        record = sample_capture(prior["url"], prior["text"].replace("场馆甲", "North Gallery").replace("场馆乙", "River Museum"),
+                                prior["title"].replace("场馆甲", "North Gallery").replace("场馆乙", "River Museum"))
+        state["sources"][index] = state["source_evidence"][index] = record
+        for task in state["task_records"]:
+            for key in ("sources", "source_evidence"):
+                task["result"][key] = [record if row["url"] == record["url"] else row for row in task["result"][key]]
+    prior = state["sources"][2]
+    text = ("River Museum visitor service guide describes an external booking desk and inspection of group reservation records. "
+            "Inspecting records does not prove the museum directly confirms group reservations.")
+    if variant == "other_object":
+        text = text.replace("River Museum", "North Gallery")
+    elif variant == "missing_subject":
+        text = "River Museum visitor service guide describes an external desk for general visitor inquiries."
+    record = sample_capture(prior["url"], text, "Visitor service guide")
+    state["sources"][2] = state["source_evidence"][2] = record
+    for task in state["task_records"]:
+        for key in ("sources", "source_evidence"):
+            task["result"][key] = [record if row["url"] == record["url"] else row for row in task["result"][key]]
+    finding = sample_finding(state, terms)
+    gap = finding[0]["conflicts"][0]
+    gap["reason"] = "自身服务与外部服务说明分别讨论预约流程。"
+    if variant == "unseen_material":
+        next(row for row in gap["evidence"] if row["role"] == "integration_guide")["material_id"] = "material-unseen"
+    result = public_coverage(validate_coverage(state, finding))
+    if variant in {"other_object", "unseen_material"}:
+        assert all(row["kind"] != "scope_difference" for row in result["explanation"]["items"])
+    else:
+        item = next(row for row in result["explanation"]["items"] if row["kind"] == "scope_difference")
+        assert item["object_id"] == "object-b" and item["object_label"] == "River Museum"
+        assert {row["role"] for row in item["evidence"]} == {"capability_table", "integration_guide"}
+        assert len(item["evidence"]) == 2
+        if variant == "missing_subject":
+            assert "subject" not in item
+        else:
+            assert item["subject"] == "group_booking"
+
+
 @pytest.mark.parametrize("variant", ["one_object", "missing_dimension", "no_judgment", "unknown_judgment",
     "no_support_judgment", "wrong_version", "wrong_excerpt", "out_of_range", "foreign_research",
     "wrong_body_hash", "snippet", "truncated", "directory", "same_name_project", "same_name_without_locator", "unrelated_page"])

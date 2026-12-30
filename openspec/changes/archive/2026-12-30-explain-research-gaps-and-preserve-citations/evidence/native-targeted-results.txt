@@ -1,0 +1,21 @@
+
+> atlas-workspace@0.1.0 test
+> playwright test tests/submission-api.spec.ts --workers=1 --grep gaps --output=test-results/gaps-native --reporter=list
+
+[WebServer] (node:9764) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:53024) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+[WebServer]   - import "./tests/isolationProxy" without a file extension (vite.config.ts:4:32). Add the file extension
+[WebServer] Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+Running 3 tests using 1 worker
+
+(node:20720) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 1 tests\submission-api.spec.ts:419:3 › gaps native: S tools important actual settlement revision and restart (38.3s)
+  ok 2 tests\submission-api.spec.ts:419:3 › gaps native: S venues clean actual settlement revision and restart (39.5s)
+  ok 3 tests\submission-api.spec.ts:419:3 › gaps native: S tools same actual settlement revision and restart (49.9s)
+
+  3 passed (2.2m)

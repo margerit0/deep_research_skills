@@ -79,6 +79,7 @@ def _public_review(review, report_sha256, claim_limit, report, research_id):
         if review.get("report_sha256", report_sha256) != report_sha256 or review.get("research_id", research_id) != research_id:
             summary = {**summary, "status": "unavailable"}
             summary.pop("issues", None)
+            summary.pop("material_limits", None)
         identity = {key: deepcopy(review[key]) for key in
                     ("writing_attempt_id", "research_id", "run_id", "turn_id", "attempt_id", "report_sha256") if key in review}
         # Older advisory records have no independent reviewer identity. Keep

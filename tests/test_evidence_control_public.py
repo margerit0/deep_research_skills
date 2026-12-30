@@ -38,6 +38,111 @@ def test_s1_public_coverage_keeps_details_and_discards_private_observations():
     assert coverage["observations"] == original["observations"]
 
 
+@pytest.mark.parametrize("damage", ["private", "bad_kind", "wrong_direction", "wrong_object", "wrong_label",
+                                     "wrong_material", "bad_link", "bad_focus", "bad_subject", "bad_extension"])
+def test_t25_explanation_item_isolation_keeps_valid_state_and_never_publishes_private_data(damage):
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample()
+    coverage = validate_coverage(state, sample_finding(state, terms))
+    original = public_coverage(coverage)
+    item = next(row for row in coverage["explanation"]["items"] if row["kind"] == "scope_difference")
+    mutated = deepcopy(item)
+    if damage == "private":
+        mutated.update(reason=PRIVATE, judgment=PRIVATE, prompt=PRIVATE, excerpt=PRIVATE, task_reply=PRIVATE)
+        mutated["evidence"][0]["quote"] = PRIVATE
+    elif damage == "bad_kind":
+        mutated["kind"] = [PRIVATE]
+    elif damage == "wrong_direction":
+        mutated["direction_id"] = "other-research-direction"
+    elif damage == "wrong_object":
+        mutated["object_id"] = "unaccepted-object"
+    elif damage == "wrong_label":
+        mutated["object_label"] = PRIVATE
+    elif damage == "wrong_material":
+        mutated["evidence"][0]["url"] = state["sources"][0]["url"]
+    elif damage == "bad_link":
+        mutated["evidence"][0]["url"] = "https://user:secret@research.example.invalid/?token=" + PRIVATE
+    elif damage == "bad_focus":
+        mutated["focus"] = [PRIVATE]
+    elif damage == "bad_subject":
+        mutated["subject"] = PRIVATE
+    else:
+        coverage["explanation"]["version"] = 2
+    if damage != "bad_extension":
+        coverage["explanation"]["items"] = [mutated, item, True, {"kind": PRIVATE}]
+    result = public_coverage(coverage, research_id=state["research_id"])
+    assert result["directions"] == original["directions"] and result["complete"] is False
+    assert PRIVATE not in json.dumps(result, ensure_ascii=False)
+    if damage != "bad_extension":
+        assert item in result["explanation"]["items"]
+        assert public_coverage(result, research_id=state["research_id"]) == result
+    else:
+        assert "explanation" not in result
+
+
+def test_t24_parent_checkpoint_and_get_receipt_keep_same_explanation_without_execution(journal, monkeypatch):
+    from deep_research import submission_api
+    from deep_research.research_coverage import public_coverage
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    record, snapshot = snapshot_fixture(journal)
+    state, terms = scope_sample()
+    coverage = validate_coverage(state, sample_finding(state, terms))
+    coverage["research_id"] = record["research_id"]
+    parent = public_coverage(coverage, research_id=record["research_id"])
+    parent["private_prompt"] = PRIVATE
+    snapshot.values["research_coverage"] = parent
+    attempt = record["attempts"][-1]
+    run = {"thread_id": record["thread_id"], "run_id": attempt["run_id"], "status": "running",
+           "metadata": {"atlas_research_id": record["research_id"], "atlas_turn_id": record["turn_id"]}}
+    conn = SimpleNamespace(store={"threads": [{"thread_id": record["thread_id"]}], "runs": [run]})
+    async def read(*_):
+        return snapshot
+    monkeypatch.setattr(submission_api, "get_submission_journal", lambda: journal)
+    monkeypatch.setattr(submission_api, "read_snapshot", read)
+    before = deepcopy(journal.get(record["thread_id"], record["turn_id"]))
+    result = asyncio.run(submission_api.receipt(conn, record))
+    assert result["research_coverage"] == public_coverage(parent, research_id=record["research_id"])
+    item = next(row for row in result["research_coverage"]["explanation"]["items"] if row["kind"] == "scope_difference")
+    assert item["subject"] == "subagent" and len(item["evidence"]) == 2
+    assert result["research_coverage"]["settled_round"] == 3
+    assert PRIVATE not in json.dumps(result, ensure_ascii=False)
+    assert conn.store["runs"] == [run] and journal.get(record["thread_id"], record["turn_id"])["attempts"] == before["attempts"]
+
+
+def test_t25_bounded_explanations_keep_each_affected_direction_and_accurate_omission():
+    from deep_research.coverage_explanations import public_explanation
+    directions = [{"id": f"direction-{index}", "text": "必要规则", "dimensions": ["必要规则"],
+                   "object_ids": [], "source_urls": []} for index in range(160)]
+    items = [{"direction_id": row["id"], "dimension": "必要规则", "kind": kind, "evidence": []}
+             for row in directions for kind in ["missing_condition", "conflicting_evidence"]]
+    result = public_explanation({"version": 1, "items": items}, directions)
+    assert len(result["items"]) == 256 and result["omitted_count"] == 64
+    assert {row["direction_id"] for row in result["items"]} == {row["id"] for row in directions}
+    assert public_explanation(result, directions) == result
+
+
+def test_t25_missing_canonical_object_label_isolates_self_reported_extension_name():
+    from tests.research_gaps_scope_fixtures import scope_sample, sample_finding
+    from deep_research.research_coverage import public_coverage
+    state, terms = scope_sample()
+    original = public_coverage(validate_coverage(state, sample_finding(state, terms)))
+    coverage = deepcopy(original)
+    coverage["directions"][0].pop("object_labels")
+    item = next(row for row in coverage["explanation"]["items"] if row["kind"] == "scope_difference")
+    item["object_label"] = PRIVATE
+    result = public_coverage(coverage, research_id=state["research_id"])
+    assert PRIVATE not in json.dumps(result, ensure_ascii=False)
+    assert all("object_id" not in row for row in result["explanation"]["items"])
+    assert result["directions"][0]["status"] == "limited" and result["complete"] is False
+    assert public_coverage(original, research_id=state["research_id"])["explanation"] == original["explanation"]
+    item.pop("object_id")
+    direction_only = public_coverage(coverage, research_id=state["research_id"])
+    assert len(direction_only["explanation"]["items"]) == 1
+    assert "object_label" not in direction_only["explanation"]["items"][0]
+    assert direction_only["explanation"]["items"][0]["dimension"] == terms["dimension"]
+
+
 @pytest.mark.parametrize("version", [True, 2, "1"])
 def test_s3_unknown_coverage_details_do_not_recover_a_confirmed_result(version):
     from deep_research.research_coverage import public_coverage

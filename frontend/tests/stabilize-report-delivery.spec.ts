@@ -19,6 +19,7 @@ import { getResearcherNodes } from '../src/data/researchEvents'
 import { exportReport, presentReport } from '../src/data/reportPresentation'
 import { reportReadingSelection, reportRevisionAdvice } from '../src/data/reportVersions'
 import { activityCaption, activityEventSchema, activityTitle } from '../src/data/activityEvents'
+import { gapCoverage, gapPrivateText } from './research-gap-fixture'
 
 // Synthetic manuscripts and mock HTTP responses only. Native H3/H4 acceptance
 // is deliberately separate and uses the actual backend permission boundary.
@@ -393,7 +394,7 @@ for (const lastStatus of ['completed', 'failed', 'receipt_unknown', 'awaiting_in
     const artifact = JSON.parse(
       readFileSync(
         new URL(
-          '../../openspec/changes/stabilize-research-and-report-delivery/evidence/t16-public-task-receipts.json',
+          '../../openspec/changes/archive/2026-12-30-stabilize-research-and-report-delivery/evidence/t16-public-task-receipts.json',
           import.meta.url,
         ),
         'utf8',
@@ -668,7 +669,7 @@ async function openMockReport(
   } as GraphValues)
   await page.getByRole('button', { name: '刷新状态', exact: true }).click()
   const card = page.getByTestId('live-report')
-  await expect(card).toContainText('报告已生成')
+  await expect(card).toContainText('报告已生成', { timeout: 15000 })
   return { fake, card, owner }
 }
 
@@ -992,6 +993,180 @@ test('stabilize data: independent light and genuine strict manuscripts never bor
   expect(presentReport(research, current).verificationState).toBe('reviewed')
 })
 
+for (const damage of [
+  'none',
+  'unknown_version',
+  'bad_item',
+  'wrong_ref',
+  'wrong_review',
+] as const) {
+  test(`gap materials: ${damage} extension preserves advisory issues and belongs only to its manuscript`, async () => {
+    const publicSummary = {
+      ...summary('completed', issues),
+      material_limits: {
+        version: damage === 'unknown_version' ? 2 : 1,
+        items: [
+          {
+            ref: damage === 'wrong_ref' ? 999 : 1,
+            kind: damage === 'bad_item' ? 'PRIVATE_UNKNOWN' : 'partial',
+            body: gapPrivateText,
+          },
+          { ref: 0, kind: 'not_shown' },
+        ],
+        internal_selection: gapPrivateText,
+      },
+    }
+    const review = {
+      ...legacyReview(),
+      review_attempt_id: 'synthetic-review-1',
+      report_review_summary: {
+        ...publicSummary,
+        review_attempt_id:
+          damage === 'wrong_review' ? 'other-review' : publicSummary.review_attempt_id,
+      },
+    }
+    const research = researchFixture({
+      errors: [],
+      reportVersions: [version(review)],
+      researchCoverage: gapCoverage(identity.research_id, 'resolved'),
+    })
+    const [report] = await confirmResearchReports(research)
+    const presentation = presentReport(research, report)
+    const material = presentation.lightReview?.material_limits?.items ?? []
+    expect(material).toHaveLength(damage === 'none' ? 1 : 0)
+    expect(presentation.researchRestricted).toBe(false)
+    if (damage !== 'wrong_review') expect(presentation.lightReview?.issues).toHaveLength(4)
+    else expect(presentation.lightReview?.status).toBe('unavailable')
+    const exported = exportReport(report.text, presentation)
+    expect(exported.endsWith(text)).toBe(true)
+    expect(JSON.stringify({ research, presentation, exported })).not.toContain(gapPrivateText)
+    if (damage === 'none')
+      expect(exported).toContain('来源 \\[1\\]已保存，本次复查未看到完整正文或条件')
+  })
+}
+
+test('gap materials UI: ambiguous source version remains a non-clickable manuscript notice', async ({
+  page,
+}) => {
+  const { fake, card } = await openMockReport(page, (owner) => ({
+    research_errors: [],
+    report_versions: [
+      version(undefined, {
+        ...owner,
+        review: undefined,
+        report_review_summary: {
+          ...summary('completed', issues),
+          writing_attempt_id: owner.writing_attempt_id,
+          material_limits: {
+            version: 1,
+            items: [{ ref: 1, kind: 'ambiguous_version' }],
+            private_body: gapPrivateText,
+          },
+        },
+      }),
+    ],
+  }))
+  await card.getByTestId('report-verification').locator('summary').press('Enter')
+  const notice = card.getByTestId('review-material-limits')
+  await expect(notice).toContainText('来源 [1]有多个正文版本')
+  await expect(notice).toContainText('尚不能确定本稿使用的是哪一份')
+  await expect(notice.getByRole('link')).toHaveCount(0)
+  await expect(card.getByTestId('research-coverage')).toHaveCount(0)
+  await expect(card.getByTestId('report-verification')).toContainText('重要问题')
+  expect(fake.runs).toHaveLength(1)
+  expect(fake.submissions).toHaveLength(1)
+})
+
+test('gap materials UI: two versions retain the default and keep material limits out of research counts on reload and export', async ({
+  page,
+}) => {
+  const revisedText = text.replace(
+    '甲馆开放时间按公告执行；乙馆入口条件仍须核对',
+    '甲馆开放时间按公告执行；乙馆改为按完整条款决定预约',
+  )
+  const revisedSha = digest(revisedText)
+  const { fake, card } = await openMockReport(page, (owner) => {
+    const first = {
+      ...summary('completed', []),
+      report_sha256: identity.report_sha256,
+      writing_attempt_id: owner.writing_attempt_id,
+      review_attempt_id: 'first-reviewed',
+    }
+    const revised = {
+      ...summary('completed', [
+        issues[2],
+        { ...issues[0], category: 'citation', source_refs: [1] },
+      ]),
+      report_sha256: revisedSha,
+      writing_attempt_id: 'revision-writer',
+      review_attempt_id: 'revision-reviewed',
+      material_limits: {
+        version: 1,
+        items: [{ ref: 1, kind: 'partial' }],
+        internal_material: gapPrivateText,
+      },
+    }
+    return {
+      research_errors: [],
+      research_coverage: gapCoverage(owner.research_id),
+      report_versions: [
+        version(undefined, { ...owner, review: undefined, report_review_summary: first }),
+        version(undefined, {
+          ...owner,
+          review: undefined,
+          text: revisedText,
+          version_id: revisedSha,
+          report_sha256: revisedSha,
+          writing_attempt_id: 'revision-writer',
+          parent_report_sha256: identity.report_sha256,
+          report_review_summary: revised,
+        }),
+      ],
+      report_selection: {
+        version: 1,
+        preferred_report_sha256: identity.report_sha256,
+        latest_report_sha256: revisedSha,
+        action_report_sha256: revisedSha,
+        reason: 'latest_report_not_promoted',
+        stop_reason: 'important_issues',
+      },
+    }
+  })
+  const selection = card.getByRole('combobox', { name: '阅读报告版本' })
+  await expect(card.getByTestId('coverage-count')).toHaveText('研究范围受限 · 1 项')
+  await expect(card.getByTestId('review-material-limits')).toHaveCount(0)
+  const oldExport = await Promise.all([
+    page.waitForEvent('download'),
+    card.getByRole('button', { name: '下载 Markdown' }).click(),
+  ])
+  expect(readFileSync(await oldExport[0].path(), 'utf8')).not.toContain('本稿复查材料提示')
+  await selection.selectOption(revisedSha)
+  await card.getByTestId('report-verification').locator('summary').press('Enter')
+  await expect(card.getByTestId('review-material-limits')).toContainText(
+    '来源 [1]已保存，本次复查未看到完整正文或条件',
+  )
+  await expect(card.getByTestId('report-verification')).toContainText('重要问题')
+  await expect(card.getByTestId('coverage-count')).toHaveText('研究范围受限 · 1 项')
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    card.getByRole('button', { name: '下载 Markdown' }).click(),
+  ])
+  const exported = readFileSync(await download.path(), 'utf8')
+  expect(exported).toContain('本稿复查材料提示')
+  expect(exported).toContain('重要问题')
+  expect(exported.endsWith(revisedText)).toBe(true)
+  expect(exported).not.toContain(gapPrivateText)
+  await page.reload()
+  await expect(selection).toHaveValue(revisedSha)
+  await card.getByTestId('report-verification').locator('summary').press('Enter')
+  await expect(card.getByTestId('review-material-limits')).toContainText('来源 [1]已保存')
+  await selection.selectOption(identity.report_sha256)
+  await expect(card.getByTestId('review-material-limits')).toHaveCount(0)
+  await expect(card.getByTestId('coverage-first-reason')).toContainText('接入代理')
+  expect(fake.runs).toHaveLength(1)
+  expect(fake.submissions).toHaveLength(1)
+})
+
 test('stabilize data: independent activity uses an overall review label without assertion counts', () => {
   const event = activityEventSchema.parse({
     version: 1,
@@ -1032,6 +1207,7 @@ for (const status of ['pending', 'running', 'completed', 'unavailable'] as const
     page,
     context,
   }) => {
+    test.setTimeout(60000)
     await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     const { fake, card } = await openMockReport(page, (owner) => ({
       research_status: ['pending', 'running'].includes(status) ? 'running' : 'partial',

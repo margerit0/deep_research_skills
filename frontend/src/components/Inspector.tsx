@@ -101,7 +101,7 @@ export function Inspector({
       )}
       {presentation?.researchRestricted && (
         <p className="cw-node-verification" data-research-restricted="true">
-          研究范围受限
+          {presentation.scopeLabel ?? '研究范围受限'} · 查看下方原因
         </p>
       )}
       <div className="cw-inspector-tabs" role="tablist" aria-label="节点详情视图">
@@ -153,6 +153,9 @@ export function Inspector({
           <ResearchCoverage
             coverage={presentation.researchCoverage}
             issues={presentation.scopeIssues}
+            reasons={presentation.scopeReasons}
+            researchId={presentation.researchId}
+            context="inspector"
           />
         )}
         <dl className="cw-detail-stats">

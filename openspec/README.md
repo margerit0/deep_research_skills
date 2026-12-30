@@ -42,6 +42,10 @@ npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --gre
 
 节点「已用时」悬停详情、独立调用耗时与恢复统计见 [node-timing.spec.ts](../frontend/tests/node-timing.spec.ts)，对应实时进度与事件回放规范；使用方法见 [节点用时详情](../frontend/docs/node-timing.md)。
 
+研究范围的具体原因、影响与核对建议，以及修订和复查的同稿引用、表头与完整条件见 [研究原因与引用验收](changes/archive/2026-12-30-explain-research-gaps-and-preserve-citations/acceptance-record.md)。研究必要性与主管实际材料由 [test_research_coverage.py](../tests/test_research_coverage.py)、[test_research_scope_closure.py](../tests/test_research_scope_closure.py) 验证；两次公开及隐私由 [test_evidence_control_public.py](../tests/test_evidence_control_public.py) 验证。软件与场馆的合成 S 位于 [gaps_citation_fixtures.py](../tests/gaps_citation_fixtures.py)，实际材料前后回执可用 [offline_gaps_material_acceptance.py](../scripts/offline_gaps_material_acceptance.py) 复核。工作台的新旧协议、桌面和 360 CSS 像素、图谱、切稿与导出分别见 [evidence-control-protocol.spec.ts](../frontend/tests/evidence-control-protocol.spec.ts)、[evidence-control-delivery.spec.ts](../frontend/tests/evidence-control-delivery.spec.ts)、[workflow-execution.spec.ts](../frontend/tests/workflow-execution.spec.ts) 及 [stabilize-report-delivery.spec.ts](../frontend/tests/stabilize-report-delivery.spec.ts)。
+
+S 的真实本地后端到浏览器串联继续使用工作台契约 1B 专用隔离入口，运行 `npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --grep gaps --output=test-results/gaps-native --reporter=list`。该组从浏览器确认新范围，经真实结算、父图和 GET 到一次显式修订、不同稿复查或同稿跳过、默认稿保护及重启回读。模型、搜索、页面均为可计数的本地替身；不将合成数据或结构校验称作真实供应商验收。
+
 ## 如何使用原有文档
 
 - [工作台接口](../frontend/docs/backend-contract.md)保留请求、回执、事件字段和原生测试步骤。[流程契约](../docs/graph-canvas-editor-contract.md)保留节点目录、约束、错误码和事务细节，[JSON Schema](../docs/contracts/workflow-v1.schema.json)由契约代码生成。

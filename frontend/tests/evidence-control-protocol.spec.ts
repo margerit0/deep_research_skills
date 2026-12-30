@@ -10,6 +10,9 @@ import {
   submissionReceiptSchema,
 } from '../src/data/liveSchema'
 import { fakeConfig } from './langgraph-fixture'
+import { gapCoverage, gapPrivateText, gapUrls } from './research-gap-fixture'
+import { researchCoverageSchema, mergeResearchCoverage } from '../src/data/researchCoverage'
+import { scopeReasons, scopeLabel } from '../src/data/researchExplanations'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const privateText = 'PRIVATE_PROTOCOL_EVIDENCE_BODY_OR_PROMPT'
@@ -166,7 +169,7 @@ function fixture() {
   }
 }
 
-test('public protocol: checkpoint, receipt and local roundtrip retain a passed manuscript and independent limited scope without private fields', async () => {
+test('public protocol: checkpoint, receipt and local roundtrip retain a passed manuscript and independent pending scope without private fields', async () => {
   const f = fixture()
   const values = graphValuesSchema.parse(f.rawValues)
   const receipt = submissionReceiptSchema.parse(f.rawReceipt)
@@ -183,7 +186,7 @@ test('public protocol: checkpoint, receipt and local roundtrip retain a passed m
   expect(presentation.verificationState).toBe('passed')
   expect(presentation.researchRestricted).toBe(true)
   expect(presentation.researchCoverage?.source_count).toBe(67)
-  expect(exportReport(report.text, presentation)).toContain('研究范围受限')
+  expect(exportReport(report.text, presentation)).toContain('研究范围待判断')
   expect(exportReport(report.text, presentation)).toContain(f.text)
   expect(digest(report.text)).toBe(f.sha256)
   expect(restored.execution?.recovery.allowed).toBe(false)
@@ -224,6 +227,260 @@ for (const damage of [
     expect(JSON.stringify(restored)).not.toContain(privateText)
   })
 }
+
+test('gap protocol: optional explanations survive checkpoint receipt cache and export with safe fields only', async () => {
+  const f = fixture()
+  const raw = gapCoverage(f.identity.research_id)
+  const values = graphValuesSchema.parse({ ...f.rawValues, research_coverage: raw })
+  const receipt = submissionReceiptSchema.parse({ ...f.rawReceipt, research_coverage: raw })
+  const restored = liveResearchSchema.parse(
+    JSON.parse(JSON.stringify(applyReceipt(f.research, receipt, values))),
+  )
+  expect(restored.researchCoverage?.explanation?.items).toHaveLength(1)
+  expect(restored.researchCoverage?.explanation).toEqual(values.research_coverage?.explanation)
+  const [report] = await confirmResearchReports(restored)
+  const presentation = presentReport(restored, report)
+  expect(presentation.scopeReasons?.[0].title).toBe('Orca的代理编排')
+  expect(presentation.scopeReasons?.[0].detail).toContain('能查看记录')
+  const exported = exportReport(report.text, presentation)
+  expect(exported).toContain('影响：')
+  expect(exported).toContain('建议核对：')
+  expect(exported).toContain(gapUrls.table)
+  expect(exported.endsWith(f.text)).toBe(true)
+  expect(JSON.stringify({ values, receipt, restored, exported })).not.toContain(gapPrivateText)
+  expect(restored.execution?.recovery.allowed).toBe(false)
+})
+
+for (const damage of [
+  'unknown_extension',
+  'wrong_direction',
+  'wrong_object',
+  'bad_url',
+  'credentials',
+  'sensitive_query',
+  'damaged_item',
+  'duplicate',
+] as const) {
+  test(`gap protocol: ${damage} is isolated without promoting coverage or borrowing private input`, () => {
+    const raw = gapCoverage('gap-protocol')
+    const item = structuredClone(raw.explanation!.items[0])
+    if (damage === 'unknown_extension') raw.explanation!.version = 2
+    if (damage === 'wrong_direction') item.direction_id = 'foreign-direction'
+    if (damage === 'wrong_object') item.object_id = 'foreign-object'
+    if (damage === 'bad_url') item.evidence[0].url = 'javascript:alert(1)'
+    if (damage === 'credentials')
+      item.evidence[0].url = 'https://user:password@compare.example.invalid/capabilities'
+    if (damage === 'sensitive_query') item.evidence[0].url = `${gapUrls.table}?token=PRIVATE_SECRET`
+    if (damage === 'damaged_item') Object.assign(item, { kind: 'PRIVATE_UNSUPPORTED_KIND' })
+    if (damage !== 'unknown_extension') raw.explanation!.items.push(item)
+    const coverage = researchCoverageSchema.parse(raw)
+    expect(coverage.complete).toBe(false)
+    const reasons = scopeReasons({ researchCoverage: coverage, errors: [], execution: undefined })
+    expect(reasons).toHaveLength(1)
+    expect(scopeLabel(reasons)).toBe('研究范围受限')
+    expect(JSON.stringify({ coverage, reasons })).not.toMatch(/PRIVATE|javascript|user:password/)
+    if (damage === 'unknown_extension') expect(coverage.explanation).toBeUndefined()
+  })
+}
+
+test('gap protocol: pending stays separate and settled coverage cannot be revived by an old same-study snapshot', () => {
+  const pending = researchCoverageSchema.parse(gapCoverage('study', 'pending'))
+  const reasons = scopeReasons({ researchCoverage: pending, errors: [], execution: undefined })
+  expect(scopeLabel(reasons)).toBe('研究范围待判断')
+  expect(reasons[0].summary).toContain('已有材料已保留')
+  expect(reasons[0].summary).not.toContain('没有来源')
+  const resolved = researchCoverageSchema.parse(gapCoverage('study', 'resolved'))
+  const stale = researchCoverageSchema.parse(gapCoverage('study'))
+  expect(mergeResearchCoverage(resolved, stale, 'study')).toEqual(resolved)
+  expect(
+    mergeResearchCoverage(resolved, { ...stale, research_id: 'other' }, 'study'),
+  ).toBeUndefined()
+  expect(scopeReasons({ researchCoverage: resolved, errors: [], execution: undefined })).toEqual([])
+})
+
+test('gap protocol: equivalent labels still explain different evidence and absent subject does not name subagents', () => {
+  const make = (example: Parameters<typeof gapCoverage>[1]) =>
+    scopeReasons({
+      researchCoverage: researchCoverageSchema.parse(gapCoverage('study', example)),
+      errors: [],
+      execution: undefined,
+    })[0]
+  expect(make('scope_difference').summary).toContain('接入代理')
+  expect(make('conflicting_evidence').summary).toContain('相反说明')
+  expect(make('conflicting_evidence').summary).not.toContain('接入代理')
+  expect(JSON.stringify(make('without_subject'))).not.toContain('子代理')
+  expect(make('legacy').summary).toContain('旧记录未保存')
+  expect(make('legacy').evidence).toEqual([])
+})
+
+test('gap protocol: actual budget categories are concrete and recovered tasks do not create new limitations', () => {
+  for (const [budget, wording] of [
+    ['query', '查询额度已用尽'],
+    ['summary', '摘要额度已用尽'],
+    ['supervisor', '主管决策轮次已用尽'],
+  ] as const) {
+    const raw = gapCoverage('study')
+    Object.assign(raw.explanation!.items[0], {
+      kind: 'budget_limited',
+      budget,
+      subject: 'holiday_hours',
+    })
+    const reasons = scopeReasons({
+      researchCoverage: researchCoverageSchema.parse(raw),
+      errors: [],
+      execution: undefined,
+    })
+    expect(reasons[0].summary).toContain(wording)
+    expect(reasons[0].summary).toContain('假日开放时间')
+  }
+  const f = fixture()
+  const receipt = submissionReceiptSchema.parse({
+    ...f.rawReceipt,
+    tasks: [
+      {
+        id: 'd4a74f6e-fb36-48ba-a615-3c31a3ef0e52',
+        topic: '已完成调查',
+        status: 'completed',
+        question: null,
+        note: '重试成功后已保存材料',
+        sources: [],
+        source_evidence: [],
+      },
+    ],
+  })
+  const recovered = scopeReasons({
+    researchCoverage: researchCoverageSchema.parse(gapCoverage(f.identity.research_id, 'resolved')),
+    execution: receipt,
+    errors: [
+      { code: 'researcher_failed', node: 'supervisor_subgraph', message: gapPrivateText },
+      { code: 'iteration_limit', node: 'supervisor_subgraph', message: gapPrivateText },
+      { code: 'coverage_gap', node: 'supervisor_subgraph', message: gapPrivateText },
+    ],
+  })
+  expect(recovered).toEqual([])
+  const unknown = scopeReasons({
+    researchCoverage: undefined,
+    execution: undefined,
+    errors: [{ code: 'researcher_failed', node: 'supervisor_subgraph', message: gapPrivateText }],
+  })
+  expect(unknown[0].kind).toBe('detail_unavailable')
+  expect(unknown[0].summary).toContain('未保存可确认的任务')
+  expect(JSON.stringify(unknown)).not.toContain(gapPrivateText)
+})
+
+test('gap protocol: an incomplete base with discarded optional details cannot be displayed as confirmed', () => {
+  const raw = gapCoverage('study', 'resolved')
+  raw.complete = false
+  raw.explanation!.version = 99
+  const coverage = researchCoverageSchema.parse(raw)
+  const reasons = scopeReasons({ researchCoverage: coverage, errors: [], execution: undefined })
+  expect(reasons).toHaveLength(1)
+  expect(reasons[0].kind).toBe('detail_unavailable')
+  expect(scopeLabel(reasons)).toBe('研究范围受限')
+})
+
+test('gap protocol: raw historical gap text cannot leak through reading cache or explanations', () => {
+  const raw = gapCoverage('study', 'legacy')
+  Object.assign(raw.directions[0], { gaps: [gapPrivateText], conflicts: [gapPrivateText] })
+  const coverage = researchCoverageSchema.parse(raw)
+  const reasons = scopeReasons({ researchCoverage: coverage, errors: [], execution: undefined })
+  expect(JSON.stringify({ coverage, reasons })).not.toContain(gapPrivateText)
+  expect(reasons[0].summary).toContain('旧记录未保存分歧涉及的具体子项和来源')
+  expect(reasons[0].evidence).toEqual([])
+})
+
+test('gap protocol: same-direction foreign-object links and object names cannot supply a detailed cause', () => {
+  const raw = gapCoverage('study')
+  Object.assign(raw.directions[0], {
+    object_labels: { 'object-a': '工具甲', 'object-b': 'Orca', foreign: gapPrivateText },
+    object_source_urls: {
+      'object-a': [gapUrls.table],
+      'object-b': [gapUrls.guide],
+      foreign: ['https://private.example.invalid/body'],
+    },
+  })
+  const coverage = researchCoverageSchema.parse(raw)
+  expect(coverage.explanation?.items[0].kind).toBe('detail_unavailable')
+  expect(coverage.explanation?.items[0].evidence.map((link) => link.url)).toEqual([gapUrls.guide])
+  expect(coverage.explanation?.items[0].subject).toBeUndefined()
+  expect(JSON.stringify(coverage)).not.toContain(gapPrivateText)
+  expect(JSON.stringify(coverage)).not.toContain('private.example')
+  Object.assign(raw.explanation!.items[0], { object_label: gapPrivateText })
+  expect(researchCoverageSchema.parse(raw).explanation?.items).toEqual([])
+})
+
+test('gap protocol: direct cached coverage from another research is discarded while preserving the manuscript', async () => {
+  const f = fixture()
+  const restored = liveResearchSchema.parse({
+    ...f.research,
+    reportVersions: [f.version],
+    researchCoverage: gapCoverage('other-research'),
+  })
+  expect(restored.researchCoverage).toBeUndefined()
+  expect(scopeReasons(restored)).toEqual([])
+  const [report] = await confirmResearchReports(restored)
+  expect(report.text).toBe(f.text)
+  expect(report.review?.status).toBe('completed')
+  expect(JSON.stringify(restored)).not.toContain(gapPrivateText)
+})
+
+test('gap protocol: a self-reported object name without a canonical mapping cannot enter cache or export', async () => {
+  const f = fixture()
+  const raw = gapCoverage(f.identity.research_id)
+  const { object_labels: _labels, ...direction } = raw.directions[0]
+  const damaged = {
+    ...raw,
+    directions: [direction],
+    explanation: {
+      ...raw.explanation!,
+      items: [{ ...raw.explanation!.items[0], object_label: gapPrivateText }],
+    },
+  }
+  const coverage = researchCoverageSchema.parse(damaged)
+  expect(coverage.explanation?.items).toEqual([])
+  const restored = liveResearchSchema.parse({
+    ...f.research,
+    reportVersions: [f.version],
+    researchCoverage: damaged,
+  })
+  const reasons = scopeReasons(restored)
+  expect(reasons).toHaveLength(1)
+  expect(reasons[0].kind).toBe('detail_unavailable')
+  expect(reasons[0].summary).toContain('旧记录未保存')
+  expect(JSON.stringify({ coverage, restored, reasons })).not.toContain(gapPrivateText)
+  const [report] = await confirmResearchReports(restored)
+  expect(exportReport(report.text, presentReport(restored, report))).not.toContain(gapPrivateText)
+  expect(report.text).toBe(f.text)
+  const withMissingObject = structuredClone(raw)
+  Object.assign(withMissingObject.directions[0], { object_labels: { 'object-a': '工具甲' } })
+  expect(researchCoverageSchema.parse(withMissingObject).explanation?.items).toEqual([])
+})
+
+test('gap protocol: a venue scope difference uses its own subject and two legitimate roles', () => {
+  const raw = gapCoverage('venue-study', 'venue')
+  Object.assign(raw.explanation!.items[1], {
+    kind: 'scope_difference',
+    focus: 'necessary_condition',
+    subject: 'fees',
+    evidence: [
+      { role: 'terms', url: gapUrls.quoteA },
+      { role: 'quote', url: gapUrls.quoteB },
+    ],
+  })
+  const coverage = researchCoverageSchema.parse(raw)
+  const reason = scopeReasons({ researchCoverage: coverage, errors: [], execution: undefined })
+    .find((item) => item.directionId === 'fees')!
+  expect(reason.kind).toBe('scope_difference')
+  expect(reason.summary).toContain('适用范围不同')
+  expect(reason.summary).toContain('费用')
+  expect(reason.impact).toContain('费用')
+  expect(reason.evidence.map((item) => item.label)).toEqual(['适用条款', '报价说明'])
+  expect(JSON.stringify(reason)).not.toMatch(/子代理|工作台|原生功能/)
+  raw.explanation!.items[1].evidence[1].role = 'terms'
+  const unavailable = researchCoverageSchema.parse(raw)
+  expect(unavailable.explanation?.items.find((item) => item.direction_id === 'fees')?.kind)
+    .toBe('detail_unavailable')
+})
 
 test('public protocol: a necessary whole-report preview retains zero selected positions without granting execution', async () => {
   const f = fixture()

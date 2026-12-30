@@ -2,9 +2,92 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 import { createHash, randomUUID } from 'node:crypto'
 import type { GraphValues, ReportEvent, SubmissionReceipt } from '../src/data/liveSchema'
 import { fakeLangGraph } from './langgraph-fixture'
+import { gapCoverage, gapPrivateText, gapUrls, type GapExample } from './research-gap-fixture'
+import { existsSync, mkdirSync, readdirSync } from 'node:fs'
+import { join, resolve } from 'node:path'
 
 // All identities, manuscripts and sources are synthetic. Only the local Vite
 // server is contacted; the existing LangGraph HTTP substitute owns every API.
+function gapEvidenceFile(name: string) {
+  const root = resolve('..', 'openspec', 'changes')
+  const change = 'explain-research-gaps-and-preserve-citations'
+  const pending = join(root, change)
+  const directory = existsSync(pending)
+    ? pending
+    : join(
+        root,
+        'archive',
+        readdirSync(join(root, 'archive'))
+          .filter((entry) => entry.endsWith(`-${change}`))
+          .sort()
+          .at(-1)!,
+      )
+  const evidence = join(directory, 'evidence')
+  mkdirSync(evidence, { recursive: true })
+  return join(evidence, name)
+}
+
+async function gapUi(page: Page, example: GapExample) {
+  const external: string[] = []
+  page.on('request', (request) => {
+    if (!['127.0.0.1', 'localhost'].includes(new URL(request.url()).hostname))
+      external.push(request.url())
+  })
+  await page.route(
+    (url) => !['127.0.0.1', 'localhost'].includes(url.hostname),
+    (route) => route.abort(),
+  )
+  const fake = await fakeLangGraph(page)
+  Object.assign(fake.config, { report_policy_version: 2 })
+  await page.goto('/')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('脱敏研究范围与材料阅读')
+  await page.getByRole('button', { name: '发送消息' }).click()
+  await expect.poll(() => fake.runs.length).toBe(1)
+  const run = fake.runs[0]
+  const researchId = String(run.metadata.atlas_research_id)
+  const turnId = String(run.metadata.atlas_turn_id)
+  const text =
+    '# 合成完整报告\n\n已确认的工作区比较仍可使用。[1]\n\n## 来源\n\n[1] https://compare.example.invalid/capabilities'
+  const sha256 = hash(text)
+  const writer = randomUUID()
+  const review = {
+    version: 2,
+    status: 'completed',
+    report_sha256: sha256,
+    writing_attempt_id: writer,
+    review_attempt_id: randomUUID(),
+    issues: [],
+  }
+  const coverage = gapCoverage(researchId, example)
+  fake.change({
+    research_status: 'partial',
+    research_phase: 'complete',
+    notes: ['四项已完成的合成材料'],
+    sources: [{ title: '合成能力表', url: gapUrls.table }],
+    research_errors: [],
+    report_versions: [
+      {
+        research_id: researchId,
+        run_id: run.run_id,
+        turn_id: turnId,
+        attempt_id: run.run_id,
+        version_id: sha256,
+        report_sha256: sha256,
+        parent_report_sha256: null,
+        writing_attempt_id: writer,
+        complete: true,
+        text,
+        report_policy_version: 2,
+        report_review_summary: review,
+      },
+    ],
+    research_coverage: coverage,
+  } as GraphValues)
+  await page.getByRole('button', { name: '刷新状态', exact: true }).click()
+  const card = page.getByTestId('live-report')
+  await expect(card).toContainText('报告已生成')
+  return { fake, card, coverage, text, external }
+}
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
 const pendingIds = [6, 7, 13, 14, 21, 23, 27, 35, 36, 37, 39]
 const omissionIds = [7, 14, 21]
@@ -627,7 +710,12 @@ async function reportBackend(page: Page, options: Options = {}) {
   const refresh = () => page.getByRole('button', { name: '刷新状态', exact: true }).click()
   await refresh()
   const card = page.getByTestId('live-report')
-  if (!options.incomplete) await expect(card).toContainText('报告已生成')
+  if (!options.incomplete) {
+    // The complete manuscript is readable in the lazy fallback before the
+    // report card and its verification module finish loading.
+    await expect(card).toHaveClass(/\bcw-report-card\b/, { timeout: 15000 })
+    await expect(card).toContainText('报告已生成')
+  }
   function update(extra: Record<string, unknown>) {
     current.snapshot = undefined
     fake.change(extra as GraphValues, 'success')
@@ -660,6 +748,123 @@ async function reportBackend(page: Page, options: Options = {}) {
     },
   }
 }
+
+for (const width of [1440, 360]) {
+  test.describe(`gap interaction ${width}px`, () => {
+    test.use({ hasTouch: width === 360 })
+    test(`gap UI: specific cause impact evidence and return focus on desktop and touch ${width}px`, async ({
+      page,
+      context,
+    }) => {
+      await page.setViewportSize({ width, height: 960 })
+      await page.emulateMedia({
+        reducedMotion: 'reduce',
+        colorScheme: width === 360 ? 'dark' : 'light',
+      })
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+      const f = await gapUi(page, 'scope_difference')
+      const scope = f.card.getByTestId('research-coverage')
+      await expect(scope.getByTestId('coverage-count')).toHaveText('研究范围受限 · 1 项')
+      await expect(scope.getByTestId('coverage-first-reason')).toContainText('Orca的代理编排')
+      await expect(scope.getByTestId('coverage-first-reason')).toContainText('接入代理')
+      const open = scope.getByRole('button', { name: '查看原因', exact: true })
+      await open.focus()
+      if (width === 360) await open.tap()
+      else await open.press('Enter')
+      const reason = scope.getByTestId('coverage-reason')
+      await expect(reason).toContainText('能查看记录，无法据此确定工作台本身能否创建和运行子代理')
+      await expect(reason).toContainText('影响')
+      await expect(reason).toContainText('原生子代理能力')
+      await expect(reason).toContainText('建议核对')
+      await expect(reason.getByRole('link', { name: '查看第三方能力表' })).toHaveAttribute(
+        'href',
+        gapUrls.table,
+      )
+      await expect(reason.getByRole('link', { name: '查看官方集成说明' })).toHaveAttribute(
+        'href',
+        gapUrls.guide,
+      )
+      await page.screenshot({
+        path: gapEvidenceFile(`synthetic-gap-ui-${width}.png`),
+        fullPage: true,
+      })
+      await reason.press('Escape')
+      await expect(open).toBeFocused()
+      const status = page.getByRole('button', { name: '查看研究范围原因' })
+      await status.focus()
+      await status.press('Enter')
+      await expect(reason).toBeVisible()
+      await reason.press('Escape')
+      await expect(status).toBeFocused()
+      await page.locator('[data-flow-node="report"]').click()
+      const inspector = page.locator('#cw-inspector').getByTestId('research-coverage')
+      await expect(inspector.getByTestId('coverage-first-reason')).toContainText('Orca的代理编排')
+      await inspector.getByRole('button', { name: '查看原因', exact: true }).click()
+      await expect(inspector.getByTestId('coverage-reason')).toContainText('建议核对')
+      await page.getByRole('button', { name: '收起节点检查器' }).click()
+      const exported = await downloadMarkdown(f.card)
+      expect(exported).toContain('影响：')
+      expect(exported).toContain('建议核对：')
+      expect(exported).toContain(gapUrls.table)
+      expect(exported.endsWith(f.text)).toBe(true)
+      await f.card.getByRole('button', { name: '复制 Markdown' }).click()
+      expect(
+        (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n'),
+      ).toBe(exported)
+      await page.reload()
+      await expect(scope.getByTestId('coverage-first-reason')).toContainText('接入代理')
+      expect(JSON.stringify(await cachedResearch(page))).not.toContain(gapPrivateText)
+      expect(f.fake.runs).toHaveLength(1)
+      expect(f.fake.submissions).toHaveLength(1)
+      expect(f.external).toEqual([])
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
+      ).toBe(true)
+    })
+  })
+}
+
+for (const [example, expected, absent] of [
+  ['conflicting_evidence', '同一版本的两份功能清单对原生子代理支持给出了相反说明', '接入代理'],
+  ['without_subject', '现有资料讨论的适用范围不同', '子代理'],
+  ['legacy', '旧记录未保存分歧涉及的具体子项和来源', '子代理'],
+  ['pending', '已有材料已保留', '研究范围受限'],
+] as const) {
+  test(`gap UI: evidence determines ${example} wording without inventing missing detail`, async ({
+    page,
+  }) => {
+    const f = await gapUi(page, example)
+    const scope = f.card.getByTestId('research-coverage')
+    await expect(scope.getByTestId('coverage-first-reason')).toContainText(expected)
+    await scope.getByRole('button', { name: '查看原因', exact: true }).click()
+    await expect(scope).not.toContainText(absent)
+    if (example === 'pending') await expect(scope).toHaveAttribute('data-coverage-state', 'pending')
+    if (example === 'legacy') await expect(scope.getByRole('link')).toHaveCount(0)
+    expect(f.fake.runs).toHaveLength(1)
+    expect(f.fake.submissions).toHaveLength(1)
+  })
+}
+
+test('gap UI: non-software necessary conditions show two independent limits plus one pending item at 360px', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 360, height: 960 })
+  const f = await gapUi(page, 'venue')
+  const scope = f.card.getByTestId('research-coverage')
+  await expect(scope.getByTestId('coverage-count')).toHaveText('研究范围受限 · 2 项')
+  await expect(scope).toContainText('另有 1 项待判断')
+  await scope.getByRole('button', { name: '查看全部原因' }).click()
+  await expect(scope.getByTestId('coverage-reason')).toHaveCount(3)
+  await expect(scope).toContainText('团体预约条件')
+  await expect(scope).toContainText('同口径基准')
+  await expect(scope).toContainText('无障碍入口')
+  await expect(scope).not.toContainText('子代理')
+  await page.screenshot({ path: gapEvidenceFile('synthetic-venue-ui-360.png'), fullPage: true })
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(
+    true,
+  )
+  expect(f.external).toEqual([])
+})
 
 for (const [width, channel] of [
   [1440, 'graph'],
@@ -756,7 +961,8 @@ for (const state of ['passed_limited', 'unavailable_limited', 'passed_complete']
       passed ? 'passed' : 'unavailable',
     )
     const scope = f.card.getByTestId('research-coverage')
-    await expect(scope).toContainText(complete ? '已确认' : '方案乙的版本适用条件尚缺可读正文')
+    if (!complete) await scope.getByRole('button', { name: '查看全部原因' }).click()
+    await expect(scope).toContainText(complete ? '已确认' : '旧记录未保存具体条件、影响和来源')
     if (!complete)
       await expect(page.getByTestId('live-status').last()).toContainText('研究范围受限')
     else await expect(page.getByTestId('live-status').last()).not.toContainText('研究范围受限')
@@ -989,6 +1195,7 @@ test('S3: malformed latest owned audit stays unavailable instead of borrowing an
 test('S4: saved revision and lost response reconcile across reload; continuing review creates no second writer', async ({
   page,
 }) => {
+  test.setTimeout(60000)
   const f = await reportBackend(page)
   f.control.saveRevision = true
   f.control.loseRecovery = true

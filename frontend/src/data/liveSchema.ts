@@ -320,6 +320,28 @@ export const lightReviewIssueSchema = z.object({
   location: z.string().max(1000).optional().catch(undefined),
   source_refs: z.array(z.number().int().positive()).max(8).optional().catch(undefined),
 })
+const materialLimitItemSchema = z.object({
+  ref: z.number().int().positive(),
+  kind: z.enum(['partial', 'not_shown', 'no_body', 'ambiguous_version']),
+})
+const materialLimitsSchema = z.object({
+  version: z.literal(1),
+  items: z
+    .array(z.unknown())
+    .max(10000)
+    .transform((items) =>
+      [
+        ...new Map(
+          items.flatMap((item) => {
+            const parsed = materialLimitItemSchema.safeParse(item)
+            return parsed.success
+              ? [[`${parsed.data.ref}:${parsed.data.kind}`, parsed.data] as const]
+              : []
+          }),
+        ).values(),
+      ].slice(0, 1000),
+    ),
+})
 export const lightReviewSummarySchema = z
   .object({
     version: z.literal(2),
@@ -334,6 +356,7 @@ export const lightReviewSummarySchema = z
       .min(1)
       .refine((value) => !!value.trim()),
     issues: z.array(lightReviewIssueSchema).max(200).optional(),
+    material_limits: materialLimitsSchema.optional().catch(undefined),
     reason: z
       .enum(['review_ownership_unavailable', 'review_result_invalid', 'review_unavailable'])
       .optional()
@@ -884,51 +907,57 @@ export const turnSchema = z.object({
     .optional(),
   transport: z.enum(['sending', 'accepted', 'uncertain', 'rejected']),
 })
-export const liveResearchSchema = z.object({
-  reportReaderPolicyVersion: z.literal(2).optional(),
-  id: z.string(),
-  prompt: z.string(),
-  createdAt: z.string(),
-  config: backendConfigSchema,
-  workflow: workflowRevisionSchema.optional(),
-  workflowStreams: z.array(workflowStreamSchema).optional().catch(undefined),
-  activityLogs: z.array(activityLogSchema).optional().catch(undefined),
-  organizedNotes: z.string().nullable().optional(),
-  turns: z.array(turnSchema).min(1),
-  status: researchStatusSchema,
-  phase: researchPhaseSchema,
-  messages: z.array(messageSchema),
-  brief: z.string(),
-  report: z.string(),
-  reportReview: reportReviewSchema.optional().catch(undefined),
-  reportReviewResult: reportReviewResultSchema.optional().catch(undefined),
-  reportReviews: reportReviewResultsSchema.optional().catch(undefined),
-  reportVersions: reportVersionsSchema.optional().catch(undefined),
-  reportSelection: reportSelectionSchema.optional().catch(undefined),
-  selectedReportSha256: digestSchema.optional().catch(undefined),
-  usageSummary: usageSummarySchema.optional().catch(undefined),
-  researchCoverage: researchCoverageSchema.optional().catch(undefined),
-  notes: z.array(z.string()),
-  sources: z.array(sourceSchema),
-  errors: z.array(errorSchema),
-  events: z.array(researchEventSchema).default([]),
-  // A damaged recovery position must not discard the user's conversation.
-  eventRecovery: eventRecoverySchema.optional().catch(undefined),
-  reportStreams: z.array(reportStreamSchema).optional().catch(undefined),
-  reportIdentity: z
-    .object({
-      runId: z.string(),
-      turnId: z.string(),
-      attemptId: z.string(),
-      writingAttemptId: z.string(),
-    })
-    .optional()
-    .catch(undefined),
-  execution: submissionReceiptSchema.optional().catch(undefined),
-  observations: z.array(
-    z.object({ at: z.string(), phase: researchPhaseSchema, status: researchStatusSchema }),
-  ),
-})
+export const liveResearchSchema = z
+  .object({
+    reportReaderPolicyVersion: z.literal(2).optional(),
+    id: z.string(),
+    prompt: z.string(),
+    createdAt: z.string(),
+    config: backendConfigSchema,
+    workflow: workflowRevisionSchema.optional(),
+    workflowStreams: z.array(workflowStreamSchema).optional().catch(undefined),
+    activityLogs: z.array(activityLogSchema).optional().catch(undefined),
+    organizedNotes: z.string().nullable().optional(),
+    turns: z.array(turnSchema).min(1),
+    status: researchStatusSchema,
+    phase: researchPhaseSchema,
+    messages: z.array(messageSchema),
+    brief: z.string(),
+    report: z.string(),
+    reportReview: reportReviewSchema.optional().catch(undefined),
+    reportReviewResult: reportReviewResultSchema.optional().catch(undefined),
+    reportReviews: reportReviewResultsSchema.optional().catch(undefined),
+    reportVersions: reportVersionsSchema.optional().catch(undefined),
+    reportSelection: reportSelectionSchema.optional().catch(undefined),
+    selectedReportSha256: digestSchema.optional().catch(undefined),
+    usageSummary: usageSummarySchema.optional().catch(undefined),
+    researchCoverage: researchCoverageSchema.optional().catch(undefined),
+    notes: z.array(z.string()),
+    sources: z.array(sourceSchema),
+    errors: z.array(errorSchema),
+    events: z.array(researchEventSchema).default([]),
+    // A damaged recovery position must not discard the user's conversation.
+    eventRecovery: eventRecoverySchema.optional().catch(undefined),
+    reportStreams: z.array(reportStreamSchema).optional().catch(undefined),
+    reportIdentity: z
+      .object({
+        runId: z.string(),
+        turnId: z.string(),
+        attemptId: z.string(),
+        writingAttemptId: z.string(),
+      })
+      .optional()
+      .catch(undefined),
+    execution: submissionReceiptSchema.optional().catch(undefined),
+    observations: z.array(
+      z.object({ at: z.string(), phase: researchPhaseSchema, status: researchStatusSchema }),
+    ),
+  })
+  .transform((research) => ({
+    ...research,
+    ...(research.researchCoverage?.research_id && research.researchCoverage.research_id !== research.id
+      ? { researchCoverage: undefined } : {}),
+  }))
 export const liveThreadSchema = z.object({
   threadId: z.string(),
   serverUrl: z.string(),

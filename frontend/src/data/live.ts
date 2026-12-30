@@ -7,6 +7,7 @@ import type { ServerRun } from '../api/langgraph'
 import { eventTimeline, getResearcherNodes, mergeResearchEvents } from './researchEvents'
 import { matchesWorkflowBinding, currentWorkflowNode, getWorkflowNodes } from './workflowRuntime'
 import { mergeUsageSummary } from './researchUsage'
+import { mergeResearchCoverage } from './researchCoverage'
 import {
   mergeReportVersions,
   overlayReportReviews,
@@ -158,11 +159,11 @@ export function applySnapshot(
     )
     if (values.report_selection !== undefined) next.reportSelection = values.report_selection
     if ('research_coverage' in values)
-      next.researchCoverage =
-        values.research_coverage?.research_id === undefined ||
-        values.research_coverage.research_id === run.id
-          ? values.research_coverage
-          : undefined
+      next.researchCoverage = mergeResearchCoverage(
+        run.researchCoverage,
+        values.research_coverage,
+        run.id,
+      )
     next.usageSummary = mergeUsageSummary(
       run.usageSummary,
       values.usage_summary,

@@ -2,6 +2,7 @@ import type { GraphValues, LiveResearch, SubmissionReceipt } from './liveSchema'
 import { applySnapshot, safeHttpUrl, snapshotMatchesResearch } from './live'
 import { mergeUsageSummary } from './researchUsage'
 import { mergeReportVersions, overlayReportReviews } from './reportVersions'
+import { mergeResearchCoverage } from './researchCoverage'
 
 export function applyReceipt(
   research: LiveResearch,
@@ -58,11 +59,11 @@ export function applyReceipt(
     receipt.turn_id === research.turns.at(-1)?.id &&
     'research_coverage' in receipt
   )
-    next.researchCoverage =
-      receipt.research_coverage?.research_id === undefined ||
-      receipt.research_coverage.research_id === research.id
-        ? receipt.research_coverage
-        : undefined
+    next.researchCoverage = mergeResearchCoverage(
+      next.researchCoverage,
+      receipt.research_coverage,
+      research.id,
+    )
   next.usageSummary = mergeUsageSummary(
     next.usageSummary,
     receipt.usage_summary,

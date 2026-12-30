@@ -3,8 +3,18 @@ import type { ConfirmedReport } from './reportDelivery'
 import type { NodeDetail } from './schema'
 import { reasons, reviewTimeouts } from './activityEvents'
 import type { ResearchCoverage } from './researchCoverage'
-import { lightReportSummary, lightSeverityLabels, lightReviewLabel } from './lightReportReview'
+import {
+  lightReportSummary,
+  lightSeverityLabels,
+  lightReviewLabel,
+  materialLimitText,
+} from './lightReportReview'
 import type { LightReviewSummary } from './liveSchema'
+import {
+  scopeReasons as explainScope,
+  scopeLabel as labelScope,
+  type ScopeReason,
+} from './researchExplanations'
 
 export type VerificationState =
   'checking' | 'passed' | 'pending' | 'unavailable' | 'unknown' | 'reviewed'
@@ -15,6 +25,9 @@ export type ReportPresentation = {
   scopeIssues: string[]
   researchCoverage?: ResearchCoverage
   researchRestricted: boolean
+  scopeReasons?: ScopeReason[]
+  scopeLabel?: string
+  researchId?: string
   riskHint?: string
   verificationReason?: string
   lightReview?: LightReviewSummary
@@ -56,28 +69,18 @@ export function presentReport(research: LiveResearch, report: ConfirmedReport): 
           : observing
             ? 'checking'
             : 'unavailable'
-  const scopeIssues = [
-    ...new Set(
-      research.errors
-        .filter(
-          (error) =>
-            error.node !== 'final_report_generation' &&
-            ![
-              'report_failed',
-              'report_generation_failed',
-              'run_error',
-              'run_timeout',
-              'run_interrupted',
-              'incomplete_run',
-              'state_mismatch',
-            ].includes(error.code),
-        )
-        .map((error) => error.message),
-    ),
-  ]
+  const incomingCoverage = research.researchCoverage
+  const researchCoverage =
+    incomingCoverage?.research_id && incomingCoverage.research_id !== research.id
+      ? undefined
+      : incomingCoverage
+  const scopeReasons = explainScope({ ...research, researchCoverage })
+  const scopeIssues = scopeReasons
+    .filter((reason) => reason.kind !== 'pending')
+    .map((reason) => reason.summary)
+  const scopeLabel = labelScope(scopeReasons)
   const verificationLabel = verificationLabels[verificationState]
-  const researchCoverage = research.researchCoverage
-  const researchRestricted = scopeIssues.length > 0 || researchCoverage?.complete === false
+  const researchRestricted = scopeReasons.length > 0 || researchCoverage?.complete === false
   const detail = review?.status === 'unavailable' ? review.diagnostics : undefined
   const verificationReason =
     review?.status === 'unavailable'
@@ -112,6 +115,9 @@ export function presentReport(research: LiveResearch, report: ConfirmedReport): 
       scopeIssues,
       researchCoverage,
       researchRestricted,
+      scopeReasons,
+      scopeLabel,
+      researchId: research.id,
       lightReview,
       riskHint: `本报告${label}。审阅意见供参考，关键结论请结合来源与研究局限核对。`,
       verificationReason:
@@ -131,6 +137,9 @@ export function presentReport(research: LiveResearch, report: ConfirmedReport): 
     scopeIssues,
     researchCoverage,
     researchRestricted,
+    scopeReasons,
+    scopeLabel,
+    researchId: research.id,
     riskHint:
       verificationState === 'passed'
         ? undefined
@@ -153,17 +162,42 @@ export function exportReport(
     `> ${presentation.lightReview ? '审阅提示' : '核验提示'}　${presentation.riskHint ?? '本稿核验通过，研究范围仍有未解决的限制。'}`,
   ]
   if (presentation.researchRestricted) {
-    notice.push('> 研究范围受限：部分任务或来源仍有缺口，请结合工作台中的研究材料阅读。')
+    notice.push(
+      `> ${presentation.scopeLabel ?? '研究范围受限'}：以下说明只限定相关结论，已确认内容仍可阅读。`,
+    )
+    for (const reason of presentation.scopeReasons ?? []) {
+      notice.push(`> ${noticeText(reason.title)}：${noticeText(reason.summary)}`)
+      notice.push(`> 影响：${noticeText(reason.impact)} 建议核对：${noticeText(reason.suggestion)}`)
+      for (const link of reason.evidence)
+        notice.push(`> 依据：${noticeText(link.label)} ${noticeText(link.url)}`)
+    }
+    if (!presentation.scopeReasons?.length)
+      notice.push('> 旧记录未保存具体影响和来源，无法给出更细的核对建议。')
+    if (presentation.researchCoverage?.explanation?.omitted_count)
+      notice.push(
+        `> 另有 ${presentation.researchCoverage.explanation.omitted_count} 条原因明细未展示，当前列表并非完整确认。`,
+      )
   }
+  for (const item of presentation.lightReview?.material_limits?.items ?? [])
+    notice.push(`> 本稿复查材料提示：${noticeText(materialLimitText(item))}`)
   for (const issue of presentation.lightReview?.issues ?? [])
     notice.push(
-      `> ${lightSeverityLabels[issue.severity]}：${issue.problem.replace(/\s+/g, ' ')} 建议：${issue.suggestion.replace(/\s+/g, ' ')}`,
+      `> ${lightSeverityLabels[issue.severity]}：${noticeText(issue.problem)} 建议：${noticeText(issue.suggestion)}`,
     )
   for (const finding of findings) {
     const quote = finding.text?.replace(/\s+/g, ' ').slice(0, 120)
     notice.push(
-      `> ${finding.claimId ? `待核实第 ${finding.claimId} 项` : '整稿意见'}：${quote || finding.message}`,
+      `> ${finding.claimId ? `待核实第 ${finding.claimId} 项` : '整稿意见'}：${noticeText(quote || finding.message)}`,
     )
   }
   return `${notice.join('\n')}\n\n${markdown}`
+}
+
+function noticeText(value: string) {
+  return value
+    .replace(/\s+/g, ' ')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/[\\`*_[\]]/g, '\\$&')
 }

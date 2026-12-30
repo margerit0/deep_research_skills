@@ -21,6 +21,7 @@ from deep_research.submission_journal import SubmissionJournal
 from deep_research.usage_accounting import receipt_usage, usage_scope
 from tests.evidence_control_fixtures import digest
 from tests.stabilize_delivery_fixtures import h1, h2, h3, h4, material_state, unfamiliar, unfamiliar_long
+from tests.gaps_citation_fixtures import gaps_sample
 
 
 def _assert_verbatim(payload, archive):
@@ -30,6 +31,157 @@ def _assert_verbatim(payload, archive):
         assert originals
         assert any(validate_evidence_record(row, row["research_id"], archive_record=source) for source in originals)
     assert payload["source_text_characters"] == sum(len(row["text"]) for row in payload["sources"]) <= 48000
+
+
+def _s_legacy_payload(state, report, *, issues, limit=48000):
+    """Run the committed pre-change selector with this public synthetic input."""
+    from deep_research import source_evidence
+    source = subprocess.run(["git", "show", "39db480:src/deep_research/source_evidence.py"],
+                            check=True, capture_output=True, text=True, encoding="utf-8").stdout
+    names = {"_light_source_references", "_light_passages", "light_evidence_payload"}
+    functions = [node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name in names]
+    namespace = dict(vars(source_evidence))
+    exec(compile(ast.Module(body=functions, type_ignores=[]), "pre-gaps-material-selector", "exec"), namespace)
+    return namespace["light_evidence_payload"](state, report, issues=issues, limit=limit)
+
+
+@pytest.mark.parametrize("theme", ["tools", "venues"])
+def test_s_old_selector_reproduces_starvation_and_cross_page_textual_reference(theme):
+    fixture = gaps_sample(theme)
+    state = material_state(fixture)
+    legacy = _s_legacy_payload(state, fixture["revision_report"], issues=fixture["light_issues"])
+    text = "\n".join(row["text"] for row in legacy["sources"])
+    assert len(fixture["sources"]) == 43 and len(fixture["pages"]) == 44
+    assert len(legacy["source_refs"]) == 16
+    assert fixture["key_passages"]["table_header"] not in text
+    assert not all(row in text for row in fixture["key_passages"]["table_rows"])
+    wrong = legacy["issue_material"][2]
+    assert wrong["status"] == "located"
+    assert {row["url"] for row in wrong["source_versions"]} == {fixture["sources"][17]["url"]}
+    assert legacy["source_text_characters"] <= 48000
+
+
+@pytest.mark.parametrize("theme,reverse,renumber", [("tools", False, False), ("tools", True, True),
+                                                   ("venues", True, False), ("venues", False, True)])
+def test_e14_e17_s_same_input_keeps_table_six_rows_and_late_conditions(theme, reverse, renumber):
+    fixture = gaps_sample(theme, reverse=reverse, renumber=renumber)
+    state = material_state(fixture)
+    payload = light_evidence_payload(state, fixture["revision_report"], issues=fixture["light_issues"])
+    _assert_verbatim(payload, state["source_evidence"])
+    text = "\n".join(row["text"] for row in payload["sources"])
+    passages = fixture["key_passages"]
+    assert passages["table_header"] in text
+    assert all(row in text for row in passages["table_rows"])
+    assert all(passages[key] in text for key in ("guide", "terminology", "limitation", "exception"))
+    assert payload["issue_material"][2] == {"issue_index": 2, "status": "unlocated", "source_versions": []}
+    assert {"ref": fixture["ambiguous_ref"], "status": "ambiguous_version"} in payload["reference_material"]
+    assert all(len(row["text"]) >= 80 for row in payload["sources"])
+
+
+def test_e15_s_parent_textual_number_uses_parent_version_after_new_bibliography_reorders():
+    fixture = gaps_sample()
+    state = material_state(fixture)
+    notice = next(row for row in fixture["pages"] if row["source_id"] == 10)
+    original_key = {key: notice[key] for key in ("url", "body_sha256")}
+    state["report_source_refs"] = {"10": original_key}
+    original = light_evidence_payload(state, fixture["report"], issues=[fixture["light_issues"][2]])
+    assert original["source_refs"]["10"] == original_key
+    assert original["issue_material"][0]["status"] == "located"
+    changed = gaps_sample(renumber=True)
+    issue = {"category": "citation", "severity": "general", "problem": "The capability notice [10] requires its current native capability edition.",
+             "suggestion": "Retain the current trigger exception.", "source_refs": []}
+    payload = light_evidence_payload(state, changed["revision_report"], issues=[issue],
+                                    issues_report=fixture["report"], issue_source_refs={"10": original_key})
+    assert payload["source_refs"][str(changed["ambiguous_ref"])] == original_key
+    assert payload["issue_material"][0]["status"] == "located"
+    assert {row["url"] for row in payload["issue_material"][0]["source_versions"]} == {notice["url"]}
+    assert {row["body_sha256"] for row in payload["issue_material"][0]["source_versions"]} == {notice["body_sha256"]}
+
+
+def test_e15_actual_writer_capture_is_more_specific_than_saved_all_archive_inventory():
+    fixture = gaps_sample()
+    state = material_state(fixture)
+    notice = next(row for row in fixture["pages"] if row["source_id"] == 10)
+    state["_writer_ranges"] = [{key: notice[key] for key in ("url", "body_sha256", "start", "end")}]
+    state["writing_source_evidence"] = [{key: row[key] for key in ("url", "body_sha256")} for row in fixture["pages"]]
+    payload = light_evidence_payload(state, fixture["report"], issues=[fixture["light_issues"][2]])
+    assert payload["source_refs"]["10"]["body_sha256"] == notice["body_sha256"]
+    assert payload["issue_material"][0]["status"] == "located"
+    assert all(row["body_sha256"] == notice["body_sha256"] for row in payload["issue_material"][0]["source_versions"])
+
+
+def test_e15_new_writer_capture_cannot_retroactively_disambiguate_parent_textual_citation():
+    fixture = gaps_sample()
+    state = material_state(fixture)
+    parent_refs = light_evidence_payload(state, fixture["report"])["source_refs"]
+    assert "10" not in parent_refs
+    notice = next(row for row in fixture["pages"] if row["source_id"] == 10)
+    state["_writer_ranges"] = [{key: notice[key] for key in ("url", "body_sha256", "start", "end")}]
+    state["writing_source_evidence"] = [{key: row[key] for key in ("url", "body_sha256")} for row in fixture["pages"]]
+    payload = light_evidence_payload(state, fixture["revision_report"], issues=[fixture["light_issues"][2]],
+                                    issues_report=fixture["report"], issue_source_refs=parent_refs)
+    assert payload["issue_material"] == [{"issue_index": 0, "status": "unlocated", "source_versions": []}]
+
+
+@pytest.mark.parametrize("text", ["The capability notice [999] needs its trigger exception.",
+                                 "来源 999 的触发条件尚不能确定。", "Reference 10 needs its native capability edition."])
+def test_e15_invalid_or_ambiguous_textual_reference_never_falls_back_to_similar_pages(text):
+    fixture = gaps_sample()
+    issue = {"category": "citation", "severity": "important", "problem": text,
+             "suggestion": "Keep the original version and do not replace it with independent commentary.", "source_refs": []}
+    payload = light_evidence_payload(material_state(fixture), fixture["report"], issues=[issue])
+    assert payload["issue_material"] == [{"issue_index": 0, "status": "unlocated", "source_versions": []}]
+
+
+@pytest.mark.parametrize("theme", ["tools", "venues"])
+def test_e14_e16_s_actual_one_review_request_has_conditions_and_draft_bound_material_limits(theme):
+    fixture = gaps_sample(theme)
+    state = material_state(fixture)
+    state.update(report_writing_attempt_id="synthetic-s-writer", _light_revision_issues=fixture["light_issues"],
+                 _light_revision_issue_report=fixture["report"])
+    model = SimpleNamespace(ainvoke=AsyncMock(return_value=AIMessage(content=json.dumps({"issues": fixture["light_issues"]}))))
+    decision = asyncio.run(review_report_light(model, state, fixture["revision_report"]))
+    prompt = json.loads(model.ainvoke.call_args.args[0][1].content)
+    text = "\n".join(row["text"] for row in prompt["same_version_material"])
+    assert fixture["key_passages"]["table_header"] in text
+    assert all(row in text for row in fixture["key_passages"]["table_rows"])
+    assert all(fixture["key_passages"][key] in text for key in ("guide", "terminology", "limitation", "exception"))
+    assert model.ainvoke.await_count == 1 and decision["status"] == "completed"
+    assert prompt["report"] == fixture["revision_report"] and sum(len(row["text"]) for row in prompt["same_version_material"]) <= 48000
+    summary = decision["report_review_summary"]
+    assert summary["writing_attempt_id"] == "synthetic-s-writer"
+    assert summary["report_sha256"] == digest(fixture["revision_report"])
+    assert {"ref": fixture["ambiguous_ref"], "kind": "ambiguous_version"} in summary["material_limits"]["items"]
+    assert "_light_material" not in json.dumps(summary)
+
+
+def test_e16_s_tiny_window_discloses_archived_but_not_shown_and_no_body_separately():
+    fixture = gaps_sample()
+    state = material_state(fixture)
+    last = fixture["ref_numbers"][17]
+    state["source_evidence"] = [row for row in state["source_evidence"] if row["source_id"] != 17]
+    payload = light_evidence_payload(state, fixture["report"], issues=fixture["light_issues"], limit=90)
+    assert payload["source_text_characters"] <= 90
+    assert {"ref": last, "status": "no_body"} in payload["reference_material"]
+    assert any(row["status"] == "not_shown" for row in payload["reference_material"])
+    assert not any(row["status"] == "visible" for row in payload["reference_material"])
+
+
+def test_e16_public_material_limits_isolates_bad_items_and_same_body_ownership():
+    from deep_research.report_review import public_light_material_limits
+    fixture = gaps_sample()
+    value = {"version": 1, "items": [{"ref": 12, "kind": "not_shown", "private_quote": "SECRET"},
+                                      {"ref": 12, "kind": "partial"}, {"ref": 999, "kind": "not_shown"},
+                                      {"ref": 10, "kind": "ambiguous_version"}, {"ref": True, "kind": "no_body"},
+                                      {"ref": 14, "kind": "unknown"}, "bad"]}
+    result = public_light_material_limits(fixture["report"], value)
+    assert result == {"version": 1, "items": [{"ref": 10, "kind": "ambiguous_version"}, {"ref": 12, "kind": "not_shown"}]}
+    assert public_light_material_limits(fixture["report"], {**value, "version": 2}) is None
+    raw = {"review_strategy": "light", "status": "completed", "report_sha256": digest(fixture["report"]),
+           "writing_attempt_id": "writer", "review_attempt_id": "review", "light_issues": fixture["light_issues"],
+           "material_limits": value}
+    assert light_review_summary(fixture["report"], "writer", raw)["material_limits"] == result
+    assert "material_limits" not in light_review_summary(fixture["revision_report"], "writer", raw)
 
 
 def test_e10_e11_h4_important_opinions_get_late_originals_at_the_same_total_budget():

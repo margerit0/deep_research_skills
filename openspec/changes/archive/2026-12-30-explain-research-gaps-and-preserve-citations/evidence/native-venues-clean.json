@@ -1,0 +1,3786 @@
+{
+  "theme": "venues",
+  "outcome": "clean",
+  "result": "passed",
+  "raw_observation_sha256": "dc106c588e43a49b76e9325814361a3906a91dac44d395d0e33c4cbd359c446f",
+  "identity_and_isolation": {
+    "directory": "<isolated temporary fixture directory>",
+    "instances": [
+      "5a457a26-3a02-4003-a85b-55e4919755fb",
+      "2ad0a11c-ab37-4382-bdc6-68be2f854d1a"
+    ],
+    "calls": {
+      "brief": 1,
+      "compression": 4,
+      "light-review": 2,
+      "native-created": 3,
+      "researcher": 8,
+      "scope-model": 2,
+      "scope-search": 1,
+      "search": 4,
+      "supervisor": 3,
+      "writer": 2
+    },
+    "observedRuns": {},
+    "modelAndSearchSubstitutes": true,
+    "identityChecks": [
+      {
+        "fixture_id": "1e86a831-8248-4db2-ae16-d4f2b48c4e53",
+        "instance_id": "5a457a26-3a02-4003-a85b-55e4919755fb",
+        "storage_id": "1d735d1e1576b49b6bcf893713f222402b6bfa9d62fe6b9f1bf88e179421d17f"
+      },
+      {
+        "fixture_id": "1e86a831-8248-4db2-ae16-d4f2b48c4e53",
+        "instance_id": "2ad0a11c-ab37-4382-bdc6-68be2f854d1a",
+        "storage_id": "1d735d1e1576b49b6bcf893713f222402b6bfa9d62fe6b9f1bf88e179421d17f"
+      }
+    ],
+    "isolation": {
+      "fixture_id": "1e86a831-8248-4db2-ae16-d4f2b48c4e53",
+      "instance_id": "2ad0a11c-ab37-4382-bdc6-68be2f854d1a",
+      "submission_contract": true,
+      "substitutes": true,
+      "calls": {
+        "brief": 1,
+        "compression": 4,
+        "light-review": 2,
+        "native-created": 3,
+        "researcher": 8,
+        "scope-model": 2,
+        "scope-search": 1,
+        "search": 4,
+        "supervisor": 3,
+        "writer": 2
+      },
+      "storage_id": "1d735d1e1576b49b6bcf893713f222402b6bfa9d62fe6b9f1bf88e179421d17f",
+      "storage_isolated": true,
+      "network_guard": true,
+      "tracing_disabled": true,
+      "blocked_connections": 0,
+      "blocked_storage_attempts": 0,
+      "local_connections": 1,
+      "real_external_requests": 0,
+      "blocked_paths": []
+    },
+    "realExternalRequests": 0
+  },
+  "initial_receipt": {
+    "version": 1,
+    "thread_id": "c2372221-0d4d-4729-bfac-b0c0a958b67d",
+    "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+    "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+    "attempt_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+    "run_id": "8cb0934a-2317-4348-93ce-c1f645410dc8",
+    "status": "completed",
+    "reason": "checkpoint_completed",
+    "configuration": {
+      "contract_version": 1,
+      "graph_id": "research_agent_full",
+      "model_selection": "server",
+      "skills_mode": "auto",
+      "research_events_version": 1,
+      "report_events_version": 1,
+      "report_event_replay_version": 1,
+      "research_event_replay_version": 1,
+      "submission_recovery_version": 1,
+      "report_policy_version": 2,
+      "models": [
+        {
+          "role": "SUMMARIZATION",
+          "config_id": "430fc86ad0c16c6ca1a7986bf5570c634397a28099b1a12579b25e09bb46307f",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "RESEARCHER",
+          "config_id": "d89c25c44a5acc82bce7893867e6225b23b9bddc0271061058f16ddfef3e4db1",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "COMPRESSION",
+          "config_id": "567f1c453df361076f8833beffd8d5a7be6444d174704cfe82fca3e818c27281",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": 32000
+        },
+        {
+          "role": "SUPERVISOR",
+          "config_id": "62aefb7ae367da5d7729465cd6fd7c1ced99cc0104480ddb7c4a738568dc3b49",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "SCOPING",
+          "config_id": "a8d21050db42e11ac31316be77c159829fa511a1545931fc52a6d4e8827968f0",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "FINAL_REPORT",
+          "config_id": "8269a1a0c32e487782fbad677a9815601eb97b25b862c6c5a2483333688ece8b",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": 32000
+        }
+      ],
+      "configuration_version": 1,
+      "selection": {
+        "version": 1,
+        "models": {
+          "SUMMARIZATION": "430fc86ad0c16c6ca1a7986bf5570c634397a28099b1a12579b25e09bb46307f",
+          "RESEARCHER": "d89c25c44a5acc82bce7893867e6225b23b9bddc0271061058f16ddfef3e4db1",
+          "COMPRESSION": "567f1c453df361076f8833beffd8d5a7be6444d174704cfe82fca3e818c27281",
+          "SUPERVISOR": "62aefb7ae367da5d7729465cd6fd7c1ced99cc0104480ddb7c4a738568dc3b49",
+          "SCOPING": "a8d21050db42e11ac31316be77c159829fa511a1545931fc52a6d4e8827968f0",
+          "FINAL_REPORT": "8269a1a0c32e487782fbad677a9815601eb97b25b862c6c5a2483333688ece8b"
+        },
+        "skills": {
+          "mode": "auto",
+          "allowed": []
+        },
+        "tavily_provider": "official",
+        "research_budget_profile": "standard"
+      },
+      "skill_revisions": {
+        "academic-research": "2fb1ec459ae2f12f3d008425365045a5f420ae931c73f04aa75e00153ccc157e",
+        "news-timeline": "faa1f1b3507dffa192fca5fba749f2c8b55444c3a97c43f80acf19376d35afd0",
+        "people-research": "4a2986c532cf1fb8107f3a907e4fe3b3a37422aa43207731a90850dc2bed2549",
+        "product-comparison": "9ee33668efc4820fc924873ec11c9c0cdb916c60dcace5a6e9a2d8acfc640f19"
+      },
+      "tavily_config_id": "d53d3e8b34d9a0e11f5a34a3f88527a2508502dbd47cf6db199f9c18301c53c6",
+      "research_budget": {
+        "version": 1,
+        "profile": "standard",
+        "label": "标准",
+        "query_limit": 24,
+        "summary_limit": 24,
+        "supervisor_limit": 4,
+        "first_delegations": 3,
+        "stage_query_limits": [
+          16,
+          4,
+          4
+        ],
+        "source_target": 45,
+        "supervisor_context_chars": 12000,
+        "writing_context_chars": 24000
+      }
+    },
+    "recovery": {
+      "allowed": true,
+      "checkpoint_id": "1f204372-ff57-693a-8009-f87949d9532d",
+      "node": "final_report_generation",
+      "reason": "revise_report",
+      "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+      "report_policy_version": 2,
+      "report_action": "revise_report"
+    },
+    "report_selection": {
+      "version": 1,
+      "preferred_report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+      "latest_report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+      "action_report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+      "reason": "latest_same_report_review",
+      "stop_reason": null
+    },
+    "research_coverage": {
+      "version": 1,
+      "details_version": 1,
+      "complete": false,
+      "source_count": 43,
+      "directions": [
+        {
+          "id": "direction-e1b5ac4c99459aed",
+          "text": "预约规则",
+          "status": "limited",
+          "confirmed": false,
+          "object_ids": [
+            "object-a",
+            "object-b"
+          ],
+          "dimensions": [
+            "预约规则"
+          ],
+          "source_urls": [
+            "https://sample.example.invalid/source-1",
+            "https://sample.example.invalid/source-10",
+            "https://sample.example.invalid/source-11",
+            "https://sample.example.invalid/source-12",
+            "https://sample.example.invalid/source-13",
+            "https://sample.example.invalid/source-14",
+            "https://sample.example.invalid/source-15",
+            "https://sample.example.invalid/source-16",
+            "https://sample.example.invalid/source-17",
+            "https://sample.example.invalid/source-18",
+            "https://sample.example.invalid/source-19",
+            "https://sample.example.invalid/source-2",
+            "https://sample.example.invalid/source-20",
+            "https://sample.example.invalid/source-21",
+            "https://sample.example.invalid/source-22",
+            "https://sample.example.invalid/source-23",
+            "https://sample.example.invalid/source-24",
+            "https://sample.example.invalid/source-25",
+            "https://sample.example.invalid/source-26",
+            "https://sample.example.invalid/source-27",
+            "https://sample.example.invalid/source-28",
+            "https://sample.example.invalid/source-29",
+            "https://sample.example.invalid/source-3",
+            "https://sample.example.invalid/source-30",
+            "https://sample.example.invalid/source-31",
+            "https://sample.example.invalid/source-32",
+            "https://sample.example.invalid/source-33",
+            "https://sample.example.invalid/source-34",
+            "https://sample.example.invalid/source-35",
+            "https://sample.example.invalid/source-36",
+            "https://sample.example.invalid/source-37",
+            "https://sample.example.invalid/source-38",
+            "https://sample.example.invalid/source-39",
+            "https://sample.example.invalid/source-4",
+            "https://sample.example.invalid/source-40",
+            "https://sample.example.invalid/source-41",
+            "https://sample.example.invalid/source-42",
+            "https://sample.example.invalid/source-43",
+            "https://sample.example.invalid/source-5",
+            "https://sample.example.invalid/source-6",
+            "https://sample.example.invalid/source-7",
+            "https://sample.example.invalid/source-8",
+            "https://sample.example.invalid/source-9"
+          ],
+          "gaps": [],
+          "conflicts": [
+            "仍有未解决的同版证据冲突。"
+          ],
+          "object_labels": {
+            "object-a": "North Gallery",
+            "object-b": "River Museum"
+          },
+          "object_source_urls": {
+            "object-a": [
+              "https://sample.example.invalid/source-12"
+            ],
+            "object-b": [
+              "https://sample.example.invalid/source-12",
+              "https://sample.example.invalid/source-14"
+            ]
+          }
+        }
+      ],
+      "required_pages_missing": [],
+      "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+      "settled_round": 3,
+      "observation_count": 1,
+      "explanation": {
+        "version": 1,
+        "items": [
+          {
+            "direction_id": "direction-e1b5ac4c99459aed",
+            "dimension": "预约规则",
+            "kind": "scope_difference",
+            "object_id": "object-b",
+            "object_label": "River Museum",
+            "focus": "native_capability",
+            "subject": "group_booking",
+            "evidence": [
+              {
+                "role": "capability_table",
+                "url": "https://sample.example.invalid/source-12"
+              },
+              {
+                "role": "integration_guide",
+                "url": "https://sample.example.invalid/source-14"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "usage_summary": {
+      "version": 1,
+      "as_of": 87,
+      "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+      "run_id": "8cb0934a-2317-4348-93ce-c1f645410dc8",
+      "budget": {
+        "version": 1,
+        "profile": "standard",
+        "query_limit": 24,
+        "summary_limit": 24,
+        "supervisor_limit": 4,
+        "source_target": 45,
+        "stage": 2,
+        "reason": null,
+        "queries": {
+          "used": 0,
+          "reserved": 0,
+          "remaining": 24
+        },
+        "summaries": {
+          "used": 0,
+          "reserved": 0,
+          "remaining": 24
+        },
+        "supervisor": {
+          "used": 3,
+          "reserved": 0,
+          "remaining": 1
+        }
+      },
+      "run_totals": {
+        "model_requests": 17,
+        "search_requests": 0,
+        "new_queries": 0,
+        "retries": 0,
+        "corrections": 0,
+        "fallbacks": 0,
+        "local_reuse": 0,
+        "original_reads": 0,
+        "failed_requests": 0,
+        "unknown_requests": 0,
+        "input_tokens": 1900,
+        "output_tokens": 300,
+        "total_tokens": 2200,
+        "cache_read_tokens": null,
+        "reasoning_tokens": null
+      },
+      "research_totals": {
+        "model_requests": 17,
+        "search_requests": 0,
+        "new_queries": 0,
+        "retries": 0,
+        "corrections": 0,
+        "fallbacks": 0,
+        "local_reuse": 0,
+        "original_reads": 0,
+        "failed_requests": 0,
+        "unknown_requests": 0,
+        "input_tokens": 1900,
+        "output_tokens": 300,
+        "total_tokens": 2200,
+        "cache_read_tokens": null,
+        "reasoning_tokens": null
+      },
+      "by_stage": [
+        {
+          "phase": "compression",
+          "operation": "compression",
+          "totals": {
+            "model_requests": 4,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "investigation",
+          "operation": "investigation",
+          "totals": {
+            "model_requests": 8,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "investigation",
+          "operation": "supervisor_decision",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "search",
+          "operation": "search",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "supervisor",
+          "operation": "supervisor_decision",
+          "totals": {
+            "model_requests": 3,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "writing",
+          "operation": "report_generation",
+          "totals": {
+            "model_requests": 1,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "total_tokens": 1200,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "writing",
+          "operation": "report_review",
+          "totals": {
+            "model_requests": 1,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": 900,
+            "output_tokens": 100,
+            "total_tokens": 1000,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        }
+      ],
+      "coverage": {
+        "complete": false,
+        "requests_observed": 17,
+        "token_complete_requests": 2,
+        "token_incomplete_requests": 15,
+        "unknown_dispatches": 0,
+        "hidden_retry_requests": 0
+      },
+      "costs": {
+        "run": {
+          "actual": [],
+          "estimated": [],
+          "unknown_requests": 17
+        },
+        "research": {
+          "actual": [],
+          "estimated": [],
+          "unknown_requests": 17
+        }
+      }
+    },
+    "tasks": [
+      {
+        "id": "8911c8bb-9721-5766-9dca-676123b410f9",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 1，核对已确认对象及条件。"
+      },
+      {
+        "id": "3b2669bb-4215-5f6d-8ea4-c06af98d26f4",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 2，核对已确认对象及条件。"
+      },
+      {
+        "id": "d19ac57b-54c8-5b84-a2c7-454588f00ff1",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 3，核对已确认对象及条件。"
+      },
+      {
+        "id": "b11b94cd-8023-5fc0-a488-29c16b411379",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 4，核对已有条件和例外。"
+      }
+    ],
+    "report_versions": [
+      {
+        "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+        "run_id": "8cb0934a-2317-4348-93ce-c1f645410dc8",
+        "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "attempt_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "writing_attempt_id": "46224809-0cef-4663-a8b8-243809d2ee09",
+        "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+        "complete": true,
+        "report_policy_version": 2,
+        "source_risk": false,
+        "report_review_summary": {
+          "version": 2,
+          "status": "completed",
+          "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+          "writing_attempt_id": "46224809-0cef-4663-a8b8-243809d2ee09",
+          "review_attempt_id": "a01a4291-97cd-443a-b50d-3f8ccaf3c8b2",
+          "issues": [
+            {
+              "category": "logic",
+              "severity": "general",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Clarify dispatch trigger routing and selection advice.",
+              "location": "整稿",
+              "source_refs": [
+                1,
+                2
+              ]
+            },
+            {
+              "category": "quality",
+              "severity": "general",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Preserve documented applicability conditions in the trigger.",
+              "location": "整稿",
+              "source_refs": [
+                3,
+                4
+              ]
+            },
+            {
+              "category": "citation",
+              "severity": "suggestion",
+              "problem": "The capability notice [10] needs its exact edition before selection advice can rely on the trigger.",
+              "suggestion": "Verify the exact edition; an independent similar webpage cannot replace it.",
+              "location": "整稿",
+              "source_refs": []
+            },
+            {
+              "category": "quality",
+              "severity": "suggestion",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Keep documented selection conditions.",
+              "location": "整稿",
+              "source_refs": [
+                5,
+                6,
+                7
+              ]
+            }
+          ],
+          "material_limits": {
+            "version": 1,
+            "items": [
+              {
+                "ref": 2,
+                "kind": "partial"
+              },
+              {
+                "ref": 3,
+                "kind": "partial"
+              },
+              {
+                "ref": 4,
+                "kind": "partial"
+              },
+              {
+                "ref": 5,
+                "kind": "partial"
+              },
+              {
+                "ref": 6,
+                "kind": "partial"
+              },
+              {
+                "ref": 7,
+                "kind": "partial"
+              },
+              {
+                "ref": 10,
+                "kind": "ambiguous_version"
+              },
+              {
+                "ref": 11,
+                "kind": "partial"
+              },
+              {
+                "ref": 13,
+                "kind": "partial"
+              },
+              {
+                "ref": 16,
+                "kind": "partial"
+              },
+              {
+                "ref": 17,
+                "kind": "partial"
+              }
+            ]
+          }
+        },
+        "text_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+        "text_characters": 1786
+      }
+    ]
+  },
+  "first_parent_checkpoint_coverage": {
+    "version": 1,
+    "details_version": 1,
+    "complete": false,
+    "source_count": 43,
+    "directions": [
+      {
+        "id": "direction-e1b5ac4c99459aed",
+        "text": "预约规则",
+        "status": "limited",
+        "confirmed": false,
+        "object_ids": [
+          "object-a",
+          "object-b"
+        ],
+        "dimensions": [
+          "预约规则"
+        ],
+        "source_urls": [
+          "https://sample.example.invalid/source-1",
+          "https://sample.example.invalid/source-10",
+          "https://sample.example.invalid/source-11",
+          "https://sample.example.invalid/source-12",
+          "https://sample.example.invalid/source-13",
+          "https://sample.example.invalid/source-14",
+          "https://sample.example.invalid/source-15",
+          "https://sample.example.invalid/source-16",
+          "https://sample.example.invalid/source-17",
+          "https://sample.example.invalid/source-18",
+          "https://sample.example.invalid/source-19",
+          "https://sample.example.invalid/source-2",
+          "https://sample.example.invalid/source-20",
+          "https://sample.example.invalid/source-21",
+          "https://sample.example.invalid/source-22",
+          "https://sample.example.invalid/source-23",
+          "https://sample.example.invalid/source-24",
+          "https://sample.example.invalid/source-25",
+          "https://sample.example.invalid/source-26",
+          "https://sample.example.invalid/source-27",
+          "https://sample.example.invalid/source-28",
+          "https://sample.example.invalid/source-29",
+          "https://sample.example.invalid/source-3",
+          "https://sample.example.invalid/source-30",
+          "https://sample.example.invalid/source-31",
+          "https://sample.example.invalid/source-32",
+          "https://sample.example.invalid/source-33",
+          "https://sample.example.invalid/source-34",
+          "https://sample.example.invalid/source-35",
+          "https://sample.example.invalid/source-36",
+          "https://sample.example.invalid/source-37",
+          "https://sample.example.invalid/source-38",
+          "https://sample.example.invalid/source-39",
+          "https://sample.example.invalid/source-4",
+          "https://sample.example.invalid/source-40",
+          "https://sample.example.invalid/source-41",
+          "https://sample.example.invalid/source-42",
+          "https://sample.example.invalid/source-43",
+          "https://sample.example.invalid/source-5",
+          "https://sample.example.invalid/source-6",
+          "https://sample.example.invalid/source-7",
+          "https://sample.example.invalid/source-8",
+          "https://sample.example.invalid/source-9"
+        ],
+        "gaps": [],
+        "conflicts": [
+          "仍有未解决的同版证据冲突。"
+        ],
+        "object_labels": {
+          "object-a": "North Gallery",
+          "object-b": "River Museum"
+        },
+        "object_source_urls": {
+          "object-a": [
+            "https://sample.example.invalid/source-12"
+          ],
+          "object-b": [
+            "https://sample.example.invalid/source-12",
+            "https://sample.example.invalid/source-14"
+          ]
+        }
+      }
+    ],
+    "required_pages_missing": [],
+    "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+    "settled_round": 3,
+    "observation_count": 1,
+    "explanation": {
+      "version": 1,
+      "items": [
+        {
+          "direction_id": "direction-e1b5ac4c99459aed",
+          "dimension": "预约规则",
+          "kind": "scope_difference",
+          "object_id": "object-b",
+          "object_label": "River Museum",
+          "focus": "native_capability",
+          "subject": "group_booking",
+          "evidence": [
+            {
+              "role": "capability_table",
+              "url": "https://sample.example.invalid/source-12"
+            },
+            {
+              "role": "integration_guide",
+              "url": "https://sample.example.invalid/source-14"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "revision_receipt": {
+    "version": 1,
+    "thread_id": "c2372221-0d4d-4729-bfac-b0c0a958b67d",
+    "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+    "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+    "attempt_id": "ef98079d-0446-420c-992b-33ffc87fc41c",
+    "run_id": "b03871f4-af07-445b-8f44-5eebe6821a97",
+    "status": "completed",
+    "reason": "checkpoint_completed",
+    "configuration": {
+      "contract_version": 1,
+      "graph_id": "research_agent_full",
+      "model_selection": "server",
+      "skills_mode": "auto",
+      "research_events_version": 1,
+      "report_events_version": 1,
+      "report_event_replay_version": 1,
+      "research_event_replay_version": 1,
+      "submission_recovery_version": 1,
+      "report_policy_version": 2,
+      "models": [
+        {
+          "role": "SUMMARIZATION",
+          "config_id": "430fc86ad0c16c6ca1a7986bf5570c634397a28099b1a12579b25e09bb46307f",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "RESEARCHER",
+          "config_id": "d89c25c44a5acc82bce7893867e6225b23b9bddc0271061058f16ddfef3e4db1",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "COMPRESSION",
+          "config_id": "567f1c453df361076f8833beffd8d5a7be6444d174704cfe82fca3e818c27281",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": 32000
+        },
+        {
+          "role": "SUPERVISOR",
+          "config_id": "62aefb7ae367da5d7729465cd6fd7c1ced99cc0104480ddb7c4a738568dc3b49",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "SCOPING",
+          "config_id": "a8d21050db42e11ac31316be77c159829fa511a1545931fc52a6d4e8827968f0",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "FINAL_REPORT",
+          "config_id": "8269a1a0c32e487782fbad677a9815601eb97b25b862c6c5a2483333688ece8b",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": 32000
+        }
+      ],
+      "configuration_version": 1,
+      "selection": {
+        "version": 1,
+        "models": {
+          "SUMMARIZATION": "430fc86ad0c16c6ca1a7986bf5570c634397a28099b1a12579b25e09bb46307f",
+          "RESEARCHER": "d89c25c44a5acc82bce7893867e6225b23b9bddc0271061058f16ddfef3e4db1",
+          "COMPRESSION": "567f1c453df361076f8833beffd8d5a7be6444d174704cfe82fca3e818c27281",
+          "SUPERVISOR": "62aefb7ae367da5d7729465cd6fd7c1ced99cc0104480ddb7c4a738568dc3b49",
+          "SCOPING": "a8d21050db42e11ac31316be77c159829fa511a1545931fc52a6d4e8827968f0",
+          "FINAL_REPORT": "8269a1a0c32e487782fbad677a9815601eb97b25b862c6c5a2483333688ece8b"
+        },
+        "skills": {
+          "mode": "auto",
+          "allowed": []
+        },
+        "tavily_provider": "official",
+        "research_budget_profile": "standard"
+      },
+      "skill_revisions": {
+        "academic-research": "2fb1ec459ae2f12f3d008425365045a5f420ae931c73f04aa75e00153ccc157e",
+        "news-timeline": "faa1f1b3507dffa192fca5fba749f2c8b55444c3a97c43f80acf19376d35afd0",
+        "people-research": "4a2986c532cf1fb8107f3a907e4fe3b3a37422aa43207731a90850dc2bed2549",
+        "product-comparison": "9ee33668efc4820fc924873ec11c9c0cdb916c60dcace5a6e9a2d8acfc640f19"
+      },
+      "tavily_config_id": "d53d3e8b34d9a0e11f5a34a3f88527a2508502dbd47cf6db199f9c18301c53c6",
+      "research_budget": {
+        "version": 1,
+        "profile": "standard",
+        "label": "标准",
+        "query_limit": 24,
+        "summary_limit": 24,
+        "supervisor_limit": 4,
+        "first_delegations": 3,
+        "stage_query_limits": [
+          16,
+          4,
+          4
+        ],
+        "source_target": 45,
+        "supervisor_context_chars": 12000,
+        "writing_context_chars": 24000
+      }
+    },
+    "recovery": {
+      "allowed": false,
+      "reason": "already_completed"
+    },
+    "report_selection": {
+      "version": 1,
+      "preferred_report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+      "latest_report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+      "action_report_sha256": null,
+      "reason": "review_completed_without_important_issues",
+      "stop_reason": null
+    },
+    "research_coverage": {
+      "version": 1,
+      "details_version": 1,
+      "complete": false,
+      "source_count": 43,
+      "directions": [
+        {
+          "id": "direction-e1b5ac4c99459aed",
+          "text": "预约规则",
+          "status": "limited",
+          "confirmed": false,
+          "object_ids": [
+            "object-a",
+            "object-b"
+          ],
+          "dimensions": [
+            "预约规则"
+          ],
+          "source_urls": [
+            "https://sample.example.invalid/source-1",
+            "https://sample.example.invalid/source-10",
+            "https://sample.example.invalid/source-11",
+            "https://sample.example.invalid/source-12",
+            "https://sample.example.invalid/source-13",
+            "https://sample.example.invalid/source-14",
+            "https://sample.example.invalid/source-15",
+            "https://sample.example.invalid/source-16",
+            "https://sample.example.invalid/source-17",
+            "https://sample.example.invalid/source-18",
+            "https://sample.example.invalid/source-19",
+            "https://sample.example.invalid/source-2",
+            "https://sample.example.invalid/source-20",
+            "https://sample.example.invalid/source-21",
+            "https://sample.example.invalid/source-22",
+            "https://sample.example.invalid/source-23",
+            "https://sample.example.invalid/source-24",
+            "https://sample.example.invalid/source-25",
+            "https://sample.example.invalid/source-26",
+            "https://sample.example.invalid/source-27",
+            "https://sample.example.invalid/source-28",
+            "https://sample.example.invalid/source-29",
+            "https://sample.example.invalid/source-3",
+            "https://sample.example.invalid/source-30",
+            "https://sample.example.invalid/source-31",
+            "https://sample.example.invalid/source-32",
+            "https://sample.example.invalid/source-33",
+            "https://sample.example.invalid/source-34",
+            "https://sample.example.invalid/source-35",
+            "https://sample.example.invalid/source-36",
+            "https://sample.example.invalid/source-37",
+            "https://sample.example.invalid/source-38",
+            "https://sample.example.invalid/source-39",
+            "https://sample.example.invalid/source-4",
+            "https://sample.example.invalid/source-40",
+            "https://sample.example.invalid/source-41",
+            "https://sample.example.invalid/source-42",
+            "https://sample.example.invalid/source-43",
+            "https://sample.example.invalid/source-5",
+            "https://sample.example.invalid/source-6",
+            "https://sample.example.invalid/source-7",
+            "https://sample.example.invalid/source-8",
+            "https://sample.example.invalid/source-9"
+          ],
+          "gaps": [],
+          "conflicts": [
+            "仍有未解决的同版证据冲突。"
+          ],
+          "object_labels": {
+            "object-a": "North Gallery",
+            "object-b": "River Museum"
+          },
+          "object_source_urls": {
+            "object-a": [
+              "https://sample.example.invalid/source-12"
+            ],
+            "object-b": [
+              "https://sample.example.invalid/source-12",
+              "https://sample.example.invalid/source-14"
+            ]
+          }
+        }
+      ],
+      "required_pages_missing": [],
+      "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+      "settled_round": 3,
+      "observation_count": 1,
+      "explanation": {
+        "version": 1,
+        "items": [
+          {
+            "direction_id": "direction-e1b5ac4c99459aed",
+            "dimension": "预约规则",
+            "kind": "scope_difference",
+            "object_id": "object-b",
+            "object_label": "River Museum",
+            "focus": "native_capability",
+            "subject": "group_booking",
+            "evidence": [
+              {
+                "role": "capability_table",
+                "url": "https://sample.example.invalid/source-12"
+              },
+              {
+                "role": "integration_guide",
+                "url": "https://sample.example.invalid/source-14"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "usage_summary": {
+      "version": 1,
+      "as_of": 95,
+      "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+      "run_id": "b03871f4-af07-445b-8f44-5eebe6821a97",
+      "budget": {
+        "version": 1,
+        "profile": "standard",
+        "query_limit": 24,
+        "summary_limit": 24,
+        "supervisor_limit": 4,
+        "source_target": 45,
+        "stage": 2,
+        "reason": null,
+        "queries": {
+          "used": 0,
+          "reserved": 0,
+          "remaining": 24
+        },
+        "summaries": {
+          "used": 0,
+          "reserved": 0,
+          "remaining": 24
+        },
+        "supervisor": {
+          "used": 3,
+          "reserved": 0,
+          "remaining": 1
+        }
+      },
+      "run_totals": {
+        "model_requests": 2,
+        "search_requests": 0,
+        "new_queries": 0,
+        "retries": 0,
+        "corrections": 0,
+        "fallbacks": 0,
+        "local_reuse": 0,
+        "original_reads": 0,
+        "failed_requests": 0,
+        "unknown_requests": 0,
+        "input_tokens": 1900,
+        "output_tokens": 300,
+        "total_tokens": 2200,
+        "cache_read_tokens": null,
+        "reasoning_tokens": null
+      },
+      "research_totals": {
+        "model_requests": 19,
+        "search_requests": 0,
+        "new_queries": 0,
+        "retries": 0,
+        "corrections": 0,
+        "fallbacks": 0,
+        "local_reuse": 0,
+        "original_reads": 0,
+        "failed_requests": 0,
+        "unknown_requests": 0,
+        "input_tokens": 3800,
+        "output_tokens": 600,
+        "total_tokens": 4400,
+        "cache_read_tokens": null,
+        "reasoning_tokens": null
+      },
+      "by_stage": [
+        {
+          "phase": "compression",
+          "operation": "compression",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "investigation",
+          "operation": "investigation",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "investigation",
+          "operation": "supervisor_decision",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "revision",
+          "operation": "report_generation",
+          "totals": {
+            "model_requests": 1,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "total_tokens": 1200,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "revision",
+          "operation": "report_review",
+          "totals": {
+            "model_requests": 1,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": 900,
+            "output_tokens": 100,
+            "total_tokens": 1000,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "search",
+          "operation": "search",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "supervisor",
+          "operation": "supervisor_decision",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "writing",
+          "operation": "report_generation",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "writing",
+          "operation": "report_review",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        }
+      ],
+      "coverage": {
+        "complete": false,
+        "requests_observed": 19,
+        "token_complete_requests": 4,
+        "token_incomplete_requests": 15,
+        "unknown_dispatches": 0,
+        "hidden_retry_requests": 0
+      },
+      "costs": {
+        "run": {
+          "actual": [],
+          "estimated": [],
+          "unknown_requests": 2
+        },
+        "research": {
+          "actual": [],
+          "estimated": [],
+          "unknown_requests": 19
+        }
+      }
+    },
+    "tasks": [
+      {
+        "id": "8911c8bb-9721-5766-9dca-676123b410f9",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 1，核对已确认对象及条件。"
+      },
+      {
+        "id": "3b2669bb-4215-5f6d-8ea4-c06af98d26f4",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 2，核对已确认对象及条件。"
+      },
+      {
+        "id": "d19ac57b-54c8-5b84-a2c7-454588f00ff1",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 3，核对已确认对象及条件。"
+      },
+      {
+        "id": "b11b94cd-8023-5fc0-a488-29c16b411379",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 4，核对已有条件和例外。"
+      }
+    ],
+    "report_versions": [
+      {
+        "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+        "run_id": "8cb0934a-2317-4348-93ce-c1f645410dc8",
+        "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "attempt_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "writing_attempt_id": "46224809-0cef-4663-a8b8-243809d2ee09",
+        "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+        "complete": true,
+        "report_policy_version": 2,
+        "source_risk": false,
+        "report_review_summary": {
+          "version": 2,
+          "status": "completed",
+          "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+          "writing_attempt_id": "46224809-0cef-4663-a8b8-243809d2ee09",
+          "review_attempt_id": "a01a4291-97cd-443a-b50d-3f8ccaf3c8b2",
+          "issues": [
+            {
+              "category": "logic",
+              "severity": "general",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Clarify dispatch trigger routing and selection advice.",
+              "location": "整稿",
+              "source_refs": [
+                1,
+                2
+              ]
+            },
+            {
+              "category": "quality",
+              "severity": "general",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Preserve documented applicability conditions in the trigger.",
+              "location": "整稿",
+              "source_refs": [
+                3,
+                4
+              ]
+            },
+            {
+              "category": "citation",
+              "severity": "suggestion",
+              "problem": "The capability notice [10] needs its exact edition before selection advice can rely on the trigger.",
+              "suggestion": "Verify the exact edition; an independent similar webpage cannot replace it.",
+              "location": "整稿",
+              "source_refs": []
+            },
+            {
+              "category": "quality",
+              "severity": "suggestion",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Keep documented selection conditions.",
+              "location": "整稿",
+              "source_refs": [
+                5,
+                6,
+                7
+              ]
+            }
+          ],
+          "material_limits": {
+            "version": 1,
+            "items": [
+              {
+                "ref": 2,
+                "kind": "partial"
+              },
+              {
+                "ref": 3,
+                "kind": "partial"
+              },
+              {
+                "ref": 4,
+                "kind": "partial"
+              },
+              {
+                "ref": 5,
+                "kind": "partial"
+              },
+              {
+                "ref": 6,
+                "kind": "partial"
+              },
+              {
+                "ref": 7,
+                "kind": "partial"
+              },
+              {
+                "ref": 10,
+                "kind": "ambiguous_version"
+              },
+              {
+                "ref": 11,
+                "kind": "partial"
+              },
+              {
+                "ref": 13,
+                "kind": "partial"
+              },
+              {
+                "ref": 16,
+                "kind": "partial"
+              },
+              {
+                "ref": 17,
+                "kind": "partial"
+              }
+            ]
+          }
+        },
+        "text_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+        "text_characters": 1786
+      },
+      {
+        "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+        "run_id": "b03871f4-af07-445b-8f44-5eebe6821a97",
+        "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "attempt_id": "ef98079d-0446-420c-992b-33ffc87fc41c",
+        "writing_attempt_id": "e426d9d0-5818-4709-a19a-bf46904e0064",
+        "report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+        "complete": true,
+        "report_policy_version": 2,
+        "source_risk": false,
+        "report_review_summary": {
+          "version": 2,
+          "status": "completed",
+          "report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+          "writing_attempt_id": "e426d9d0-5818-4709-a19a-bf46904e0064",
+          "review_attempt_id": "2082acf7-a516-5dad-8760-cb06244416ab",
+          "issues": [],
+          "material_limits": {
+            "version": 1,
+            "items": [
+              {
+                "ref": 2,
+                "kind": "partial"
+              },
+              {
+                "ref": 3,
+                "kind": "partial"
+              },
+              {
+                "ref": 4,
+                "kind": "partial"
+              },
+              {
+                "ref": 5,
+                "kind": "partial"
+              },
+              {
+                "ref": 6,
+                "kind": "partial"
+              },
+              {
+                "ref": 7,
+                "kind": "partial"
+              },
+              {
+                "ref": 10,
+                "kind": "ambiguous_version"
+              },
+              {
+                "ref": 11,
+                "kind": "not_shown"
+              },
+              {
+                "ref": 13,
+                "kind": "not_shown"
+              },
+              {
+                "ref": 16,
+                "kind": "not_shown"
+              },
+              {
+                "ref": 17,
+                "kind": "not_shown"
+              }
+            ]
+          }
+        },
+        "text_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+        "text_characters": 1773
+      }
+    ]
+  },
+  "counts_before_revision": {
+    "brief": 1,
+    "compression": 4,
+    "light-review": 1,
+    "native-created": 2,
+    "researcher": 8,
+    "scope-model": 2,
+    "scope-search": 1,
+    "search": 4,
+    "supervisor": 3,
+    "writer": 1
+  },
+  "counts_after_revision": {
+    "brief": 1,
+    "compression": 4,
+    "light-review": 2,
+    "native-created": 3,
+    "researcher": 8,
+    "scope-model": 2,
+    "scope-search": 1,
+    "search": 4,
+    "supervisor": 3,
+    "writer": 2
+  },
+  "revision_call_delta": {
+    "brief": 0,
+    "compression": 0,
+    "light-review": 1,
+    "native-created": 1,
+    "researcher": 0,
+    "scope-model": 0,
+    "scope-search": 0,
+    "search": 0,
+    "supervisor": 0,
+    "writer": 1
+  },
+  "actual_serialized_input_receipts": [
+    {
+      "kind": "supervisor",
+      "input_sha256": "0ba210a978cee4e8c9ee64e42f3e7f8457996dfcf12ce48ca854af4069f72f69",
+      "input_characters": 3536,
+      "tool_schema": [],
+      "material_snapshot": {
+        "version": 1,
+        "details_version": 1,
+        "complete": false,
+        "source_count": 0,
+        "required_pages_missing": [],
+        "directions": [
+          {
+            "id": "direction-e1b5ac4c99459aed",
+            "status": "pending",
+            "confirmed": false,
+            "object_ids": [
+              "object-a",
+              "object-b"
+            ],
+            "dimensions": [
+              "预约规则"
+            ],
+            "source_urls": [],
+            "active_gaps": [],
+            "decision_ids": [],
+            "object_dimensions": {
+              "object-a": [
+                "预约规则"
+              ],
+              "object-b": [
+                "预约规则"
+              ]
+            },
+            "dimension_ids": {
+              "dimension-1b6037c64f0a9297": "预约规则"
+            }
+          }
+        ],
+        "omitted": false,
+        "materials": []
+      },
+      "completed_tasks": 0
+    },
+    {
+      "kind": "supervisor-result",
+      "completed_tasks": 0,
+      "returned_tool_calls": [
+        {
+          "name": "ConductResearch",
+          "id": "s-task-1",
+          "args": {
+            "research_topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 1，核对已确认对象及条件。",
+            "object_ids": [
+              "object-a",
+              "object-b"
+            ],
+            "direction_ids": [
+              "direction-e1b5ac4c99459aed"
+            ]
+          }
+        },
+        {
+          "name": "ConductResearch",
+          "id": "s-task-2",
+          "args": {
+            "research_topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 2，核对已确认对象及条件。",
+            "object_ids": [
+              "object-a",
+              "object-b"
+            ],
+            "direction_ids": [
+              "direction-e1b5ac4c99459aed"
+            ]
+          }
+        },
+        {
+          "name": "ConductResearch",
+          "id": "s-task-3",
+          "args": {
+            "research_topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 3，核对已确认对象及条件。",
+            "object_ids": [
+              "object-a",
+              "object-b"
+            ],
+            "direction_ids": [
+              "direction-e1b5ac4c99459aed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "55ab9a687373ef0ad4394cd6d5b91e8937f433f8f3d7991884771e3f6a20f372",
+      "input_characters": 4780
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "55ab9a687373ef0ad4394cd6d5b91e8937f433f8f3d7991884771e3f6a20f372",
+      "input_characters": 4780
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "55ab9a687373ef0ad4394cd6d5b91e8937f433f8f3d7991884771e3f6a20f372",
+      "input_characters": 4780
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "fec0448a8e864bea7f553fa580bb6d2aa17d0fab07b4d48ff600a8a95387c618",
+      "input_characters": 8691
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "cf2879bb5d29f0d3e7330f233bd452f15b2bd091b56c80409852519d82d8facd",
+      "input_characters": 8687
+    },
+    {
+      "kind": "compression",
+      "input_sha256": "02b190c2556b0f0e524cd9c72c59ee1dd7cbe927a5c72311c3f20a08a242bbd4",
+      "input_characters": 7531,
+      "source_urls": [
+        "https://sample.example.invalid/source-1",
+        "https://sample.example.invalid/source-13",
+        "https://sample.example.invalid/source-14",
+        "https://sample.example.invalid/source-17",
+        "https://sample.example.invalid/source-2",
+        "https://sample.example.invalid/source-21",
+        "https://sample.example.invalid/source-25",
+        "https://sample.example.invalid/source-29",
+        "https://sample.example.invalid/source-3",
+        "https://sample.example.invalid/source-33",
+        "https://sample.example.invalid/source-37",
+        "https://sample.example.invalid/source-4",
+        "https://sample.example.invalid/source-41",
+        "https://sample.example.invalid/source-5",
+        "https://sample.example.invalid/source-9"
+      ]
+    },
+    {
+      "kind": "compression",
+      "input_sha256": "c7542cbab4e9536de4457ba8f6ec9f30c9794640231068398a0d41cbafd5f7b2",
+      "input_characters": 7527,
+      "source_urls": [
+        "https://sample.example.invalid/source-1",
+        "https://sample.example.invalid/source-11",
+        "https://sample.example.invalid/source-14",
+        "https://sample.example.invalid/source-15",
+        "https://sample.example.invalid/source-19",
+        "https://sample.example.invalid/source-2",
+        "https://sample.example.invalid/source-23",
+        "https://sample.example.invalid/source-27",
+        "https://sample.example.invalid/source-3",
+        "https://sample.example.invalid/source-31",
+        "https://sample.example.invalid/source-35",
+        "https://sample.example.invalid/source-39",
+        "https://sample.example.invalid/source-4",
+        "https://sample.example.invalid/source-43",
+        "https://sample.example.invalid/source-7"
+      ]
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "4d7ccb63fc06e1acdee2c31153b88d0fcd26ebd294c959bd9fba9c88c3a6a8af",
+      "input_characters": 8759
+    },
+    {
+      "kind": "compression",
+      "input_sha256": "e705e541db7b26850efae7dbda1efb08578334d96db66f6a7d4c5e49a7de2d29",
+      "input_characters": 7599,
+      "source_urls": [
+        "https://sample.example.invalid/source-1",
+        "https://sample.example.invalid/source-10",
+        "https://sample.example.invalid/source-14",
+        "https://sample.example.invalid/source-18",
+        "https://sample.example.invalid/source-2",
+        "https://sample.example.invalid/source-22",
+        "https://sample.example.invalid/source-26",
+        "https://sample.example.invalid/source-3",
+        "https://sample.example.invalid/source-30",
+        "https://sample.example.invalid/source-34",
+        "https://sample.example.invalid/source-38",
+        "https://sample.example.invalid/source-4",
+        "https://sample.example.invalid/source-42",
+        "https://sample.example.invalid/source-6"
+      ]
+    },
+    {
+      "kind": "supervisor",
+      "input_sha256": "c758e7a9f0ef56666e53ce04fe2cb49827b0d3be9b8af58913bb39ca2ce80c67",
+      "input_characters": 14667,
+      "tool_schema": [],
+      "material_snapshot": {
+        "version": 1,
+        "details_version": 1,
+        "complete": false,
+        "source_count": 33,
+        "required_pages_missing": [],
+        "directions": [
+          {
+            "id": "direction-e1b5ac4c99459aed",
+            "status": "pending",
+            "confirmed": false,
+            "object_ids": [
+              "object-a",
+              "object-b"
+            ],
+            "dimensions": [
+              "预约规则"
+            ],
+            "source_urls": [
+              "https://sample.example.invalid/source-1",
+              "https://sample.example.invalid/source-10"
+            ],
+            "active_gaps": [],
+            "decision_ids": [],
+            "object_dimensions": {
+              "object-a": [
+                "预约规则"
+              ],
+              "object-b": [
+                "预约规则"
+              ]
+            },
+            "dimension_ids": {
+              "dimension-1b6037c64f0a9297": "预约规则"
+            }
+          }
+        ],
+        "omitted": false,
+        "materials": [
+          {
+            "id": "material-6f4ff2ca263e2db5",
+            "url": "https://sample.example.invalid/source-10",
+            "title": "Current capability notice",
+            "text": "River Museum group reservation follows the current native capability notice. The trigger must retain the current exception."
+          },
+          {
+            "id": "material-603cf6897318a595",
+            "url": "https://sample.example.invalid/source-14",
+            "title": "visitor service guide",
+            "text": "River Museum visitor service guide describes an external booking desk and inspection of group reservation records. Inspecting records does not prove the museum directly confirms group reservations."
+          }
+        ]
+      },
+      "completed_tasks": 3
+    },
+    {
+      "kind": "supervisor-result",
+      "completed_tasks": 3,
+      "returned_tool_calls": [
+        {
+          "name": "ConductResearch",
+          "id": "s-task-4",
+          "args": {
+            "research_topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 4，核对已有条件和例外。",
+            "object_ids": [
+              "object-a",
+              "object-b"
+            ],
+            "direction_ids": [
+              "direction-e1b5ac4c99459aed"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "c3788336a44a6001d8910cd6f8ba9a6e4ea0bbfc98ef0dcd7f494bdf2f92dfbc",
+      "input_characters": 4780
+    },
+    {
+      "kind": "researcher",
+      "input_sha256": "e587c6b3490873bf5c5e57cdb8b104c05d296219a7d26b0fbb6e3cdcb477727b",
+      "input_characters": 8586
+    },
+    {
+      "kind": "compression",
+      "input_sha256": "a240acf29f7de7f226ea21dfd7f51365d3bb6cb8beab39f944e7b0a506ccabc6",
+      "input_characters": 7426,
+      "source_urls": [
+        "https://sample.example.invalid/source-1",
+        "https://sample.example.invalid/source-10",
+        "https://sample.example.invalid/source-12",
+        "https://sample.example.invalid/source-14",
+        "https://sample.example.invalid/source-16",
+        "https://sample.example.invalid/source-2",
+        "https://sample.example.invalid/source-20",
+        "https://sample.example.invalid/source-24",
+        "https://sample.example.invalid/source-28",
+        "https://sample.example.invalid/source-3",
+        "https://sample.example.invalid/source-32",
+        "https://sample.example.invalid/source-36",
+        "https://sample.example.invalid/source-4",
+        "https://sample.example.invalid/source-40",
+        "https://sample.example.invalid/source-8"
+      ]
+    },
+    {
+      "kind": "supervisor",
+      "input_sha256": "d92714713c6d630df1ded2be2ca152c9cfed56a96971475e566cc9c50d81495a",
+      "input_characters": 14705,
+      "tool_schema": [],
+      "material_snapshot": {
+        "version": 1,
+        "details_version": 1,
+        "complete": false,
+        "source_count": 43,
+        "required_pages_missing": [],
+        "directions": [
+          {
+            "id": "direction-e1b5ac4c99459aed",
+            "status": "pending",
+            "confirmed": false,
+            "object_ids": [
+              "object-a",
+              "object-b"
+            ],
+            "dimensions": [
+              "预约规则"
+            ],
+            "source_urls": [
+              "https://sample.example.invalid/source-1",
+              "https://sample.example.invalid/source-10"
+            ],
+            "active_gaps": [],
+            "decision_ids": [],
+            "object_dimensions": {
+              "object-a": [
+                "预约规则"
+              ],
+              "object-b": [
+                "预约规则"
+              ]
+            },
+            "dimension_ids": {
+              "dimension-1b6037c64f0a9297": "预约规则"
+            }
+          }
+        ],
+        "omitted": false,
+        "materials": [
+          {
+            "id": "material-5ecad418bddc7620",
+            "url": "https://sample.example.invalid/source-12",
+            "title": "group reservation comparison table",
+            "text": "| Group type | North Gallery direct | River Museum direct | Applicable notice |\n| --- | --- | --- | --- |\n| group reservation condition 1 | supported | not confirmed | current |\n| group reservation condition 2 | supported | not confirmed | current |\n| group reservation condition 3 | supported | not confirmed | current |\n| group reservation condition 4 | supported | not confirmed | current |\n| group reservation condition 5 | supported | not confirmed | current |\n| group reservation condition 6 | supported | not confirmed | current |"
+          },
+          {
+            "id": "material-6f4ff2ca263e2db5",
+            "url": "https://sample.example.invalid/source-10",
+            "title": "Current capability notice",
+            "text": "River Museum group reservation follows the current native capability notice. The trigger must retain the current exception."
+          },
+          {
+            "id": "material-603cf6897318a595",
+            "url": "https://sample.example.invalid/source-14",
+            "title": "visitor service guide",
+            "text": "River Museum visitor service guide describes an external booking desk and inspection of group reservation records. Inspecting records does not prove the museum directly confirms group reservations."
+          }
+        ]
+      },
+      "completed_tasks": 4
+    },
+    {
+      "kind": "supervisor-result",
+      "completed_tasks": 4,
+      "returned_tool_calls": [
+        {
+          "name": "ResearchComplete",
+          "id": "s-complete",
+          "args": {
+            "coverage": [
+              {
+                "direction_id": "direction-e1b5ac4c99459aed",
+                "decision_id": "s-third-round-close",
+                "judgment": "现有材料足够交付可确认的比较，但双方原生能力与集成范围尚未对齐。",
+                "support": [
+                  {
+                    "object_id": "object-a",
+                    "dimension": "预约规则",
+                    "judgment": "能力表已核对本对象的可用范围。",
+                    "evidence": [
+                      "material-5ecad418bddc7620"
+                    ]
+                  },
+                  {
+                    "object_id": "object-b",
+                    "dimension": "预约规则",
+                    "judgment": "集成指南已核对可查看的记录及执行边界。",
+                    "evidence": [
+                      "material-603cf6897318a595"
+                    ]
+                  }
+                ],
+                "gaps": [
+                  {
+                    "id": "s-extra-benchmark",
+                    "kind": "condition",
+                    "category": "missing_condition",
+                    "reason": "没有同工作负载速度和成本基准。",
+                    "dimension": "预约规则",
+                    "focus": "comparable_benchmark",
+                    "subject": "benchmark",
+                    "necessity": "additional"
+                  }
+                ],
+                "conflicts": [
+                  {
+                    "id": "s-capability-scope",
+                    "kind": "conflict",
+                    "category": "scope_difference",
+                    "reason": "能力表与集成指南分别讨论自身能力和接入功能。",
+                    "object_id": "object-b",
+                    "dimension": "预约规则",
+                    "focus": "native_capability",
+                    "subject": "group_booking",
+                    "evidence": [
+                      {
+                        "material_id": "material-5ecad418bddc7620",
+                        "role": "capability_table"
+                      },
+                      {
+                        "material_id": "material-603cf6897318a595",
+                        "role": "integration_guide"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "kind": "writer",
+      "input_sha256": "bf88979c76aa26349accd85a5126e2b948e79753fd816df75bdaffd6dfe3c677",
+      "input_characters": 83640,
+      "revision": false
+    },
+    {
+      "kind": "light-review",
+      "input_sha256": "e6a114c06ef918d9eb627849e948a73dce66271f8fb50033c35843918f77337b",
+      "input_characters": 80890,
+      "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+      "revised": false,
+      "source_characters": 48000,
+      "key_checks": {
+        "table_header": true,
+        "guide": true,
+        "terminology": true,
+        "limitation": true,
+        "exception": true,
+        "table_rows": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ]
+      },
+      "source_refs": {
+        "1": {
+          "url": "https://sample.example.invalid/source-1",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "2": {
+          "url": "https://sample.example.invalid/source-2",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "3": {
+          "url": "https://sample.example.invalid/source-3",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "4": {
+          "url": "https://sample.example.invalid/source-4",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "5": {
+          "url": "https://sample.example.invalid/source-5",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "6": {
+          "url": "https://sample.example.invalid/source-6",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "7": {
+          "url": "https://sample.example.invalid/source-7",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "8": {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30"
+        },
+        "9": {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069"
+        },
+        "11": {
+          "url": "https://sample.example.invalid/source-11",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "12": {
+          "url": "https://sample.example.invalid/source-12",
+          "body_sha256": "522e63c3ff8bc36ac30aec14b5cb90f301ab00557496615533155705802b8378"
+        },
+        "13": {
+          "url": "https://sample.example.invalid/source-13",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "14": {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6"
+        },
+        "15": {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe"
+        },
+        "16": {
+          "url": "https://sample.example.invalid/source-16",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "17": {
+          "url": "https://sample.example.invalid/source-17",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        }
+      },
+      "material_limitations": {
+        "missing_source_text": [],
+        "unshown_ranges": 49,
+        "reference_material": [
+          {
+            "ref": 1,
+            "status": "visible"
+          },
+          {
+            "ref": 2,
+            "status": "partial"
+          },
+          {
+            "ref": 3,
+            "status": "partial"
+          },
+          {
+            "ref": 4,
+            "status": "partial"
+          },
+          {
+            "ref": 5,
+            "status": "partial"
+          },
+          {
+            "ref": 6,
+            "status": "partial"
+          },
+          {
+            "ref": 7,
+            "status": "partial"
+          },
+          {
+            "ref": 8,
+            "status": "visible"
+          },
+          {
+            "ref": 9,
+            "status": "visible"
+          },
+          {
+            "ref": 10,
+            "status": "ambiguous_version"
+          },
+          {
+            "ref": 11,
+            "status": "partial"
+          },
+          {
+            "ref": 12,
+            "status": "visible"
+          },
+          {
+            "ref": 13,
+            "status": "partial"
+          },
+          {
+            "ref": 14,
+            "status": "visible"
+          },
+          {
+            "ref": 15,
+            "status": "visible"
+          },
+          {
+            "ref": 16,
+            "status": "partial"
+          },
+          {
+            "ref": 17,
+            "status": "partial"
+          }
+        ]
+      },
+      "material_ranges": [
+        {
+          "url": "https://sample.example.invalid/source-1",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 3381
+        },
+        {
+          "url": "https://sample.example.invalid/source-10",
+          "body_sha256": "5fbdf310a40dae47ab02618ad16381edb92c671d77ae8fa6eb1beec8899c4758",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-10",
+          "body_sha256": "7a0814e774e61782d3302d9c90bb5186663591e45b174950886f7467ef721139",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-11",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-12",
+          "body_sha256": "522e63c3ff8bc36ac30aec14b5cb90f301ab00557496615533155705802b8378",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-12",
+          "body_sha256": "522e63c3ff8bc36ac30aec14b5cb90f301ab00557496615533155705802b8378",
+          "start": 2592,
+          "end": 5417
+        },
+        {
+          "url": "https://sample.example.invalid/source-13",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6",
+          "start": 0,
+          "end": 2139
+        },
+        {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6",
+          "start": 2997,
+          "end": 4653
+        },
+        {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe",
+          "start": 0,
+          "end": 2139
+        },
+        {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe",
+          "start": 4131,
+          "end": 5846
+        },
+        {
+          "url": "https://sample.example.invalid/source-16",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-17",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-18",
+          "body_sha256": "f2f45d6e32777c4f1516fb66e8f56591f88aaf1db4da3a08d08234b861a50240",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-19",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-2",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-20",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-21",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-22",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-23",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-24",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-25",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 681
+        },
+        {
+          "url": "https://sample.example.invalid/source-26",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-27",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-28",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-29",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-3",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-30",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-31",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-32",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-33",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-34",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-35",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-36",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-37",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-38",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-39",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-4",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-40",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-41",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-42",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-43",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-5",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-6",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-7",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 682
+        },
+        {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30",
+          "start": 0,
+          "end": 2139
+        },
+        {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30",
+          "start": 2592,
+          "end": 4232
+        },
+        {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069",
+          "start": 0,
+          "end": 2139
+        },
+        {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069",
+          "start": 2592,
+          "end": 4237
+        }
+      ]
+    },
+    {
+      "kind": "writer",
+      "input_sha256": "0c93294fea8f58c895be11e4608e7e6f293e5cf432534e8e1494409d8958d56f",
+      "input_characters": 72802,
+      "revision": true,
+      "source_characters": 46295,
+      "key_checks": {
+        "table_header": true,
+        "guide": true,
+        "terminology": true,
+        "limitation": true,
+        "exception": true,
+        "table_rows": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ]
+      },
+      "source_refs": {
+        "1": {
+          "url": "https://sample.example.invalid/source-1",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "2": {
+          "url": "https://sample.example.invalid/source-2",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "3": {
+          "url": "https://sample.example.invalid/source-3",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "4": {
+          "url": "https://sample.example.invalid/source-4",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "5": {
+          "url": "https://sample.example.invalid/source-5",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "6": {
+          "url": "https://sample.example.invalid/source-6",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "7": {
+          "url": "https://sample.example.invalid/source-7",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "8": {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30"
+        },
+        "9": {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069"
+        },
+        "11": {
+          "url": "https://sample.example.invalid/source-11",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "12": {
+          "url": "https://sample.example.invalid/source-12",
+          "body_sha256": "522e63c3ff8bc36ac30aec14b5cb90f301ab00557496615533155705802b8378"
+        },
+        "13": {
+          "url": "https://sample.example.invalid/source-13",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "14": {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6"
+        },
+        "15": {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe"
+        },
+        "16": {
+          "url": "https://sample.example.invalid/source-16",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "17": {
+          "url": "https://sample.example.invalid/source-17",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        }
+      },
+      "reference_material": [
+        {
+          "ref": 1,
+          "status": "visible"
+        },
+        {
+          "ref": 2,
+          "status": "partial"
+        },
+        {
+          "ref": 3,
+          "status": "partial"
+        },
+        {
+          "ref": 4,
+          "status": "partial"
+        },
+        {
+          "ref": 5,
+          "status": "partial"
+        },
+        {
+          "ref": 6,
+          "status": "partial"
+        },
+        {
+          "ref": 7,
+          "status": "partial"
+        },
+        {
+          "ref": 8,
+          "status": "visible"
+        },
+        {
+          "ref": 9,
+          "status": "visible"
+        },
+        {
+          "ref": 10,
+          "status": "ambiguous_version"
+        },
+        {
+          "ref": 11,
+          "status": "not_shown"
+        },
+        {
+          "ref": 12,
+          "status": "visible"
+        },
+        {
+          "ref": 13,
+          "status": "not_shown"
+        },
+        {
+          "ref": 14,
+          "status": "visible"
+        },
+        {
+          "ref": 15,
+          "status": "visible"
+        },
+        {
+          "ref": 16,
+          "status": "not_shown"
+        },
+        {
+          "ref": 17,
+          "status": "not_shown"
+        }
+      ],
+      "issue_material": [
+        {
+          "issue_index": 0,
+          "status": "located",
+          "source_versions": [
+            {
+              "url": "https://sample.example.invalid/source-1",
+              "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+              "start": 0,
+              "end": 1530
+            },
+            {
+              "url": "https://sample.example.invalid/source-2",
+              "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+              "start": 0,
+              "end": 1530
+            }
+          ]
+        },
+        {
+          "issue_index": 1,
+          "status": "located",
+          "source_versions": [
+            {
+              "url": "https://sample.example.invalid/source-3",
+              "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+              "start": 0,
+              "end": 1530
+            },
+            {
+              "url": "https://sample.example.invalid/source-4",
+              "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+              "start": 0,
+              "end": 1530
+            }
+          ]
+        },
+        {
+          "issue_index": 2,
+          "status": "unlocated",
+          "source_versions": []
+        },
+        {
+          "issue_index": 3,
+          "status": "located",
+          "source_versions": [
+            {
+              "url": "https://sample.example.invalid/source-5",
+              "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+              "start": 0,
+              "end": 1530
+            },
+            {
+              "url": "https://sample.example.invalid/source-6",
+              "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+              "start": 0,
+              "end": 1530
+            },
+            {
+              "url": "https://sample.example.invalid/source-7",
+              "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+              "start": 0,
+              "end": 1530
+            }
+          ]
+        }
+      ],
+      "material_ranges": [
+        {
+          "url": "https://sample.example.invalid/source-1",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 7486
+        },
+        {
+          "url": "https://sample.example.invalid/source-12",
+          "body_sha256": "522e63c3ff8bc36ac30aec14b5cb90f301ab00557496615533155705802b8378",
+          "start": 2592,
+          "end": 5417
+        },
+        {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6",
+          "start": 2997,
+          "end": 4653
+        },
+        {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe",
+          "start": 4131,
+          "end": 5846
+        },
+        {
+          "url": "https://sample.example.invalid/source-2",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 7486
+        },
+        {
+          "url": "https://sample.example.invalid/source-3",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 7486
+        },
+        {
+          "url": "https://sample.example.invalid/source-4",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 3886
+        },
+        {
+          "url": "https://sample.example.invalid/source-5",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 1546
+        },
+        {
+          "url": "https://sample.example.invalid/source-6",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 1546
+        },
+        {
+          "url": "https://sample.example.invalid/source-7",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 1546
+        },
+        {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30",
+          "start": 2592,
+          "end": 4232
+        },
+        {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069",
+          "start": 2592,
+          "end": 4237
+        }
+      ]
+    },
+    {
+      "kind": "light-review",
+      "input_sha256": "a8de1d6f774b8720ca3f6bc1b41059a2385444cafab5476e8db1d9233b1c56c5",
+      "input_characters": 66574,
+      "report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+      "revised": true,
+      "source_characters": 47443,
+      "key_checks": {
+        "table_header": true,
+        "guide": true,
+        "terminology": true,
+        "limitation": true,
+        "exception": true,
+        "table_rows": [
+          true,
+          true,
+          true,
+          true,
+          true,
+          true
+        ]
+      },
+      "source_refs": {
+        "1": {
+          "url": "https://sample.example.invalid/source-1",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "2": {
+          "url": "https://sample.example.invalid/source-2",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "3": {
+          "url": "https://sample.example.invalid/source-3",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "4": {
+          "url": "https://sample.example.invalid/source-4",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "5": {
+          "url": "https://sample.example.invalid/source-5",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "6": {
+          "url": "https://sample.example.invalid/source-6",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "7": {
+          "url": "https://sample.example.invalid/source-7",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203"
+        },
+        "8": {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30"
+        },
+        "9": {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069"
+        },
+        "11": {
+          "url": "https://sample.example.invalid/source-11",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "12": {
+          "url": "https://sample.example.invalid/source-12",
+          "body_sha256": "522e63c3ff8bc36ac30aec14b5cb90f301ab00557496615533155705802b8378"
+        },
+        "13": {
+          "url": "https://sample.example.invalid/source-13",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "14": {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6"
+        },
+        "15": {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe"
+        },
+        "16": {
+          "url": "https://sample.example.invalid/source-16",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        },
+        "17": {
+          "url": "https://sample.example.invalid/source-17",
+          "body_sha256": "cebff1403009c093fd2b81d42dad46d0d2a9032e0a5ae055bc225f1782b93ef8"
+        }
+      },
+      "material_limitations": {
+        "missing_source_text": [
+          "https://sample.example.invalid/source-10",
+          "https://sample.example.invalid/source-11",
+          "https://sample.example.invalid/source-13",
+          "https://sample.example.invalid/source-16",
+          "https://sample.example.invalid/source-17",
+          "https://sample.example.invalid/source-18",
+          "https://sample.example.invalid/source-19",
+          "https://sample.example.invalid/source-20",
+          "https://sample.example.invalid/source-21",
+          "https://sample.example.invalid/source-22",
+          "https://sample.example.invalid/source-23",
+          "https://sample.example.invalid/source-24",
+          "https://sample.example.invalid/source-25",
+          "https://sample.example.invalid/source-26",
+          "https://sample.example.invalid/source-27",
+          "https://sample.example.invalid/source-28",
+          "https://sample.example.invalid/source-29",
+          "https://sample.example.invalid/source-30",
+          "https://sample.example.invalid/source-31",
+          "https://sample.example.invalid/source-32",
+          "https://sample.example.invalid/source-33",
+          "https://sample.example.invalid/source-34",
+          "https://sample.example.invalid/source-35",
+          "https://sample.example.invalid/source-36",
+          "https://sample.example.invalid/source-37",
+          "https://sample.example.invalid/source-38",
+          "https://sample.example.invalid/source-39",
+          "https://sample.example.invalid/source-40",
+          "https://sample.example.invalid/source-41",
+          "https://sample.example.invalid/source-42",
+          "https://sample.example.invalid/source-43"
+        ],
+        "unshown_ranges": 49,
+        "reference_material": [
+          {
+            "ref": 1,
+            "status": "visible"
+          },
+          {
+            "ref": 2,
+            "status": "partial"
+          },
+          {
+            "ref": 3,
+            "status": "partial"
+          },
+          {
+            "ref": 4,
+            "status": "partial"
+          },
+          {
+            "ref": 5,
+            "status": "partial"
+          },
+          {
+            "ref": 6,
+            "status": "partial"
+          },
+          {
+            "ref": 7,
+            "status": "partial"
+          },
+          {
+            "ref": 8,
+            "status": "visible"
+          },
+          {
+            "ref": 9,
+            "status": "visible"
+          },
+          {
+            "ref": 10,
+            "status": "ambiguous_version"
+          },
+          {
+            "ref": 11,
+            "status": "not_shown"
+          },
+          {
+            "ref": 12,
+            "status": "visible"
+          },
+          {
+            "ref": 13,
+            "status": "not_shown"
+          },
+          {
+            "ref": 14,
+            "status": "visible"
+          },
+          {
+            "ref": 15,
+            "status": "visible"
+          },
+          {
+            "ref": 16,
+            "status": "not_shown"
+          },
+          {
+            "ref": 17,
+            "status": "not_shown"
+          }
+        ]
+      },
+      "material_ranges": [
+        {
+          "url": "https://sample.example.invalid/source-1",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 7470
+        },
+        {
+          "url": "https://sample.example.invalid/source-12",
+          "body_sha256": "522e63c3ff8bc36ac30aec14b5cb90f301ab00557496615533155705802b8378",
+          "start": 2592,
+          "end": 5417
+        },
+        {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-14",
+          "body_sha256": "3ecd6cb55a121b583e1557890d19d2587c2a1a679a35b017cc40e6894c20a0a6",
+          "start": 2997,
+          "end": 4653
+        },
+        {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-15",
+          "body_sha256": "115e358900a162b58fc15132e19be63544c78690ad5e5dcb3c4803ecfbdfcafe",
+          "start": 4131,
+          "end": 5846
+        },
+        {
+          "url": "https://sample.example.invalid/source-2",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 7470
+        },
+        {
+          "url": "https://sample.example.invalid/source-3",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 7470
+        },
+        {
+          "url": "https://sample.example.invalid/source-4",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 5130
+        },
+        {
+          "url": "https://sample.example.invalid/source-5",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 1530
+        },
+        {
+          "url": "https://sample.example.invalid/source-6",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 1530
+        },
+        {
+          "url": "https://sample.example.invalid/source-7",
+          "body_sha256": "b286adddbc81436ef52da52c6bd906595b7b97d8ffa326d670525894ddbcd203",
+          "start": 0,
+          "end": 1530
+        },
+        {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-8",
+          "body_sha256": "7bebc5ed805d0a07ab542482e400b6f925ebb8279c6f3ea62f6513626f3d3f30",
+          "start": 2592,
+          "end": 4232
+        },
+        {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069",
+          "start": 0,
+          "end": 1458
+        },
+        {
+          "url": "https://sample.example.invalid/source-9",
+          "body_sha256": "b6d5ec7aea91971318fb3daafba436a50419badf8d2649f4f9e6dfdc1db3f069",
+          "start": 2592,
+          "end": 4237
+        }
+      ]
+    }
+  ],
+  "readonly_assertions": {
+    "businessPosts": 2,
+    "modelAndSearchDelta": 0,
+    "exportContainsReasons": true
+  },
+  "restarted_receipt": {
+    "version": 1,
+    "thread_id": "c2372221-0d4d-4729-bfac-b0c0a958b67d",
+    "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+    "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+    "attempt_id": "ef98079d-0446-420c-992b-33ffc87fc41c",
+    "run_id": "b03871f4-af07-445b-8f44-5eebe6821a97",
+    "status": "completed",
+    "reason": "checkpoint_completed",
+    "configuration": {
+      "contract_version": 1,
+      "graph_id": "research_agent_full",
+      "model_selection": "server",
+      "skills_mode": "auto",
+      "research_events_version": 1,
+      "report_events_version": 1,
+      "report_event_replay_version": 1,
+      "research_event_replay_version": 1,
+      "submission_recovery_version": 1,
+      "report_policy_version": 2,
+      "models": [
+        {
+          "role": "SUMMARIZATION",
+          "config_id": "430fc86ad0c16c6ca1a7986bf5570c634397a28099b1a12579b25e09bb46307f",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "RESEARCHER",
+          "config_id": "d89c25c44a5acc82bce7893867e6225b23b9bddc0271061058f16ddfef3e4db1",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "COMPRESSION",
+          "config_id": "567f1c453df361076f8833beffd8d5a7be6444d174704cfe82fca3e818c27281",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": 32000
+        },
+        {
+          "role": "SUPERVISOR",
+          "config_id": "62aefb7ae367da5d7729465cd6fd7c1ced99cc0104480ddb7c4a738568dc3b49",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "SCOPING",
+          "config_id": "a8d21050db42e11ac31316be77c159829fa511a1545931fc52a6d4e8827968f0",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": null
+        },
+        {
+          "role": "FINAL_REPORT",
+          "config_id": "8269a1a0c32e487782fbad677a9815601eb97b25b862c6c5a2483333688ece8b",
+          "model": "fixture/model",
+          "provider": "openai",
+          "max_tokens": 32000
+        }
+      ],
+      "configuration_version": 1,
+      "selection": {
+        "version": 1,
+        "models": {
+          "SUMMARIZATION": "430fc86ad0c16c6ca1a7986bf5570c634397a28099b1a12579b25e09bb46307f",
+          "RESEARCHER": "d89c25c44a5acc82bce7893867e6225b23b9bddc0271061058f16ddfef3e4db1",
+          "COMPRESSION": "567f1c453df361076f8833beffd8d5a7be6444d174704cfe82fca3e818c27281",
+          "SUPERVISOR": "62aefb7ae367da5d7729465cd6fd7c1ced99cc0104480ddb7c4a738568dc3b49",
+          "SCOPING": "a8d21050db42e11ac31316be77c159829fa511a1545931fc52a6d4e8827968f0",
+          "FINAL_REPORT": "8269a1a0c32e487782fbad677a9815601eb97b25b862c6c5a2483333688ece8b"
+        },
+        "skills": {
+          "mode": "auto",
+          "allowed": []
+        },
+        "tavily_provider": "official",
+        "research_budget_profile": "standard"
+      },
+      "skill_revisions": {
+        "academic-research": "2fb1ec459ae2f12f3d008425365045a5f420ae931c73f04aa75e00153ccc157e",
+        "news-timeline": "faa1f1b3507dffa192fca5fba749f2c8b55444c3a97c43f80acf19376d35afd0",
+        "people-research": "4a2986c532cf1fb8107f3a907e4fe3b3a37422aa43207731a90850dc2bed2549",
+        "product-comparison": "9ee33668efc4820fc924873ec11c9c0cdb916c60dcace5a6e9a2d8acfc640f19"
+      },
+      "tavily_config_id": "d53d3e8b34d9a0e11f5a34a3f88527a2508502dbd47cf6db199f9c18301c53c6",
+      "research_budget": {
+        "version": 1,
+        "profile": "standard",
+        "label": "标准",
+        "query_limit": 24,
+        "summary_limit": 24,
+        "supervisor_limit": 4,
+        "first_delegations": 3,
+        "stage_query_limits": [
+          16,
+          4,
+          4
+        ],
+        "source_target": 45,
+        "supervisor_context_chars": 12000,
+        "writing_context_chars": 24000
+      }
+    },
+    "recovery": {
+      "allowed": false,
+      "reason": "already_completed"
+    },
+    "report_selection": {
+      "version": 1,
+      "preferred_report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+      "latest_report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+      "action_report_sha256": null,
+      "reason": "review_completed_without_important_issues",
+      "stop_reason": null
+    },
+    "research_coverage": {
+      "version": 1,
+      "details_version": 1,
+      "complete": false,
+      "source_count": 43,
+      "directions": [
+        {
+          "id": "direction-e1b5ac4c99459aed",
+          "text": "预约规则",
+          "status": "limited",
+          "confirmed": false,
+          "object_ids": [
+            "object-a",
+            "object-b"
+          ],
+          "dimensions": [
+            "预约规则"
+          ],
+          "source_urls": [
+            "https://sample.example.invalid/source-1",
+            "https://sample.example.invalid/source-10",
+            "https://sample.example.invalid/source-11",
+            "https://sample.example.invalid/source-12",
+            "https://sample.example.invalid/source-13",
+            "https://sample.example.invalid/source-14",
+            "https://sample.example.invalid/source-15",
+            "https://sample.example.invalid/source-16",
+            "https://sample.example.invalid/source-17",
+            "https://sample.example.invalid/source-18",
+            "https://sample.example.invalid/source-19",
+            "https://sample.example.invalid/source-2",
+            "https://sample.example.invalid/source-20",
+            "https://sample.example.invalid/source-21",
+            "https://sample.example.invalid/source-22",
+            "https://sample.example.invalid/source-23",
+            "https://sample.example.invalid/source-24",
+            "https://sample.example.invalid/source-25",
+            "https://sample.example.invalid/source-26",
+            "https://sample.example.invalid/source-27",
+            "https://sample.example.invalid/source-28",
+            "https://sample.example.invalid/source-29",
+            "https://sample.example.invalid/source-3",
+            "https://sample.example.invalid/source-30",
+            "https://sample.example.invalid/source-31",
+            "https://sample.example.invalid/source-32",
+            "https://sample.example.invalid/source-33",
+            "https://sample.example.invalid/source-34",
+            "https://sample.example.invalid/source-35",
+            "https://sample.example.invalid/source-36",
+            "https://sample.example.invalid/source-37",
+            "https://sample.example.invalid/source-38",
+            "https://sample.example.invalid/source-39",
+            "https://sample.example.invalid/source-4",
+            "https://sample.example.invalid/source-40",
+            "https://sample.example.invalid/source-41",
+            "https://sample.example.invalid/source-42",
+            "https://sample.example.invalid/source-43",
+            "https://sample.example.invalid/source-5",
+            "https://sample.example.invalid/source-6",
+            "https://sample.example.invalid/source-7",
+            "https://sample.example.invalid/source-8",
+            "https://sample.example.invalid/source-9"
+          ],
+          "gaps": [],
+          "conflicts": [
+            "仍有未解决的同版证据冲突。"
+          ],
+          "object_labels": {
+            "object-a": "North Gallery",
+            "object-b": "River Museum"
+          },
+          "object_source_urls": {
+            "object-a": [
+              "https://sample.example.invalid/source-12"
+            ],
+            "object-b": [
+              "https://sample.example.invalid/source-12",
+              "https://sample.example.invalid/source-14"
+            ]
+          }
+        }
+      ],
+      "required_pages_missing": [],
+      "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+      "settled_round": 3,
+      "observation_count": 1,
+      "explanation": {
+        "version": 1,
+        "items": [
+          {
+            "direction_id": "direction-e1b5ac4c99459aed",
+            "dimension": "预约规则",
+            "kind": "scope_difference",
+            "object_id": "object-b",
+            "object_label": "River Museum",
+            "focus": "native_capability",
+            "subject": "group_booking",
+            "evidence": [
+              {
+                "role": "capability_table",
+                "url": "https://sample.example.invalid/source-12"
+              },
+              {
+                "role": "integration_guide",
+                "url": "https://sample.example.invalid/source-14"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "usage_summary": {
+      "version": 1,
+      "as_of": 95,
+      "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+      "run_id": "b03871f4-af07-445b-8f44-5eebe6821a97",
+      "budget": {
+        "version": 1,
+        "profile": "standard",
+        "query_limit": 24,
+        "summary_limit": 24,
+        "supervisor_limit": 4,
+        "source_target": 45,
+        "stage": 2,
+        "reason": null,
+        "queries": {
+          "used": 0,
+          "reserved": 0,
+          "remaining": 24
+        },
+        "summaries": {
+          "used": 0,
+          "reserved": 0,
+          "remaining": 24
+        },
+        "supervisor": {
+          "used": 3,
+          "reserved": 0,
+          "remaining": 1
+        }
+      },
+      "run_totals": {
+        "model_requests": 2,
+        "search_requests": 0,
+        "new_queries": 0,
+        "retries": 0,
+        "corrections": 0,
+        "fallbacks": 0,
+        "local_reuse": 0,
+        "original_reads": 0,
+        "failed_requests": 0,
+        "unknown_requests": 0,
+        "input_tokens": 1900,
+        "output_tokens": 300,
+        "total_tokens": 2200,
+        "cache_read_tokens": null,
+        "reasoning_tokens": null
+      },
+      "research_totals": {
+        "model_requests": 19,
+        "search_requests": 0,
+        "new_queries": 0,
+        "retries": 0,
+        "corrections": 0,
+        "fallbacks": 0,
+        "local_reuse": 0,
+        "original_reads": 0,
+        "failed_requests": 0,
+        "unknown_requests": 0,
+        "input_tokens": 3800,
+        "output_tokens": 600,
+        "total_tokens": 4400,
+        "cache_read_tokens": null,
+        "reasoning_tokens": null
+      },
+      "by_stage": [
+        {
+          "phase": "compression",
+          "operation": "compression",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "investigation",
+          "operation": "investigation",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "investigation",
+          "operation": "supervisor_decision",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "revision",
+          "operation": "report_generation",
+          "totals": {
+            "model_requests": 1,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": 1000,
+            "output_tokens": 200,
+            "total_tokens": 1200,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "revision",
+          "operation": "report_review",
+          "totals": {
+            "model_requests": 1,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": 900,
+            "output_tokens": 100,
+            "total_tokens": 1000,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "search",
+          "operation": "search",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "supervisor",
+          "operation": "supervisor_decision",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "writing",
+          "operation": "report_generation",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        },
+        {
+          "phase": "writing",
+          "operation": "report_review",
+          "totals": {
+            "model_requests": 0,
+            "search_requests": 0,
+            "new_queries": 0,
+            "retries": 0,
+            "corrections": 0,
+            "fallbacks": 0,
+            "local_reuse": 0,
+            "original_reads": 0,
+            "failed_requests": 0,
+            "unknown_requests": 0,
+            "input_tokens": null,
+            "output_tokens": null,
+            "total_tokens": null,
+            "cache_read_tokens": null,
+            "reasoning_tokens": null
+          }
+        }
+      ],
+      "coverage": {
+        "complete": false,
+        "requests_observed": 19,
+        "token_complete_requests": 4,
+        "token_incomplete_requests": 15,
+        "unknown_dispatches": 0,
+        "hidden_retry_requests": 0
+      },
+      "costs": {
+        "run": {
+          "actual": [],
+          "estimated": [],
+          "unknown_requests": 2
+        },
+        "research": {
+          "actual": [],
+          "estimated": [],
+          "unknown_requests": 19
+        }
+      }
+    },
+    "tasks": [
+      {
+        "id": "8911c8bb-9721-5766-9dca-676123b410f9",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 1，核对已确认对象及条件。"
+      },
+      {
+        "id": "3b2669bb-4215-5f6d-8ea4-c06af98d26f4",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 2，核对已确认对象及条件。"
+      },
+      {
+        "id": "d19ac57b-54c8-5b84-a2c7-454588f00ff1",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 3，核对已确认对象及条件。"
+      },
+      {
+        "id": "b11b94cd-8023-5fc0-a488-29c16b411379",
+        "status": "completed",
+        "topic": "比较 North Gallery 与 River Museum 的预约规则，S 工作项 4，核对已有条件和例外。"
+      }
+    ],
+    "report_versions": [
+      {
+        "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+        "run_id": "8cb0934a-2317-4348-93ce-c1f645410dc8",
+        "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "attempt_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "writing_attempt_id": "46224809-0cef-4663-a8b8-243809d2ee09",
+        "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+        "complete": true,
+        "report_policy_version": 2,
+        "source_risk": false,
+        "report_review_summary": {
+          "version": 2,
+          "status": "completed",
+          "report_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+          "writing_attempt_id": "46224809-0cef-4663-a8b8-243809d2ee09",
+          "review_attempt_id": "a01a4291-97cd-443a-b50d-3f8ccaf3c8b2",
+          "issues": [
+            {
+              "category": "logic",
+              "severity": "general",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Clarify dispatch trigger routing and selection advice.",
+              "location": "整稿",
+              "source_refs": [
+                1,
+                2
+              ]
+            },
+            {
+              "category": "quality",
+              "severity": "general",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Preserve documented applicability conditions in the trigger.",
+              "location": "整稿",
+              "source_refs": [
+                3,
+                4
+              ]
+            },
+            {
+              "category": "citation",
+              "severity": "suggestion",
+              "problem": "The capability notice [10] needs its exact edition before selection advice can rely on the trigger.",
+              "suggestion": "Verify the exact edition; an independent similar webpage cannot replace it.",
+              "location": "整稿",
+              "source_refs": []
+            },
+            {
+              "category": "quality",
+              "severity": "suggestion",
+              "problem": "Dispatch trigger routing and selection advice retain documented applicability conditions.",
+              "suggestion": "Keep documented selection conditions.",
+              "location": "整稿",
+              "source_refs": [
+                5,
+                6,
+                7
+              ]
+            }
+          ],
+          "material_limits": {
+            "version": 1,
+            "items": [
+              {
+                "ref": 2,
+                "kind": "partial"
+              },
+              {
+                "ref": 3,
+                "kind": "partial"
+              },
+              {
+                "ref": 4,
+                "kind": "partial"
+              },
+              {
+                "ref": 5,
+                "kind": "partial"
+              },
+              {
+                "ref": 6,
+                "kind": "partial"
+              },
+              {
+                "ref": 7,
+                "kind": "partial"
+              },
+              {
+                "ref": 10,
+                "kind": "ambiguous_version"
+              },
+              {
+                "ref": 11,
+                "kind": "partial"
+              },
+              {
+                "ref": 13,
+                "kind": "partial"
+              },
+              {
+                "ref": 16,
+                "kind": "partial"
+              },
+              {
+                "ref": 17,
+                "kind": "partial"
+              }
+            ]
+          }
+        },
+        "text_sha256": "de61027d4f6c8044aef0774636ff05579cf66ac131e73b0beec4128b89a8e64e",
+        "text_characters": 1786
+      },
+      {
+        "research_id": "f5afa5d8-0b76-4959-b0a7-2105fc26708c",
+        "run_id": "b03871f4-af07-445b-8f44-5eebe6821a97",
+        "turn_id": "b9c89605-3219-4523-a258-66635ef6fb5c",
+        "attempt_id": "ef98079d-0446-420c-992b-33ffc87fc41c",
+        "writing_attempt_id": "e426d9d0-5818-4709-a19a-bf46904e0064",
+        "report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+        "complete": true,
+        "report_policy_version": 2,
+        "source_risk": false,
+        "report_review_summary": {
+          "version": 2,
+          "status": "completed",
+          "report_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+          "writing_attempt_id": "e426d9d0-5818-4709-a19a-bf46904e0064",
+          "review_attempt_id": "2082acf7-a516-5dad-8760-cb06244416ab",
+          "issues": [],
+          "material_limits": {
+            "version": 1,
+            "items": [
+              {
+                "ref": 2,
+                "kind": "partial"
+              },
+              {
+                "ref": 3,
+                "kind": "partial"
+              },
+              {
+                "ref": 4,
+                "kind": "partial"
+              },
+              {
+                "ref": 5,
+                "kind": "partial"
+              },
+              {
+                "ref": 6,
+                "kind": "partial"
+              },
+              {
+                "ref": 7,
+                "kind": "partial"
+              },
+              {
+                "ref": 10,
+                "kind": "ambiguous_version"
+              },
+              {
+                "ref": 11,
+                "kind": "not_shown"
+              },
+              {
+                "ref": 13,
+                "kind": "not_shown"
+              },
+              {
+                "ref": 16,
+                "kind": "not_shown"
+              },
+              {
+                "ref": 17,
+                "kind": "not_shown"
+              }
+            ]
+          }
+        },
+        "text_sha256": "1ba6994f1d3188e6b706d528728006b375411f67e292b9320fdc03f9de082464",
+        "text_characters": 1773
+      }
+    ]
+  },
+  "restarted_counts": {
+    "brief": 1,
+    "compression": 4,
+    "light-review": 2,
+    "native-created": 3,
+    "researcher": 8,
+    "scope-model": 2,
+    "scope-search": 1,
+    "search": 4,
+    "supervisor": 3,
+    "writer": 2
+  },
+  "scope": "Real local graphs, supervisor, parent checkpoint and GET through the real browser; counted model/search/page substitutes. Synthetic data only."
+}

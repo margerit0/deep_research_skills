@@ -15,6 +15,8 @@ from urllib.parse import urlsplit
 from deep_research.accepted_research_scope import scope_for, object_names
 from deep_research.research_requirements import allowed_sources, constraints_for, extract_urls, normalized_url
 from deep_research.source_evidence import research_evidence_inventory, task_material_record, validate_evidence_record
+from deep_research.coverage_explanations import (FOCUSES, KINDS, ROLES, SUBJECTS, SUBJECT_TERMS,
+                                               explanation_from_coverage, public_explanation, public_url)
 
 
 DETAILS_VERSION = 1
@@ -46,7 +48,7 @@ def public_coverage(coverage, *, research_id=None):
 
     def urls(value):
         return list(dict.fromkeys(url for item in texts(value, 4096)
-                                  if (url := normalized_url(item))))
+                                  if (url := public_url(item))))
 
     rows = coverage.get("directions")
     rows_valid = isinstance(rows, list) and len(rows) <= 160
@@ -94,8 +96,6 @@ def public_coverage(coverage, *, research_id=None):
                                   and item["dimension"].strip() and
                                   (item.get("object_id") is None or isinstance(item["object_id"], str))
                                   for item in pending)
-            if pending:
-                gaps.append("必要对象或维度尚待同版依据和明确判断。")
         else:
             valid = False
         source_urls = urls(row.get("source_urls", []))
@@ -108,11 +108,22 @@ def public_coverage(coverage, *, research_id=None):
         if not valid:
             gaps.append("覆盖记录无法完整确认。")
         confirmed = valid and row.get("confirmed") is True and not gaps and not conflicts
-        directions.append({"id": row["id"][:200], "text": row["text"].strip()[:2000],
+        projected = {"id": row["id"][:200], "text": row["text"].strip()[:2000],
                            "status": "confirmed" if confirmed else "limited" if gaps or conflicts or status == "limited" else "pending",
                            "confirmed": confirmed, "object_ids": object_ids[:160], "dimensions": dimensions[:160],
                            "source_urls": source_urls[:10000], "gaps": list(dict.fromkeys(gaps)),
-                           "conflicts": conflicts})
+                           "conflicts": conflicts}
+        labels = row.get("object_labels", {})
+        if isinstance(labels, dict):
+            projected["object_labels"] = {key: name.strip()[:200] for key, name in labels.items()
+                                           if key in object_ids and isinstance(name, str) and name.strip()
+                                           and not re.search(r"[<>\x00-\x1f]", name)}
+        object_urls = row.get("object_source_urls")
+        if isinstance(object_urls, dict):
+            projected["object_source_urls"] = {key: [url for url in urls(values) if url in source_urls]
+                                               for key, values in object_urls.items()
+                                               if key in object_ids and isinstance(values, list) and len(values) <= 10000}
+        directions.append(projected)
     missing = coverage.get("required_pages_missing", [])
     missing_urls = urls(missing)
     missing_valid = (isinstance(missing, list) and len(missing) <= 1000
@@ -131,6 +142,14 @@ def public_coverage(coverage, *, research_id=None):
     owner = coverage.get("research_id")
     if isinstance(owner, str) and owner.strip():
         result["research_id"] = owner[:200]
+    for key in ("settled_round", "observation_count"):
+        if type(coverage.get(key)) is int and coverage[key] >= 0:
+            result[key] = coverage[key]
+    if known:
+        value = coverage.get("explanation") if "explanation" in coverage else explanation_from_coverage(coverage)
+        explanation = public_explanation(value, directions, missing_urls)
+        if explanation is not None:
+            result["explanation"] = explanation
     return result
 
 
@@ -192,6 +211,21 @@ def _normalize_issue(value, kind):
         result.update(kind=kind, invalid=True)
     if not result["reason"]:
         result.update(reason=result["reason"] or "缺口或冲突缺少具体说明。", invalid=True)
+    for key, enum in (("category", KINDS), ("focus", FOCUSES), ("subject", SUBJECTS)):
+        if isinstance(value.get(key), str) and value[key] in enum:
+            result[key] = value[key]
+    if value.get("necessity") in ("necessary", "additional", "undetermined"):
+        result["necessity"] = value["necessity"]
+    # These references have already been bound by the program, not by model
+    # supplied URLs, hashes or coordinates. Frozen observations preserve them.
+    if isinstance(value.get("public_evidence"), list):
+        result["public_evidence"] = _unique({"url": row["url"], "role": row["role"]}
+            for row in value["public_evidence"] if isinstance(row, dict)
+            and isinstance(row.get("url"), str) and isinstance(row.get("role"), str) and row["role"] in ROLES)
+    if isinstance(value.get("evidence_versions"), list):
+        result["evidence_versions"] = _unique({"url": row["url"], "body_sha256": row["body_sha256"]}
+            for row in value["evidence_versions"] if isinstance(row, dict)
+            and isinstance(row.get("url"), str) and isinstance(row.get("body_sha256"), str))
     return result
 
 
@@ -288,49 +322,100 @@ def _archives(state, owner):
     return urls, materials, full
 
 
+def _material_spans(body):
+    """Select complete clauses before assigning IDs, never cut a key condition."""
+    if len(body) <= 420:
+        return [(0, len(body))]
+    spans = []
+    for block in re.finditer(r"(?m)^[ \t]*\|[^\n]*(?:\n[ \t]*\|[^\n]*)+", body):
+        if len(block[0]) <= 600:
+            spans.append(block.span())
+    for match in re.finditer(r"[^\n]+", body):
+        if len(match[0]) <= 420:
+            spans.append(match.span())
+            continue
+        # Long prose is split at complete sentence boundaries. Overlong units
+        # are unavailable, rather than represented by a misleading prefix.
+        for sentence in re.finditer(r"[^。.!?！？;；]+(?:[。.!?！？;；]|$)", match[0]):
+            if sentence[0].strip() and len(sentence[0]) <= 420:
+                spans.append((match.start() + sentence.start(), match.start() + sentence.end()))
+    return spans
+
+
 def visible_materials(state):
-    """Build a deterministic view whose IDs bind only visible same-version text."""
+    """Round-robin necessary objects and pages; bind IDs to the selected text."""
     owner = state.get("active_research_id") or state.get("research_id") or ""
     _, _, archives = _archives(state, owner or None)
-    values = {}
+    scope = scope_for(state) or {}
+    objects = {obj["id"]: obj for obj in scope.get("objects", [])}
+    directions = scope.get("directions", [])
+    dimensions = [term for row in directions for term in row.get("dimensions", [row.get("text", "")])]
+    topical = []
+    for dimension in dimensions:
+        for pattern, subjects in [(r"编排|代理|orchestrat|agent", ["subagent", "orchestration"]),
+                                  (r"工作区|workspace", ["parallel_workspace"]),
+                                  (r"预约|booking|reserv", ["group_booking"]),
+                                  (r"费用|成本|fees|cost", ["fees", "benchmark"]),
+                                  (r"时间|假日|hours|holiday", ["opening_hours", "holiday_hours"]),
+                                  (r"无障碍|accessib", ["accessibility"])]:
+            if re.search(pattern, dimension, re.I):
+                topical.extend(SUBJECT_TERMS[key] for key in subjects)
+    excluded = _excluded_urls(state, scope)
+    important = re.compile(r"仅|条件|例外|不支持|除非|unless|except|only|supports|require", re.I)
+    groups, unique = defaultdict(list), {}
     for record, task in archives:
         if _directory(record):
             continue
         body = record["text"]
-        if len(body) <= 1200:
-            spans = [(0, len(body))]
-        else:
-            # Local selection keeps substantive conditions and exceptions; it
-            # never invokes a model or replaces the full source archive.
-            matches = list(re.finditer(r"(?m)^.*(?:仅|条件|例外|不支持|unless|except|only|supports|require).*$", body, re.I))
-            spans = [(max(0, match.start() - 160), min(len(body), match.start() + 1040)) for match in matches[:3]]
-            if not spans:
-                spans = [(0, min(1000, len(body)))]
-        for start, end in spans:
+        candidates = []
+        for start, end in _material_spans(body):
             excerpt = body[start:end]
-            if not excerpt.strip():
-                continue
-            ref = {"url": normalized_url(record["url"]), "body_sha256": record["body_sha256"],
-                   "start": start, "end": end, "text_sha256": _digest(excerpt)}
-            identity = "material-" + _digest(_canonical([owner, ref]))[:16]
-            entry = values.setdefault(identity, {"id": identity, "url": ref["url"], "title": record.get("title", ""),
-                                                "text": excerpt, "reference": ref, "task_ids": []})
-            if task and task.get("task_id") and task["task_id"] not in entry["task_ids"]:
-                entry["task_ids"].append(task["task_id"])
+            score = sum(_contains(excerpt, term) for term in dimensions if term) * 6
+            score += 5 * sum(bool(re.search(pattern, excerpt, re.I)) for pattern in topical)
+            score += 2 * bool(re.match(r"\s*\|", excerpt) and "\n" in excerpt)
+            score += 3 * bool(important.search(excerpt))
+            score += 2 * bool(re.search(r"说明|能力表|指南|official|guide|conditions", record.get("title", ""), re.I))
+            candidates.append((-score, start, end))
+        if not candidates:
+            continue
+        _, start, end = min(candidates)
+        excerpt = body[start:end]
+        ref = {"url": normalized_url(record["url"]), "body_sha256": record["body_sha256"],
+               "start": start, "end": end, "text_sha256": _digest(excerpt)}
+        applicable = [key for key in objects if _reference(ref, key, objects, [(record, task)], excluded,
+                      scope.get("excluded_objects", [])) is not None]
+        if objects and not applicable:
+            continue
+        identity = "material-" + _digest(_canonical([owner, ref]))[:16]
+        duplicate = identity in unique
+        row = unique.setdefault(identity, {"id": identity, "url": ref["url"], "title": record.get("title", "")[:160],
+                                            "text": excerpt, "reference": ref, "task_ids": []})
+        if task and task.get("task_id") and task["task_id"] not in row["task_ids"]:
+            row["task_ids"].append(task["task_id"])
+        if duplicate:
+            continue
+        for key in applicable or [None]:
+            groups[key].append((min(candidates)[0], row["url"], row["reference"]["body_sha256"], row))
     from deep_research.research_budget import policy_for
     policy = policy_for(state)
-    limit = min(1800, policy["supervisor_context_chars"] // 6) if policy else 1800
-    selected, used = [], 0
-    for key in sorted(values):
-        row = values[key]
-        row["text"] = row["text"][:480]
-        row["reference"].update(end=row["reference"]["start"] + len(row["text"]),
-                                text_sha256=_digest(row["text"]))
-        size = len(_canonical({k: row[k] for k in ("id", "url", "title", "text")}))
-        if used + size + 1 > limit:
-            continue
-        selected.append(row)
-        used += size + 1
+    context = policy["supervisor_context_chars"] if policy else 12000
+    limit = min(1800, context // 6, max(0, context // 3 - 900))
+    queues = {key: sorted(values, key=lambda item: item[:3]) for key, values in groups.items()}
+    selected, seen, used = [], set(), 0
+    while any(queues.values()):
+        for key in sorted(queues, key=lambda item: item or ""):
+            if not queues[key]:
+                continue
+            _, _, _, row = queues[key].pop(0)
+            if row["id"] in seen:
+                continue
+            seen.add(row["id"])
+            size = len(_canonical({k: row[k] for k in ("id", "url", "title", "text")}))
+            if used + size + 1 <= limit:
+                selected.append(row)
+                used += size + 1
+    for row in selected:
+        row["task_ids"].sort()
     return selected
 
 
@@ -349,6 +434,9 @@ def _bind_visible_findings(state, findings, requirements):
         uses_short_refs = any(isinstance(ref, str) for item in (raw_support if isinstance(raw_support, list) else [])
                               if isinstance(item, dict) and isinstance(item.get("evidence"), list)
                               for ref in item["evidence"])
+        uses_short_refs = uses_short_refs or any(isinstance(gap, dict) and bool(gap.get("evidence"))
+                                                for key in ("gaps", "conflicts")
+                                                for gap in (value.get(key, []) if isinstance(value.get(key, []), list) else []))
         if uses_short_refs:
             signature = _digest(_canonical(value))
             saved = next((row for row in (state.get("research_coverage") or {}).get("observations", [])
@@ -375,6 +463,67 @@ def _bind_visible_findings(state, findings, requirements):
             if isinstance(refs, list):
                 item["evidence"] = [deepcopy(catalog[ref]["reference"]) if isinstance(ref, str) and ref in catalog
                                     else {} if isinstance(ref, str) else ref for ref in refs]
+        scope = scope_for(state) or {}
+        objects = {obj["id"]: obj for obj in scope.get("objects", [])}
+        _, _, archives = _archives(state, state.get("active_research_id") or state.get("research_id"))
+        excluded = _excluded_urls(state, scope)
+        for key in ("gaps", "conflicts"):
+            for gap in value.get(key, []) if isinstance(value.get(key, []), list) else []:
+                if not isinstance(gap, dict):
+                    continue
+                gap.pop("public_evidence", None)
+                gap.pop("evidence_versions", None)
+                if gap.get("dimension_id"):
+                    gap["dimension"] = requirement.get("dimension_ids", {}).get(gap["dimension_id"], "")
+                elif not gap.get("dimension") and len(dimensions) == 1:
+                    gap["dimension"] = dimensions[0]
+                valid, versions, texts = [], [], []
+                for source in gap.get("evidence", []) if isinstance(gap.get("evidence", []), list) else []:
+                    if not isinstance(source, dict) or not isinstance(source.get("material_id"), str):
+                        continue
+                    material = catalog.get(source["material_id"])
+                    role = source.get("role")
+                    if (material is None or not isinstance(role, str) or role not in ROLES
+                            or not isinstance(gap.get("object_id"), (str, type(None)))
+                            or not isinstance(gap.get("dimension"), str)
+                            or (gap.get("object_id"), gap.get("dimension")) not in _required_pairs(requirement)
+                            or _reference(material["reference"], gap.get("object_id"), objects, archives, excluded,
+                                          scope.get("excluded_objects", [])) is None):
+                        continue
+                    text = material["title"] + "\n" + material["text"]
+                    role_content = {"capability_table": r"能力表|capability table|\|.*\|",
+                                    "integration_guide": r"集成|接入|外部|integrat|connect|\bexternal\b",
+                                    "native_feature_list": r"原生|自身|功能清单|native|features",
+                                    "official_document": r"官方|正式|official",
+                                    "comparison": r"比较|对比|compare|comparison",
+                                    "required_page": r"条款|terms|要求|conditions",
+                                    "terms": r"条款|条件|terms|conditions",
+                                    "schedule": r"开放|时间|安排|hours|schedule",
+                                    "quote": r"报价|价格|费用|quote|price|fees"}
+                    if not re.search(role_content[role], text, re.I):
+                        continue
+                    url = public_url(material["url"])
+                    if not url:
+                        continue
+                    valid.append({"url": url, "role": role})
+                    versions.append({"url": material["url"], "body_sha256": material["reference"]["body_sha256"]})
+                    texts.append(material["text"])
+                gap["public_evidence"] = _unique(valid)
+                gap["evidence_versions"] = _unique(versions)
+                subject = gap.get("subject")
+                if (not isinstance(subject, str) or subject not in SUBJECT_TERMS or not texts
+                        or not all(re.search(SUBJECT_TERMS[subject], text, re.I) for text in texts)):
+                    # Explicit accepted benchmark requirements remain specific
+                    # even before a body is obtained; other concepts need text.
+                    if subject != "benchmark" or gap.get("focus") != "comparable_benchmark":
+                        gap.pop("subject", None)
+                if gap.get("category") == "scope_difference" and len({row["role"] for row in valid}) < 2:
+                    gap["category"] = "detail_unavailable"
+                    gap.pop("subject", None)
+                    gap.pop("focus", None)
+                if gap.get("category") == "conflicting_evidence" and len(_unique(versions)) < 2:
+                    gap["category"] = "detail_unavailable"
+                    gap.pop("subject", None)
         bound.append(value)
     return bound
 
@@ -439,6 +588,11 @@ def _reference(ref, object_id, objects, archives, excluded, excluded_names=()):
                 named = bool(same_origin and any(_contains(title, name) and _contains(context, name)
                              for name in object_names(obj)) and not any(_contains(title + "\n" + context, name)
                              for name in excluded_names))
+            if url in locator and not named and any(
+                    other_id != object_id and any(_contains(title + "\n" + record["text"][:1200], name)
+                                                  for name in object_names(other))
+                    for other_id, other in objects.items()):
+                continue
             # A legal task/direction assignment cannot change the identity of
             # an unrelated or separately named project's page.
             if url not in locator and not named:
@@ -491,7 +645,7 @@ def _evaluate(observation, pairs, objects, archives, excluded, materials, *, req
             "invalid": invalid, "pairs": {(item["object_id"], item["dimension"]) for item in support}}
 
 
-def _issue(value, evaluated, requirement, objects):
+def _issue(value, evaluated, requirement, objects, *, necessity_text=None, authorized_required_pages=None):
     observation = evaluated["observation"]
     pairs = _required_pairs(requirement)
     obj, dimension = value.get("object_id"), value.get("dimension")
@@ -499,8 +653,21 @@ def _issue(value, evaluated, requirement, objects):
     applicable = {(object_id, dim) for object_id, dim in pairs
                   if (obj is None or object_id == obj) and (dimension is None or dim == dimension)}
     reason = value["reason"]
-    concrete = bool(in_scope and not value.get("invalid") and not _GENERIC.search(reason)
-                    and _CONCRETE.search(reason))
+    benchmark = re.compile(r"基准|benchmark|同工作负载|量化.*(?:速度|成本)|(?:速度|成本).*量化", re.I)
+    if (necessity_text is not None
+            and (value.get("focus") == "comparable_benchmark" or value.get("subject") == "benchmark"
+                 or benchmark.search(reason)) and not benchmark.search(necessity_text)):
+        return None
+    # The lightweight decision already classifies semantics against the actual
+    # visible same-version material. A lexical trigger in private prose is not
+    # needed to preserve a proved, scoped difference. Unbound classifications
+    # and generic pending prose still grant no follow-up permission.
+    verified_difference = (value.get("category") in {"scope_difference", "conflicting_evidence"}
+                           and len(value.get("public_evidence", [])) >= 2
+                           and len(value.get("evidence_versions", [])) >= 2
+                           and obj is not None and dimension is not None)
+    concrete = bool(in_scope and not value.get("invalid") and
+                    (verified_difference or not _GENERIC.search(reason) and _CONCRETE.search(reason)))
     if obj is None and objects:
         named = [key for key, item in objects.items() if _contains(reason, item.get("name", ""))]
         if len(named) == 1 and named[0] in {pair[0] for pair in pairs}:
@@ -514,6 +681,9 @@ def _issue(value, evaluated, requirement, objects):
         urls = {normalized_url(url) for url in extract_urls(reason) if normalized_url(url)}
         if len(urls) == 1:
             required_url = next(iter(urls))
+    if (value["kind"] == "required_page" and authorized_required_pages is not None
+            and required_url not in authorized_required_pages):
+        return None
     # The explicit support establishes the requirement group for a concrete
     # conflict. A pending placeholder without such a group grants no query.
     concrete = concrete and bool(obj or dimension or evaluated["support"] or required_url)
@@ -526,6 +696,11 @@ def _issue(value, evaluated, requirement, objects):
               "source_versions": value.get("source_versions", _versions(evaluated["support"])),
               "origin_decision_ids": [observation["decision_id"] or observation["observation_id"]],
               "concrete": concrete, "_pairs": applicable if in_scope else set()}
+    for key in ("category", "focus", "subject", "public_evidence", "evidence_versions"):
+        if key in value:
+            result[key] = deepcopy(value[key])
+    if value.get("focus") == "comparable_benchmark" and necessity_text is not None:
+        result.update(category="missing_condition", focus="comparable_benchmark", subject="benchmark")
     if obj is not None:
         result["object_id"] = obj
     if dimension is not None:
@@ -618,11 +793,53 @@ def _public_issue(issue):
     return {key: deepcopy(value) for key, value in issue.items() if not key.startswith("_") and key != "concrete"}
 
 
-def _required_issue(requirement, url, versions=()):
+def _required_issue(requirement, url, versions=(), *, partial=False):
     return {"gap_id": "required-page-" + _digest(requirement["id"] + url)[:24],
             "kind": "required_page", "reason": "必读页面尚无完整可核对正文：" + url,
+            "category": "required_page_partial" if partial else "required_page_missing",
             "required_url": url, "source_versions": list(versions), "origin_decision_ids": [],
             "concrete": True, "_pairs": _required_pairs(requirement)}
+
+
+def _execution_issues(state, requirement, answered):
+    owner = state.get("active_research_id") or state.get("research_id") or ""
+    remaining = _required_pairs(requirement) - answered
+    issues = []
+    for task in state.get("task_records", []):
+        if (not isinstance(task, dict) or task.get("research_id") != owner
+                or task.get("status") not in {"failed", "receipt_unknown", "awaiting_input"}
+                or requirement["id"] not in task.get("direction_ids", [])):
+            continue
+        result = task.get("result") if isinstance(task.get("result"), dict) else {}
+        if result.get("dispatch_status") == "not_dispatched":
+            continue
+        selected_objects = task.get("object_ids") or [pair[0] for pair in remaining]
+        selected_dimensions = task.get("dimensions") or [pair[1] for pair in remaining]
+        pairs = {(obj, dimension) for obj, dimension in remaining
+                 if obj in selected_objects and dimension in selected_dimensions}
+        if not pairs:
+            continue
+        code = result.get("failure_reason")
+        budget = {"query_limit": "query", "query_budget_exhausted": "query", "summary_limit": "summary",
+                  "summary_budget_exhausted": "summary", "iteration_limit": "supervisor"}.get(code) if isinstance(code, str) else None
+        for obj, dimension in sorted(pairs, key=lambda pair: (pair[0] or "", pair[1])):
+            issue = {"gap_id": "execution-" + _digest(_canonical([owner, task.get("task_id"), obj, dimension]))[:24],
+                     "kind": "condition", "category": "budget_limited" if budget else "task_incomplete",
+                     "reason": "实际任务尚未完成必要项。", "object_id": obj, "dimension": dimension,
+                     "origin_decision_ids": [], "source_versions": [], "concrete": True, "_pairs": {(obj, dimension)}}
+            if budget:
+                issue["budget"] = budget
+            issues.append(issue)
+    from deep_research.research_budget import policy_for
+    policy = policy_for(state)
+    if (state.get("research_stop_reason") == "budget_exhausted" and policy
+            and type(state.get("research_iterations")) is int and state["research_iterations"] >= policy["supervisor_limit"]):
+        for obj, dimension in sorted(remaining, key=lambda pair: (pair[0] or "", pair[1])):
+            issues.append({"gap_id": "supervisor-limit-" + _digest(_canonical([owner, requirement["id"], obj, dimension]))[:24],
+                           "kind": "condition", "category": "budget_limited", "budget": "supervisor",
+                           "object_id": obj, "dimension": dimension, "reason": "主管逻辑决策额度已用尽。",
+                           "origin_decision_ids": [], "source_versions": [], "concrete": True, "_pairs": {(obj, dimension)}})
+    return issues
 
 
 def _known_snapshot(value, owner):
@@ -655,6 +872,9 @@ def rebuild_coverage(state, findings, requirements, required_pages):
     objects = {obj["id"]: obj for obj in (scope or {}).get("objects", [])}
     source_urls, materials, archives = _archives(state, owner or None)
     full_urls = {normalized_url(record["url"]) for record, _ in archives}
+    partial_urls = {normalized_url(record.get("url", "")) for record in state.get("source_evidence", [])
+                    if isinstance(record, dict) and record.get("body_kind") == "raw_content" and record.get("text", "").strip()
+                    and validate_evidence_record(record, owner or None, archive_record=record)} - full_urls
     missing_pages = sorted(set(required_pages) - full_urls)
     old = state.get("research_coverage")
     old = old if isinstance(old, dict) else {}
@@ -721,8 +941,15 @@ def rebuild_coverage(state, findings, requirements, required_pages):
         evaluated = [_evaluate(row, pairs, objects, archives, excluded, materials, require_observed=True,
                                excluded_names=(scope or {}).get("excluded_objects", []))
                      for row in observations if row["direction_id"] == requirement["id"]]
-        issues = [_issue(value, row, requirement, objects) for row in evaluated
-                  for key in ("gaps", "conflicts") for value in row["observation"][key]]
+        necessity_text = None
+        if (state.get("effective_config") or {}).get("report_policy_version") == 2:
+            necessity_text = "\n".join([state.get("user_requirements", ""), requirement["text"],
+                                       *requirement.get("dimensions", [])])
+        issues = [issue for row in evaluated for key in ("gaps", "conflicts")
+                  for value in row["observation"][key]
+                  if (issue := _issue(value, row, requirement, objects, necessity_text=necessity_text,
+                                      authorized_required_pages=required_pages)) is not None
+                  and issue.get("category") != "pending"]
         issues.extend(_opposite_judgments(evaluated, requirement))
         by_id, ancestors = _relations(evaluated)
         for identity, values in by_id.items():
@@ -732,7 +959,10 @@ def rebuild_coverage(state, findings, requirements, required_pages):
                                "origin_decision_ids": [identity], "source_versions": _versions(item for row in values for item in row["support"]),
                                "concrete": True, "_pairs": pairs})
         for url in missing_pages:
-            issues.append(_required_issue(requirement, url))
+            issues.append(_required_issue(requirement, url, partial=url in partial_urls))
+        support = _unique(item for row in evaluated if row["judged"] for item in row["support"])
+        answered = {(item["object_id"], item["dimension"]) for item in support}
+        issues.extend(_execution_issues(state, requirement, answered))
         previous = saved_by_id.get(requirement["id"], {})
         previous_issues = [row for key in ("active_gaps", "resolved_gaps", "history")
                            for row in (previous.get(key, []) if isinstance(previous.get(key, []), list) else [])
@@ -763,14 +993,11 @@ def rebuild_coverage(state, findings, requirements, required_pages):
                 resolved.append({**public, "resolved_by": sorted(set(closers))})
             else:
                 active.append(issue)
-        support = _unique(item for row in evaluated if row["judged"] for item in row["support"])
-        answered = {(item["object_id"], item["dimension"]) for item in support}
         pending = [{"object_id": obj, "dimension": dim, "reason": "该对象和必要维度尚待同版摘录与明确判断。"}
                    for obj, dim in sorted(pairs - answered, key=lambda pair: (pair[0] or "", pair[1]))]
         scope_unavailable = scope is not None and scope.get("version") != 1
         confirmed = bool(answered >= pairs and evaluated and not active and not scope_unavailable)
-        attempted = any(row["observation"]["judgment"] for row in evaluated)
-        status = "confirmed" if confirmed else "limited" if active or attempted or scope_unavailable else "pending"
+        status = "confirmed" if confirmed else "limited" if active or scope_unavailable else "pending"
         gaps = sorted(set(issue["reason"] for issue in active if issue["kind"] != "conflict"))
         conflicts = sorted(set(issue["reason"] for issue in active if issue["kind"] == "conflict"))
         if scope_unavailable:
@@ -778,6 +1005,12 @@ def rebuild_coverage(state, findings, requirements, required_pages):
         history = [{**_public_issue(issue), "status": "open"} for issue in active]
         history.extend({**row, "status": "resolved"} for row in resolved)
         directions.append({**deepcopy(requirement), "status": status, "confirmed": confirmed,
+                           "object_labels": {key: objects[key]["name"] for key in requirement.get("object_ids", []) if key in objects},
+                           "object_source_urls": {key: sorted({ref["url"] for item in support if item["object_id"] == key
+                                                               for ref in item["evidence"]} |
+                                                              {ref["url"] for issue in active if issue.get("object_id") == key
+                                                               for ref in issue.get("public_evidence", [])})
+                                                  for key in requirement.get("object_ids", [])},
                            "source_urls": list(materials), "gaps": gaps, "conflicts": conflicts,
                            "support": support, "pending": pending,
                            "judgments": _unique({"decision_id": row["observation"]["decision_id"],
@@ -787,7 +1020,12 @@ def rebuild_coverage(state, findings, requirements, required_pages):
                                                  for row in evaluated if row["judged"]),
                            "active_gaps": _unique(_public_issue(issue) for issue in active if issue["concrete"]),
                            "resolved_gaps": _unique(resolved), "history": _unique(history)})
-    return {"version": 1, "details_version": DETAILS_VERSION, "research_id": owner,
+    result = {"version": 1, "details_version": DETAILS_VERSION, "research_id": owner,
             "directions": directions, "required_pages_missing": missing_pages,
             "source_count": len(source_urls), "observations": observations,
             "complete": bool(requirements) and all(row["confirmed"] for row in directions) and not missing_pages}
+    if type(state.get("research_iterations")) is int and state["research_iterations"] >= 0:
+        result["settled_round"] = state["research_iterations"]
+    result["observation_count"] = len(observations)
+    result["explanation"] = explanation_from_coverage(result)
+    return result

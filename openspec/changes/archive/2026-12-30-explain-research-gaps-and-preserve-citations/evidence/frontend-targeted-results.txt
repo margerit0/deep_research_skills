@@ -1,0 +1,91 @@
+Frontend targeted serial validation
+
+Working directory: D:\deep_research_public_preview
+Exec session: 16702
+Exit code: 1
+Final result: 143 passed, 2 failed; 145 total; 9.0 minutes.
+
+Exact PowerShell command:
+$env:ATLAS_SUBMISSION_API='0'
+$env:ATLAS_TEST_PORT='5189'
+$env:ATLAS_BACKEND_URL='http://127.0.0.1:1'
+npm.cmd --prefix frontend test -- tests/evidence-control-protocol.spec.ts tests/evidence-control-delivery.spec.ts tests/workflow-execution.spec.ts tests/stabilize-report-delivery.spec.ts tests/report-delivery.spec.ts --workers=1 --output=test-results-gap-ui-final-serial --reporter=list
+
+This is a mock-only browser validation. The backend target was 127.0.0.1:1.
+It does not replace the real local backend-to-browser native acceptance.
+No additional test was started after the parent requested the final session result.
+
+Final Playwright summary (verbatim):
+  2 failed
+    tests\evidence-control-delivery.spec.ts:1143:3 › S3: invalid_action advice grants no targets or action while the valid manuscript stays readable
+    tests\workflow-execution.spec.ts:752:1 › clarification replies keep the same thread and published revision
+  143 passed (9.0m)
+
+Failure 1:
+tests\evidence-control-delivery.spec.ts:1143:3
+S3: invalid_action advice grants no targets or action while the valid manuscript stays readable
+Error: expect(locator).toContainText(expected) failed
+Locator: getByTestId('live-report')
+Timeout: 5000ms
+Expected substring: 报告已生成
+Received: the report version controls and the complete raw manuscript fallback; the rendered report card had not appeared.
+Assertion: frontend/tests/evidence-control-delivery.spec.ts:713 in reportBackend.
+Error context: frontend/test-results-gap-ui-final-serial/evidence-control-delivery--5a445-d-manuscript-stays-readable/error-context.md
+Trace: frontend/test-results-gap-ui-final-serial/evidence-control-delivery--5a445-d-manuscript-stays-readable/trace.zip
+This was not rerun in this session after the parent froze further tests. The final run therefore remains failed.
+
+Failure 2:
+tests\workflow-execution.spec.ts:752:1
+clarification replies keep the same thread and published revision
+Error: expect(locator).toBeVisible() failed
+Locator: getByRole('heading', { name: 'M3 浏览器测试报告' })
+Expected: visible
+Timeout: 5000ms
+Error: element(s) not found
+Assertion: frontend/tests/workflow-execution.spec.ts:764.
+The two-submission count assertion before the heading assertion passed. The final heading was not visible within the assertion window.
+Error context: frontend/test-results-gap-ui-final-serial/workflow-execution-clarifi-c84fb-read-and-published-revision/error-context.md
+Trace: frontend/test-results-gap-ui-final-serial/workflow-execution-clarifi-c84fb-read-and-published-revision/trace.zip
+This was not rerun in this session after the parent froze further tests. The final run therefore remains failed.
+
+Relevant successful validations in the same run:
+- Both 1440 CSS pixel and 360 CSS pixel research-cause interaction tests passed.
+- Conflicting evidence, missing subject, legacy and pending UI wording tests passed.
+- Venue UI showed two independent limitations and one pending item at 360 CSS pixels.
+- All evidence-control-protocol tests passed, including direct cross-research cache isolation, canonical object-name privacy, and generic venue scope-difference roles.
+- Both S4 tests passed, including continuing review after reload without a second writer.
+- All report-delivery.spec.ts tests passed.
+- All stabilize-report-delivery.spec.ts tests passed, including per-manuscript material limits, two-version reading, export, default protection and ambiguous-version notices.
+- Both published workflow cause-inspector tests passed at 1440 CSS pixels and 360 CSS pixels.
+
+Separate static validation:
+Command: npm.cmd --prefix frontend run typecheck
+Exit code: 0
+Result: passed.
+
+Earlier validation history retained for honest reporting:
+The first five-file run had 131/138 passing. Two old default-expanded expectations, four archived fixture path problems, and one real reading-selection problem were corrected.
+The second five-file run had 135/141 passing. Its six failures involved lazy loading or repeated reload timeouts; a subsequent 41-test serial targeted recheck passed.
+This final run adds the last canonical-map/privacy and general-role protocol checks and has the exact 143/145 result stated above. Earlier rechecks do not turn this final failed run into a complete pass.
+
+Final focused recheck after fixing the two lazy-readiness waits:
+Both failed traces already contained the complete manuscript fallback and successful terminal receipts. The report card and its Markdown/verification modules had not completed their successive lazy imports within the old five-second content expectation.
+The existing helper and the clarification test now wait for the observable cw-report-card class, with a 15-second bound. All original content, heading, identity, permission and submission-count assertions remain in place. No sleep, product change or weaker content assertion was introduced for these failures.
+
+Exact PowerShell command:
+$env:ATLAS_SUBMISSION_API='0'
+$env:ATLAS_TEST_PORT='5189'
+$env:ATLAS_BACKEND_URL='http://127.0.0.1:1'
+npm.cmd --prefix frontend test -- tests/evidence-control-delivery.spec.ts:1148 tests/workflow-execution.spec.ts:752 --workers=1 --output=test-results/gaps-ui-readiness --reporter=list
+
+Result: 6 passed in 25.7 seconds; exit code 0.
+The five parameterized S3 invalid-advice cases, including invalid_action, and the clarification test all passed. See frontend-readiness-results.txt for the actual output.
+Together with the 143 successful cases in the five-file run, every required frontend case has a passing execution. The original five-file run remains recorded as 143/145; it was not rerun or relabeled as a single 145/145 pass.
+
+Final static validation:
+npm.cmd --prefix frontend run typecheck
+Result: passed; exit code 0.
+
+The two original failure contexts are preserved beside this result as frontend-readiness-original-s3.md and frontend-readiness-original-workflow.md. The original temporary trace paths above describe the initial run; trace ZIPs are not part of the local commit.
+
+The original generated result directories, including both trace ZIPs, were preserved under frontend/test-results/gaps-history/test-results-gap-ui-final-serial/ and the other matching ignored history directories. They remain available locally and are excluded from the commit. Selected failure contexts, actual native receipts and screenshots are in the OpenSpec archive.

@@ -214,7 +214,11 @@ def coverage_prompt(state):
         header = ("\n在本轮判断已确认对象和必要条件能否回答。资料足够或没有实质下一步时收尾；"
                   "pending 是待判断，不代表没有来源。用 coverage 的 judgment 和 support 引用下方材料短标识，"
                   "程序回查来源位置；不要生成哈希或偏移，不做逐句证明。仅当前可见材料可支持判断。"
-                  "gaps/conflicts 只写具体未解决条件，新增取证须引用有效 gap_id，格式补齐无需研究。\n")
+                  "gaps/conflicts 只写影响已确认问题的必要条件；未要求的额外基准不制造缺口，"
+                  "用户明确要求及结论必要前提仍须核对。"
+                  "用可选 category/focus/subject 区分口径差异、同口径矛盾和待判断；"
+                  "evidence 逐项给本轮 material_id 与材料实际 role，不猜测主题，不返回私有引文。"
+                  "定位页不是必读页。新增取证须引用有效 gap_id，格式补齐无需研究。\n")
     limit = min(4000, policy["supervisor_context_chars"] // 3)
     payload = {"version": 1, "details_version": 1, "complete": current["complete"],
                "source_count": current["source_count"], "required_pages_missing": [],

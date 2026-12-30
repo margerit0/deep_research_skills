@@ -3353,7 +3353,30 @@ def light_review_summary(report, writing_attempt_id, decision, *, review_attempt
         summary["reason"] = "review_result_invalid"
         return summary
     summary["status"] = "completed"
+    limits = public_light_material_limits(report, value.get("material_limits"))
+    if limits is not None and limits["items"]:
+        summary["material_limits"] = limits
     return summary
+
+
+def public_light_material_limits(report, value):
+    """Read only the safe per-manuscript visibility extension, item by item."""
+    if (not isinstance(value, dict) or type(value.get("version")) is not int
+            or value["version"] != 1 or not isinstance(value.get("items"), list)
+            or len(value["items"]) > 256):
+        return None
+    labels = {int(match[1]) for line in report.splitlines()
+              if (match := re.match(r"\s*\[(\d+)\]", line)) and extract_urls(line)}
+    order = {"partial": 0, "not_shown": 1, "no_body": 2, "ambiguous_version": 3}
+    items = {}
+    for row in value["items"]:
+        if not isinstance(row, dict) or type(row.get("ref")) is not int or row["ref"] not in labels \
+                or not isinstance(row.get("kind"), str) or row["kind"] not in order:
+            continue
+        ref, kind = row["ref"], row["kind"]
+        if ref not in items or order[kind] > order[items[ref]]:
+            items[ref] = kind
+    return {"version": 1, "items": [{"ref": ref, "kind": items[ref]} for ref in sorted(items)]}
 
 
 def _light_input_capacity(model, state):
@@ -3449,7 +3472,8 @@ async def review_report_light(model, state, report):
         "same_version_material": material["sources"],
         "source_refs": material["source_refs"],
         "material_limitations": {"missing_source_text": material["missing_source_text"],
-                                 "unshown_ranges": len(material["omitted_source_ranges"])},
+                                 "unshown_ranges": len(material["omitted_source_ranges"]),
+                                 "reference_material": material["reference_material"]},
     }
     messages = [
         SystemMessage(content=(
@@ -3496,7 +3520,8 @@ async def review_report_light(model, state, report):
                 material = light_evidence_payload(state, report, issues=issues, limit=current_limit)
                 prompt["same_version_material"] = material["sources"]
                 prompt["material_limitations"] = {"missing_source_text": material["missing_source_text"],
-                                                 "unshown_ranges": len(material["omitted_source_ranges"])}
+                                                 "unshown_ranges": len(material["omitted_source_ranges"]),
+                                                 "reference_material": material["reference_material"]}
                 messages[1] = HumanMessage(content=json.dumps(prompt, ensure_ascii=False))
         request_model = _light_single_request_model(model)
         progress = ReviewProgress()
@@ -3529,8 +3554,12 @@ async def review_report_light(model, state, report):
             "_light_material": {"ranges": [{key: row[key] for key in ("url", "body_sha256", "start", "end")}
                                            for row in material["sources"]],
                                 "source_refs": material["source_refs"], "issue_material": material["issue_material"],
+                                "reference_material": material["reference_material"],
                                 "source_text_characters": material["source_text_characters"]},
         }
+        result["material_limits"] = {"version": 1, "items": [
+            {"ref": row["ref"], "kind": row["status"]} for row in material["reference_material"]
+            if row["status"] != "visible"]}
         result["report_review_summary"] = light_review_summary(report, writing_id, result, review_attempt_id=review_id)
         if step is not None:
             step(step_key, result)

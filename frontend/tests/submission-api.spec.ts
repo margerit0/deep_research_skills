@@ -73,6 +73,7 @@ async function fixture(
   externalWorkerSearchPort?: number,
   scope = false,
   stabilize?: 'H3' | 'H4',
+  gaps?: 'tools' | 'venues',
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
@@ -81,6 +82,7 @@ async function fixture(
   const directory = await mkdtemp(join(tmpdir(), 'atlas-submission-'))
   await writeFile(join(directory, 'fixture-owner'), id)
   if (stabilize) await writeFile(join(directory, 'stabilize-fixture'), stabilize)
+  if (gaps) await writeFile(join(directory, 'gaps-fixture'), gaps)
   if (/^(1B native:|configuration native:|report native:)/.test(info.title)) {
     await writeFile(join(directory, 'legacy-report-policy'), '1')
   }
@@ -218,7 +220,7 @@ async function fixture(
   }
   const pause = (point: string) => writeFile(join(directory, `pause-${point}`), 'fixture')
   const release = (point: string) => writeFile(join(directory, `release-${point}`), 'fixture')
-  const entered = async (point: string) => {
+  const entered = async (point: string, timeout = 20000) => {
     await expect
       .poll(
         async () => {
@@ -228,7 +230,7 @@ async function fixture(
             return ''
           }
         },
-        { timeout: 20000 },
+        { timeout },
       )
       .toBe(instance)
   }
@@ -407,6 +409,223 @@ async function openHistoricalSession(page: Page, f: Awaited<ReturnType<typeof fi
   }, {seed, configuration})
   await page.reload()
   expect((await (await page.request.get('/api/atlas-fixture/identity')).json()).fixture_id).toBe(f.id)
+}
+
+for (const scenario of [
+  { theme: 'tools', outcome: 'important' },
+  { theme: 'venues', outcome: 'clean' },
+  { theme: 'tools', outcome: 'same' },
+] as const) {
+  test(`gaps native: S ${scenario.theme} ${scenario.outcome} actual settlement revision and restart`, async ({ page }, info) => {
+    test.setTimeout(240000)
+    const f = await fixture(page.request, info, false, false, false, false, undefined, true, undefined, scenario.theme)
+    const observations: Record<string, unknown> = {}
+    const businessPosts: string[] = []
+    page.on('request', request => {
+      if (request.method() === 'POST' && /\/(?:submissions|recoveries|runs)(?:\/|$)/.test(new URL(request.url()).pathname))
+        businessPosts.push(request.url())
+    })
+    try {
+      if (scenario.outcome === 'clean') await writeFile(join(f.directory, 'gaps-clean-recheck'), '1')
+      if (scenario.outcome === 'same') await writeFile(join(f.directory, 'gaps-same-report'), '1')
+      await f.pause('gaps-first-review')
+      const configuration = await (await f.get('/atlas/config')).json()
+      expect(configuration.report_policy_version).toBe(2)
+      const proxyConfiguration = await page.request.get('/api/atlas/config')
+      expect(proxyConfiguration.ok(), 'Confirm the actual proxy catalog before any research submission').toBe(true)
+      expect(await proxyConfiguration.json()).toEqual(configuration)
+      await page.goto('/')
+      const prompt = scenario.theme === 'tools'
+        ? '比较 Orion 与 Meridian 的代理编排；仅核对已确认对象的原生功能、工作台接入方式与适用条件。'
+        : '比较 North Gallery 与 River Museum 的预约规则；仅核对直接预约、外部服务接入与适用条件。'
+      await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill(prompt)
+      await page.getByRole('button', { name: '发送消息' }).click()
+      const proposal = page.getByRole('region', { name: '研究范围提案' })
+      await expect(proposal.getByRole('button', { name: '确认并开始研究' })).toBeEnabled({ timeout: 30000 })
+      const beforeConfirmationCalls = await f.counts()
+      const postsBeforeConfirmation = businessPosts.length
+      const submitted = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/submissions/'), { timeout: 90000 })
+      const unavailableConfiguration = page.getByText('无法确认后端实际配置，问题仍保存在草稿中。请重新连接后发送。', { exact: true })
+        .waitFor({ state: 'visible', timeout: 30000 }).then(() => true).catch(() => false)
+      await proposal.getByRole('button', { name: '确认并开始研究' }).click()
+      const confirmation = await Promise.race([submitted.then(() => false), unavailableConfiguration])
+      if (confirmation) {
+        expect(businessPosts).toHaveLength(postsBeforeConfirmation)
+        expect(await f.counts()).toEqual(beforeConfirmationCalls)
+        expect((await (await f.get('/atlas/config')).json()).report_policy_version).toBe(2)
+        await page.getByRole('button', { name: '重新读取状态', exact: true }).click()
+        await expect(proposal.getByRole('button', { name: '确认并开始研究' })).toBeEnabled({ timeout: 20000 })
+        expect(await f.counts()).toEqual(beforeConfirmationCalls)
+        await proposal.getByRole('button', { name: '确认并开始研究' }).click()
+        observations.configurationReadRecovered = { sameFixture: true, extraModelAndSearchCalls: 0, businessPostBeforeRecovery: 0 }
+      }
+      const initialPost = await submitted
+      await assertBrowserSubmissionAccepted(initialPost)
+      const path = new URL(initialPost.url()).pathname.replace(/^\/api/, '')
+      const read = async () => (await (await f.get(`${path}?report_policy_version=2`)).json()) as SubmissionReceipt
+      await f.entered('gaps-first-review', 75000)
+      const during = await read()
+      observations.during = during
+      expect(during.report_versions?.[0].complete).toBe(true)
+      const report = page.getByTestId('live-report')
+      await expect(report).toContainText('报告已生成', { timeout: 20000 })
+      await expect(report.getByTestId('coverage-first-reason')).toContainText(scenario.theme === 'tools' ? 'Meridian' : 'River Museum')
+      await f.release('gaps-first-review')
+      await f.completed(path)
+      const original = await read()
+      const parentHash = original.recovery.report_sha256!
+      const coverage = original.research_coverage!
+      expect(coverage.explanation?.items).toHaveLength(1)
+      expect(coverage.explanation?.items[0]).toMatchObject({ kind: 'scope_difference', object_id: 'object-b',
+        focus: 'native_capability', subject: scenario.theme === 'tools' ? 'subagent' : 'group_booking' })
+      expect(coverage.explanation?.items[0].evidence?.map(item => item.role).sort()).toEqual(['capability_table', 'integration_guide'])
+      expect(coverage.directions).toHaveLength(1)
+      expect(coverage.directions[0].status).toBe('limited')
+      expect(JSON.stringify(coverage)).not.toContain('s-extra-benchmark')
+      expect(original.tasks?.filter(task => task.status === 'completed')).toHaveLength(4)
+      const checkpoints = (await (await f.get(`/threads/${original.thread_id}/state/${original.checkpoint_id}`)).json()).values
+      expect(checkpoints.research_coverage.explanation).toEqual(coverage.explanation)
+      expect(JSON.stringify(coverage)).not.toMatch(/body_sha256|text_sha256|observations|原文私密|私密补答/)
+      expect(original.recovery).toMatchObject({ allowed: true, report_action: 'revise_report', report_policy_version: 2 })
+      await expect(page.getByRole('button', { name: '修订报告', exact: true })).toBeEnabled({ timeout: 20000 })
+
+      const beforeRead = await f.counts()
+      const postsBeforeRead = businessPosts.length
+      await report.getByRole('button', { name: '查看原因', exact: true }).click()
+      const detail = report.getByTestId('coverage-reason')
+      await expect(detail).toContainText('影响')
+      await expect(detail).toContainText('建议核对')
+      await expect(detail).toContainText(scenario.theme === 'tools' ? '子代理' : '团体预约')
+      await expect(detail.getByRole('link', { name: '查看第三方能力表' })).toHaveAttribute('href', /sample\.example\.invalid\/source-12/)
+      await expect(detail.getByRole('link', { name: '查看官方集成说明' })).toHaveAttribute('href', /sample\.example\.invalid\/source-14/)
+      await page.screenshot({ path: info.outputPath(`gaps-${scenario.theme}-${scenario.outcome}-desktop.png`), animations: 'disabled' })
+      await page.setViewportSize({ width: 360, height: 900 })
+      await report.getByTestId('coverage-first-reason').scrollIntoViewIfNeeded()
+      await expect(report.getByTestId('coverage-first-reason')).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+      await page.screenshot({ path: info.outputPath(`gaps-${scenario.theme}-${scenario.outcome}-360.png`), animations: 'disabled' })
+      await report.getByTestId('research-coverage').screenshot({ path: info.outputPath(`gaps-${scenario.theme}-${scenario.outcome}-360-reasons.png`), animations: 'disabled' })
+      await page.setViewportSize({ width: 1024, height: 962 })
+      await report.getByRole('button', { name: '收起研究原因' }).click()
+      await page.getByRole('button', { name: '查看研究范围原因', exact: true }).first().click()
+      await expect(detail).toBeVisible()
+      await report.getByRole('button', { name: '收起研究原因' }).click()
+      await page.reload()
+      await expect(report.getByTestId('coverage-first-reason')).toContainText(scenario.theme === 'tools' ? 'Meridian' : 'River Museum', { timeout: 20000 })
+      const [download] = await Promise.all([page.waitForEvent('download'), report.getByRole('button', { name: '下载 Markdown' }).click()])
+      const exported = await readFile((await download.path())!, 'utf8')
+      expect(exported).toContain('研究范围')
+      expect(exported).toContain('影响')
+      expect(exported).toContain('建议核对')
+      expect(exported).not.toMatch(/body_sha256|text_sha256|s-capability-scope|observation_id/)
+      expect(await f.counts()).toEqual(beforeRead)
+      expect(businessPosts).toHaveLength(postsBeforeRead)
+
+      await f.pause('gaps-write')
+      const recoveryPost = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/recoveries/'), { timeout: 30000 })
+      await page.getByRole('button', { name: '修订报告', exact: true }).click()
+      const sent = await recoveryPost
+      expect((await sent.response())?.ok()).toBe(true)
+      await f.entered('gaps-write')
+      const recoveryPath = new URL(sent.url()).pathname.replace(/^\/api/, '')
+      const body = sent.postDataJSON()
+      const countsDuringWrite = await f.counts()
+      const repeated = await f.post(recoveryPath, body)
+      expect(repeated.ok()).toBe(true)
+      expect(await f.counts()).toEqual(countsDuringWrite)
+      await f.release('gaps-write')
+      await f.completed(path)
+      const result = await read()
+      const after = await f.counts()
+      observations.revision = { result, before: beforeRead, after, cache: await stabilizeCache(page) }
+      await expect.poll(async () => (await stabilizeCache(page)).researches.at(-1)?.execution?.status,
+        { timeout: 20000 }).toBe('completed')
+      await expect.poll(async () => (await stabilizeCache(page)).researches.at(-1)?.execution?.run_id,
+        { timeout: 20000 }).toBe(result.run_id)
+      expect(after.writer).toBe((beforeRead.writer ?? 0) + 1)
+      expect(after['light-review']).toBe((beforeRead['light-review'] ?? 0) + (scenario.outcome === 'same' ? 0 : 1))
+      expect(after.supervisor).toBe(3)
+      expect(after.search).toBe(4)
+      for (const key of ['supervisor', 'search', 'researcher', 'compression', 'scope-model', 'scope-search'])
+        expect(after[key] ?? 0).toBe(beforeRead[key] ?? 0)
+      expect(result.research_coverage).toEqual(coverage)
+      const inputs = (await readFile(join(f.directory, 'gaps-inputs.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+      const writes = inputs.filter(row => row.kind === 'writer' && row.revision)
+      const rechecks = inputs.filter(row => row.kind === 'light-review' && row.revised)
+      expect(writes).toHaveLength(1)
+      expect(rechecks).toHaveLength(scenario.outcome === 'same' ? 0 : 1)
+      for (const request of [...writes, ...rechecks]) {
+        expect(request.source_characters).toBeLessThanOrEqual(48000)
+        expect(request.key_checks).toMatchObject({ table_header: true, guide: true, terminology: true, limitation: true, exception: true,
+          table_rows: [true, true, true, true, true, true] })
+      }
+      const citedIssue = writes[0].issue_material.find((row: { issue_index: number }) => row.issue_index === 2)
+      expect(citedIssue).toBeDefined()
+      expect(citedIssue.source_versions.every((row: { url: string }) => row.url.endsWith('/source-10'))).toBe(true)
+      if (citedIssue.status === 'unlocated') expect(citedIssue.source_versions).toEqual([])
+      if (scenario.outcome === 'same') {
+        expect(result.report_versions).toHaveLength(1)
+        expect(result.report_selection?.preferred_report_sha256).toBe(parentHash)
+      } else {
+        expect(result.report_versions).toHaveLength(2)
+        const revised = result.report_versions!.find(version => version.report_sha256 !== parentHash)!
+        expect(revised.report_review_summary?.status).toBe('completed')
+        if (scenario.outcome === 'important') {
+          expect(result.report_selection?.preferred_report_sha256).toBe(parentHash)
+          expect(revised.report_review_summary?.issues?.[0].severity).toBe('important')
+          await expect(report.getByLabel('阅读报告版本')).toHaveValue(parentHash, { timeout: 20000 })
+          await report.getByLabel('阅读报告版本').selectOption(revised.report_sha256)
+          await expect(report).toContainText('重要审阅意见', { timeout: 20000 })
+        } else {
+          expect(result.report_selection?.preferred_report_sha256).toBe(revised.report_sha256)
+          expect(revised.report_review_summary?.issues).toEqual([])
+          // A successful promotion changes the server default while retaining
+          // the manuscript the reader selected before this explicit revision.
+          await expect(report.getByLabel('阅读报告版本')).toHaveValue(parentHash, { timeout: 20000 })
+          await report.getByLabel('阅读报告版本').selectOption(revised.report_sha256)
+          await expect(report.getByLabel('阅读报告版本')).toHaveValue(revised.report_sha256)
+          await expect(report).toContainText('本次审阅未发现明显问题', { timeout: 20000 })
+        }
+        await report.getByTestId('report-verification').locator('summary').click()
+        const limits = revised.report_review_summary?.material_limits?.items ?? []
+        if (limits.length) {
+          await expect(report.getByTestId('review-material-limits')).toBeVisible()
+          for (const item of limits)
+            await expect(report.getByTestId('review-material-limits').locator(`[data-material-ref="${item.ref}"]`)).toHaveAttribute('data-kind', item.kind)
+        }
+        if (limits.some(item => item.ref === 10 && item.kind === 'ambiguous_version')) {
+          await expect(report.getByTestId('review-material-limits')).toContainText('来源 [10]')
+          await expect(report.getByTestId('review-material-limits')).toContainText('版本')
+        }
+      }
+      observations.initial = { original, during, checkpointCoverage: checkpoints.research_coverage }
+      observations.revision = { result, before: beforeRead, after, actualInputs: inputs }
+      observations.readonly = { businessPosts: postsBeforeRead, modelAndSearchDelta: 0, exportContainsReasons: true }
+      await f.stop()
+      await f.start()
+      const replay = await f.post(recoveryPath, body)
+      expect(replay.ok()).toBe(true)
+      expect((await replay.json()).run_id).toBe(result.run_id)
+      expect(await f.counts()).toEqual(after)
+      const postsBeforeRestartRead = businessPosts.length
+      await page.reload()
+      await expect(report.getByTestId('coverage-first-reason')).toContainText(scenario.theme === 'tools' ? 'Meridian' : 'River Museum', { timeout: 20000 })
+      if (scenario.outcome !== 'same') {
+        const revised = result.report_versions!.find(version => version.report_sha256 !== parentHash)!
+        await report.getByLabel('阅读报告版本').selectOption(revised.report_sha256)
+        await expect(report.getByTestId('coverage-first-reason')).toContainText(scenario.theme === 'tools' ? 'Meridian' : 'River Museum')
+      }
+      expect((await read()).research_coverage).toEqual(coverage)
+      expect(await f.counts()).toEqual(after)
+      expect(businessPosts).toHaveLength(postsBeforeRestartRead)
+      observations.restarted = { receipt: await read(), calls: await f.counts() }
+      await page.screenshot({ path: info.outputPath(`gaps-${scenario.theme}-${scenario.outcome}-restarted.png`), animations: 'disabled' })
+    } finally {
+      await writeFile(info.outputPath('gaps-S-acceptance.json'), JSON.stringify(observations, null, 2))
+      await info.attach('gaps-S-acceptance', { contentType: 'application/json', body: JSON.stringify(observations, null, 2) })
+      await f.finish()
+    }
+  })
 }
 
 for (const name of ['H3', 'H4'] as const) {

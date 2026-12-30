@@ -1,0 +1,24 @@
+
+> atlas-workspace@0.1.0 test
+> playwright test tests/evidence-control-delivery.spec.ts:1148 tests/workflow-execution.spec.ts:752 --workers=1 --output=test-results/gaps-ui-readiness --reporter=list
+
+[WebServer] (node:37224) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (node:13092) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+[WebServer] (Use `node --trace-warnings ...` to show where the warning was created)
+[WebServer] (!) Your Vite config uses features that are unsupported by `configLoader: 'native'`, which is planned to become the default in a future major version of Vite:
+[WebServer]   - import "./tests/isolationProxy" without a file extension (vite.config.ts:4:32). Add the file extension
+[WebServer] Set `VITE_CONFIG_NATIVE_IGNORE_WARNING=true` to suppress this warning.
+
+Running 6 tests using 1 worker
+
+(node:49900) Warning: The 'NO_COLOR' env is ignored due to the 'FORCE_COLOR' env being set.
+(Use `node --trace-warnings ...` to show where the warning was created)
+  ok 1 tests\evidence-control-delivery.spec.ts:1148:3 › S3: unknown_version advice grants no targets or action while the valid manuscript stays readable (4.3s)
+  ok 2 tests\evidence-control-delivery.spec.ts:1148:3 › S3: wrong_report advice grants no targets or action while the valid manuscript stays readable (3.9s)
+  ok 3 tests\evidence-control-delivery.spec.ts:1148:3 › S3: invalid_id advice grants no targets or action while the valid manuscript stays readable (3.3s)
+  ok 4 tests\evidence-control-delivery.spec.ts:1148:3 › S3: overlap advice grants no targets or action while the valid manuscript stays readable (4.0s)
+  ok 5 tests\evidence-control-delivery.spec.ts:1148:3 › S3: invalid_action advice grants no targets or action while the valid manuscript stays readable (4.2s)
+  ok 6 tests\workflow-execution.spec.ts:752:1 › clarification replies keep the same thread and published revision (2.5s)
+
+  6 passed (25.7s)

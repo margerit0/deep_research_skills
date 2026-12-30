@@ -663,13 +663,13 @@ async def light_report_action(state, thread_id, parent, attempt, *, action):
         raise SubmissionConflict("report_revision_not_available")
     # Any source quotations repeated in the feedback also consume this request's
     # raw-text allowance. Reserving the whole feedback is conservative and safe.
-    feedback_size = sum(len(json.dumps(row, ensure_ascii=False)) for row in issues)
+    feedback = json.dumps(issues, ensure_ascii=False)
+    feedback_size = len(feedback)
     if feedback_size >= WRITER_LIMIT:
         report_state.update(stop_report_versions(report_state, "revision_context_unavailable"))
         return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
                                reviews, list(state.get("research_errors", [])))
     material = light_evidence_payload(report_state, candidate, issues=issues, limit=max(0, WRITER_LIMIT - feedback_size))
-    feedback = json.dumps(issues, ensure_ascii=False)
     messages = [
         SystemMessage(content=(
             "依据用户原始需求、同稿整体审阅意见和已有同版材料，重写一份完整报告。"
@@ -685,12 +685,24 @@ async def light_report_action(state, thread_id, parent, attempt, *, action):
         )),
     ]
     if not light_review_messages_fit(review_model, messages):
-        report_state.update(stop_report_versions(report_state, "revision_context_unavailable"))
-        return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
-                               reviews, list(state.get("research_errors", [])))
+        from deep_research.report_review import _light_input_capacity
+        capacity = _light_input_capacity(review_model, report_state)
+        current_limit = max(0, WRITER_LIMIT - feedback_size)
+        while capacity is not None and sum(len(message.content) for message in messages) > capacity and current_limit:
+            current_limit = max(0, current_limit - (sum(len(message.content) for message in messages) - capacity) - 256)
+            if current_limit:
+                material = light_evidence_payload(report_state, candidate, issues=issues, limit=current_limit)
+                prefix = messages[1].content.rsplit("\n\n同版材料：\n", 1)[0]
+                messages[1] = HumanMessage(content=prefix + "\n\n同版材料：\n" + json.dumps(material, ensure_ascii=False))
+        if not current_limit or not light_review_messages_fit(review_model, messages):
+            report_state.update(stop_report_versions(report_state, "revision_context_unavailable"))
+            return complete_report(report_state, candidate, {**owner, "report_writing_attempt_id": writer_id},
+                                   reviews, list(state.get("research_errors", [])))
     report_state["_writer_ranges"] = [{key: row[key] for key in ("url", "body_sha256", "start", "end")}
                                        for row in material.get("sources", [])]
     report_state["_light_revision_issues"] = issues
+    report_state["_light_revision_issue_report"] = candidate
+    report_state["_light_revision_issue_source_refs"] = deepcopy(material["source_refs"])
     async def review_new(report, attempt_id):
         if report == candidate:
             report_state.update(stop_report_versions(report_state, "unchanged_report"))

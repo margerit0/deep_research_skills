@@ -10,6 +10,8 @@
 
 每稿的独立 `report_review_summary` 为 `{version:2,status,report_sha256,writing_attempt_id,review_attempt_id,issues?,reason?}`，可出现在该稿及其 `review` 中。`status` 为 `pending | running | completed | unavailable`；完整结果必须有合法 `issues` 列表和同稿非空身份。每项包含 `category: coverage | fact | logic | citation | quality`、`severity: important | general | suggestion`、`problem`、`suggestion`、可选章节或整稿 `location` 与合法 `source_refs`。缺少可选位置可降级为整稿提示，来源编号按本稿来源关系解释，不按材料目录顺序猜测。
 
+合法摘要可附 `material_limits: {version:1,items:[{ref,kind}]}`。`ref` 必须是该稿中存在的正整数引用编号；`kind` 仅为 `partial`（完整条件未展示）、`not_shown`（已存但本次未展示）、`no_body`（未取得可核对正文）或 `ambiguous_version`（本稿采用版本无法确认）。该扩展只说明这次审阅实际看到的材料，随所选稿和审阅身份恢复，不增加研究缺口或审阅意见数量，不清除重要问题、不改变默认稿或恢复授权。歧义项不提供精确原文跳转；未知扩展版本忽略扩展，坏项逐项丢弃。服务端与浏览器均按研究、稿件摘要及写作、审阅身份重新校验，不公开内部 `_light_material`、原文、区间或旧意见选材回执。
+
 只有合法的完成态空列表表示本次审阅未发现明显问题。缺列表、截断、损坏或跨稿归属为不可用，不显示零问题。独立摘要优先于旧意见，损坏时不能回退借用旧结果。可信旧 `review_strategy: light` 的 `light_issues` 仍可读取；没有真实独立审阅身份时不包装成独立摘要、不补造尝试。轻量记录中的旧 `passed=true`、`verification_summary`、`verification_passed` 保留原因、正式正文字段及空的 `revision_advice` 均不能表示严格通过、发布或授予操作权。原严格稿保留其原有证明和发布含义。
 
 ### 读者协商与报告操作
@@ -71,6 +73,41 @@
 检查点与受理回执可附只读 `research_coverage: {version:1,details_version:1,complete,source_count,directions,required_pages_missing}`，可选 `research_id` 必须属于当前研究。每个方向含 `id`、`text`、`status: pending | limited | confirmed`、`confirmed`、`object_ids`、`dimensions`、`source_urls`、`gaps` 与 `conflicts`。`pending` 表示必要判断尚未完成，已取得来源不归零；`limited` 表示已知缺口或冲突，`confirmed` 表示该方向经后端确认。来源数量、方向覆盖、执行错误和当前稿核验相互独立，单稿核验通过不能消除研究限制。
 
 上述字段只提供公开投影。浏览器保存方向身份、必要维度、合法来源链接与安全缺口说明，丢弃 `observations`、`judgments`、原始 `reason`、原文支持、模型提示和用户补答等未声明字段。未知版本、状态矛盾、重复方向或非法链接不用于确认覆盖；可验证正文与原有恢复边界继续保留。真正缺省新增字段的旧回执沿用原读取方式，不强制重新核验或修改历史数据。
+
+`research_coverage` 保持上述协议版本，可附 `settled_round` 和 `observation_count` 两项非负整数水位，以及 `explanation: {version:1,items,omitted_count?}`。水位仅在同研究中用于防止旧快照覆盖后到的可信消解记录；不能据此增加执行许可。明细每项为以下受控字段：
+
+| 字段 | 允许值与归属 |
+| --- | --- |
+| `direction_id`、`dimension` | 该研究实际受理的方向及其必要维度 |
+| `object_id?`、`object_label?` | 方向适用的已确认对象及展示名；方向级事项不强绑对象 |
+| `kind` | `pending`、`missing_condition`、`scope_difference`、`conflicting_evidence`、`required_page_missing`、`required_page_partial`、`task_incomplete`、`budget_limited`、`detail_unavailable` |
+| `focus?` | `native_capability`、`integration_capability`、`applicable_version`、`necessary_condition`、`comparable_benchmark`、`time_scope`、`region_scope` |
+| `subject?` | `subagent`、`parallel_workspace`、`orchestration`、`benchmark`、`group_booking`、`opening_hours`、`holiday_hours`、`fees`、`accessibility`；只有本轮可回查材料或受理子项支持时保留 |
+| `budget?` | 仅真实 `budget_limited` 原因可有 `query`、`summary` 或 `supervisor` |
+| `evidence` | 至多四个 `{role,url}`，仅当前原因可核实的相关公开 HTTP(S) 来源；可为空 |
+
+材料角色仅为 `capability_table`、`integration_guide`、`native_feature_list`、`official_document`、`comparison`、`required_page`、`terms`、`schedule` 或 `quote`。方向可附可信 `object_labels` 及 `object_source_urls` 供重复公开与前端按对象核对。普通相关来源不能冒充指定必读页，定位页不能升级为必读要求。凭据、敏感参数、内部地址、跨对象链接及任意模型理由不进入明细。下面仅为脱敏字段示例：
+
+```json
+{
+  "version": 1,
+  "items": [{
+    "direction_id": "direction-comparison",
+    "object_id": "object-b",
+    "object_label": "工具乙",
+    "dimension": "代理编排",
+    "kind": "scope_difference",
+    "focus": "native_capability",
+    "subject": "subagent",
+    "evidence": [
+      {"role": "capability_table", "url": "https://research.example.invalid/table"},
+      {"role": "integration_guide", "url": "https://research.example.invalid/guide"}
+    ]
+  }]
+}
+```
+
+覆盖结算、父图写入及受理 GET 都按允许字段重建，重复公开保持状态与可信明细一致。单纯 `pending` 不并入 `gaps` 或转为 `limited`。按对象、方向、必要事项与依据合并独立原因，派生的通用提示不重复计数；每次至多 256 条，超出保留准确 `omitted_count` 并说明明细有省略。未知扩展版本只忽略扩展，坏项隔离，既有顶层版本非法仍按原规则拒绝。旧记录只有方向与大类时坦诚说明未保存具体功能或来源，不从新稿意见倒造旧研究原因。工作台从同一受控数据生成摘要、影响、核对建议和独立导出提示，查看、刷新、切稿、复制、下载均不提交业务 POST。
 
 检查点及回执可附 `report_versions` 和 `report_selection`。托管检查点保存正文事件的身份引用；回执只读校验已有完整正文后展开 `text`，避免每次检查点重复嵌入各版报告。公开版本含 `report_sha256/version_id`、父稿摘要、研究/运行/提交/受理/写作身份、`complete:true`、该稿最新 `review` 和可选 `revision_progress`。工作台逐份核对归属、完整正文及 SHA-256；错误或残稿不开放报告阅读与导出。存档暂不可读或回执版本列表为空时，保留同研究已有的可验证本地完整稿；同稿新审核覆盖旧结果，保留正文不增加操作许可。运行中可回看已确认版本，操作许可仍以当前终态回执为准；版本读回不产生新执行。
 
@@ -661,6 +698,14 @@ npm.cmd test -- tests/submission-api.spec.ts --workers=1 --grep '需要验证的
 替身模型 / 工具调用计数先同步提交 SQLite。测试在指定受理 / 模型 / 工具内部立即强制退出，不等待十秒后台刷盘。`native-evidence.json` 记录直连及实际代理的身份核对、替身计数、实例变化和真实外发零值；意外被阻断的连接也使正例失败，不能把缺少替身的路径记作通过。失败目录保留供复核，结束只释放本次创建的进程，浏览器历史由新上下文隔离。
 
 旧 `report native:` 兼容组明确使用未协商报告策略 2 的旧读者和原无预算配置，保留原断言；新版 H3/H4 使用新策略及标准预算独立验收。旧完整生成流若在进程终止前已连续保存正文片段，服务端在受理合法恢复、确认原生运行已中断和精确归属后，将未完成的旧发送结算为 `interrupted_report_stream`，保留已发送次数及未知用量。没有收到正文、存在完整稿、归属或存档不可信以及策略 2 的发送均不走该旧协议对账，不重发未知请求。
+
+研究原因与引用分配的 S 串联组使用同一 1B 专用隔离环境，模型、搜索和页面均为可计数的本地替身。从浏览器确认新范围开始，经真实研究图结算、父图检查点及 GET 二次公开，再显式修订一次、切稿、导出及重启回读。它包含重要意见保留父稿、合格无重要问题稿提升以及同稿零复查三个对照，分别使用软件与场馆主题；不在浏览器预填最终原因或报告权限。保持上方环境变量，在仓库根目录执行：
+
+```powershell
+npm.cmd --prefix frontend test -- tests/submission-api.spec.ts --workers=1 --grep gaps --output=test-results/gaps-native --reporter=list
+```
+
+用例每次创建自己的临时库并核对直连与真实代理身份，结束只停止自己创建的进程。`gaps-S-acceptance` 与 `native-evidence.json` 留存实际模型消息摘要、原文关键片段断言、材料区间和身份、调用计数、两次公开结果及真实外发零值。读取操作不新增模型、搜索或业务 POST；测试框架的重放请求单独标记，不混作用户只读操作。完整证据、界面截图及合成数据与历史统计的差异见本变更验收记录。
 
 8 项覆盖：响应丢失及完成 turn 重复请求 / 并发冲突；原生创建前与创建后但确认前退出；澄清、简报、写作中退出并从检查点继续；研究工具中退出与服务端会话丢失；恢复受理中再次退出。写作用例同时通过 Chrome 点击恢复、丢失恢复响应、刷新和窄屏截图。每项结束停止自己的进程，`native-evidence.json` 保存进程身份与调用数，原生 run 列表另在断言中核对。用例中的直接完整首问加一次恢复为 **2 个 run**，不要与“先澄清一次再回答”的普通两次提交混为一谈。
 
