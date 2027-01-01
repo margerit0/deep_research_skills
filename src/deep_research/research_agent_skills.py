@@ -275,6 +275,8 @@ def llm_call(state: ResearcherState):
                         from deep_research.model_transport import tool_correction_failure
                         if not tool_correction_failure(exc):
                             raise
+                        from deep_research.agent_tool_calls import record_correction_failure
+                        record_correction_failure(batch)
                         stop = True
                 elif batch.needs_correction:
                     stop = True

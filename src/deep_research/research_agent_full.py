@@ -73,6 +73,7 @@ from deep_research.research_requirements import (
 from deep_research.utils import get_today_str
 from deep_research import scoping_service
 from deep_research.scoping_contract import Proposal
+from deep_research.research_questions import question_display
 from deep_research.scoping_events import ScopingEvents
 from deep_research.submission_journal import atlas_run_config
 from deep_research.workflow_contract import (
@@ -186,9 +187,14 @@ def prepare_research(state: AgentState) -> Command:
     if not same_research:
         if state.get("scoping"):
             update["scoping"] = None
-        update["scoping_question_map"] = None
+        if not state.get("workflow_binding"):
+            update["scoping_question_map"] = None
+            update["scoping_display"] = None
         # Prior studies remain in frontend history, not in the next scoping prompt.
         update["messages"] = Overwrite([humans[-1]])
+    if state.get("workflow_binding"):
+        update.pop("question_results", None)
+        update.pop("research_stop_reason", None)
     return Command(goto="clarify_with_user", update=update)
 
 
@@ -206,6 +212,8 @@ async def clarify_with_user(state: AgentState) -> Command:
                     validate_question_map(state["scoping_question_map"], proposal)
                 proposal.confirmed_scope = proposal.snapshot(operation.selection, state["active_turn_id"])
                 proposal.status = "confirmed"
+                if (state.get("scoping_question_map") or {}).get("version") == 2:
+                    proposal.draft = operation.selection
                 return Command(goto="write_research_brief", update={
                     "scoping": proposal.model_dump(), "research_phase": "brief",
                     "messages": [AIMessage(content="研究范围已确认，正在生成研究简报。")],
@@ -218,6 +226,7 @@ async def clarify_with_user(state: AgentState) -> Command:
             return Command(goto=END, update={
                 "scoping": proposal.model_dump(), "research_phase": "clarify",
                 "scoping_question_map": proposal._question_map,
+                "scoping_display": question_display(proposal._question_map, proposal),
                 "research_status": "awaiting_input",
                 "messages": [AIMessage(content="请核对研究对象和方向。" if proposal.status == "ready"
                                        else "研究范围尚需补充。")],
@@ -358,6 +367,9 @@ async def supervisor_subgraph(state: AgentState) -> Command:
         "research_coverage": public_coverage(result.get("research_coverage", {}),
                                              research_id=state.get("active_research_id")),
     }
+    if state.get("workflow_binding"):
+        update.pop("question_results", None)
+        update.pop("research_stop_reason", None)
     if update["supervisor_status"] in {"awaiting_input", "awaiting_settlement", "receipt_unknown"}:
         # Preserve the input used to reconstruct the supervisor's saved rounds.
         del update["supervisor_messages"]
@@ -1331,29 +1343,31 @@ def complete_report(state, report, report_identity, reviews, errors):
     restricted = isinstance(coverage, dict) and coverage.get("complete") is False
     if policy_for(state):
         restricted = not isinstance(coverage, dict) or coverage.get("version") != 1 or coverage.get("complete") is not True
-    if ((state.get("effective_config") or {}).get("report_policy_version") == 2 and
-            state.get("research_stop_reason") in {"tool_decision_unavailable", "supervisor_decision_not_saved"}
-            and isinstance(coverage, dict)):
-        restricted = bool(coverage.get("required_pages_missing") or any(
-            row.get("gaps") or row.get("conflicts") or row.get("status") == "limited"
-            for row in coverage.get("directions", [])))
     if restricted and supervisor == "completed":
         supervisor = "partial"
     light = report_operation_policy(state) == 2
+    outcome = None
+    if light and not state.get("workflow_binding"):
+        from deep_research.research_outcome import assess_light_research
+        outcome = assess_light_research(coverage=coverage, records=state.get("task_records", []), errors=errors,
+            has_materials=bool(any(is_research_note(note) for note in state.get("notes", [])) or has_compression_fallback(state)),
+            coverage_required=bool(policy_for(state)), expected_ids=[row["id"] for row in confirmed_directions(state)],
+            owner=state.get("active_research_id") or state.get("research_id"), report_complete=bool(report.strip()))
+        supervisor, errors = outcome["supervisor_status"], outcome["research_errors"]
     return {
         "final_report": "" if light else report,
         "report_reviews": reviews,
         **report_version_state(state),
         **report_identity,
         "report_research_id": "" if light else state.get("active_research_id", ""),
-        "research_status": "partial"
+        "research_status": outcome["research_status"] if outcome else "partial"
         if errors or supervisor != "completed"
         else "succeeded",
         # Published workflows own this field at the supervisor node. Keep its
         # historical outcome there and expose the verified resolution in reviews.
         **({"supervisor_status": supervisor}
            if supervisor != state.get("supervisor_status") and not state.get("workflow_binding") else {}),
-        "research_phase": "complete",
+        "research_phase": outcome["research_phase"] if outcome else "complete",
         "research_errors": errors,
         "messages": [] if light else [AIMessage(content=report, name="final_report")],
     }

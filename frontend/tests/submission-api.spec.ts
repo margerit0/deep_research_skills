@@ -74,7 +74,7 @@ async function fixture(
   scope = false,
   stabilize?: 'H3' | 'H4',
   gaps?: 'tools' | 'venues',
-  toolCalls?: 'T26' | 'T32' | 'S13' | 'questions-one-group' | 'questions-three-groups',
+  toolCalls?: 'T26' | 'T32' | 'S13' | 'questions-one-group' | 'questions-three-groups' | 'comparison-directions',
 ) {
   const root = resolve('..')
   const port = Number(process.env.ATLAS_SUBMISSION_PORT ?? 2027)
@@ -481,6 +481,159 @@ test('question plans native: equivalent groups preserve actual targets, citation
   }
   expect(traces[1]).toEqual(traces[0])
   expect(observations[1].counts).toEqual(observations[0].counts)
+})
+
+test('comparison directions native: selection, side evidence, necessary followup, revision and restart', async ({ page }, info) => {
+  test.setTimeout(300000)
+  const f = await fixture(page.request, info, false, false, false, false, undefined, true, undefined, undefined, 'comparison-directions')
+  const posts: BrowserRequest[] = []
+  const capture = (request: BrowserRequest) => {
+    if (request.method() === 'POST' && /\/(submissions|recoveries|runs)(\/|$)/.test(new URL(request.url()).pathname)) posts.push(request)
+  }
+  page.on('request', capture)
+  try {
+    await f.pause('comparison-review')
+    await page.goto('/')
+    await page.evaluate(() => localStorage.clear())
+    await page.reload()
+    await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('对比 Claude Code 和 Orca的区别')
+    await page.getByRole('button', { name: '发送消息', exact: true }).click()
+    const card = page.getByRole('region', { name: '研究范围提案' })
+    await expect(card.getByRole('button', { name: '确认并开始研究' })).toBeEnabled({ timeout: 45000 })
+    await expect(card.getByRole('checkbox')).toHaveCount(6)
+    await expect(card.getByRole('checkbox', { name: '使用成本与授权', exact: true })).toBeChecked()
+    await expect(card.getByRole('checkbox', { name: '安全与权限', exact: true })).not.toBeChecked()
+    const original = await card.getByRole('checkbox').evaluateAll(inputs => inputs.map(input => ({
+      id: input.getAttribute('data-question-id'), checked: (input as HTMLInputElement).checked })))
+    await card.screenshot({ path: info.outputPath('comparison-proposal-original.png') })
+    await card.getByRole('checkbox', { name: '使用成本与授权', exact: true }).uncheck()
+    await card.getByRole('checkbox', { name: '安全与权限', exact: true }).check()
+    await expect(card).toContainText('已选 5 项')
+    const selected = await card.getByRole('checkbox').evaluateAll(inputs => inputs.map(input => ({
+      id: input.getAttribute('data-question-id'), checked: (input as HTMLInputElement).checked })))
+    const beforeConfirm = await f.counts()
+    expect(beforeConfirm).toMatchObject({ 'scope-model': 2, 'scope-search': 1 })
+    expect(beforeConfirm.supervisor ?? 0).toBe(0)
+    expect(posts).toHaveLength(1)
+    await page.reload()
+    await expect(card.getByRole('checkbox', { name: '安全与权限', exact: true })).toBeChecked({ timeout: 20000 })
+    await expect(card.getByRole('checkbox', { name: '使用成本与授权', exact: true })).not.toBeChecked()
+    expect(await f.counts()).toEqual(beforeConfirm)
+    await card.screenshot({ path: info.outputPath('comparison-proposal-selected.png') })
+    const confirming = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/submissions/'))
+    await card.getByRole('button', { name: '确认并开始研究' }).click()
+    const sent = await confirming
+    await assertBrowserSubmissionAccepted(sent)
+    expect(sent.postDataJSON().scope.selection.direction_ids.sort()).toEqual(selected.filter(row => row.checked).map(row => row.id).sort())
+    const path = new URL(sent.url()).pathname.replace(/^\/api/, '')
+    await f.entered('comparison-review', 60000)
+    const delivered = await (await f.get(`${path}?report_policy_version=2`)).json()
+    expect(delivered.report_versions).toHaveLength(1)
+    expect(delivered.report_versions[0].complete).toBe(true)
+    const report = page.getByTestId('live-report').last()
+    await expect(report).toContainText('报告已生成', { timeout: 20000 })
+    await f.release('comparison-review')
+    await f.completed(path)
+    const final: SubmissionReceipt = await (await f.get(`${path}?report_policy_version=2`)).json()
+    const state = (await (await f.get(`/threads/${final.thread_id}/state`)).json()).values
+    await writeFile(info.outputPath('comparison-current-state.json'), JSON.stringify({ final, state }, null, 2))
+    const scope = state.research_constraints.accepted_scope
+    expect(scope.question_policy_version).toBe(2)
+    expect(scope.questions.map((row: any) => row.id).sort()).toEqual(selected.filter(row => row.checked).map(row => row.id).sort())
+    expect(scope.unselected_questions.map((row: any) => row.title)).toEqual(['使用成本与授权'])
+    expect(state).toMatchObject({ research_status: 'succeeded', research_phase: 'complete', supervisor_status: 'completed', research_iterations: 3 })
+    expect(state.research_coverage.complete).toBe(true)
+    expect(state.research_coverage.directions.every((row: any) => row.confirmed && !row.gaps.length && !row.conflicts.length)).toBe(true)
+    const inspectionPath = `/atlas-comparison/inspection?thread_id=${final.thread_id}&research_id=${final.research_id}`
+    const inspect = await (await f.get(inspectionPath)).json()
+    expect(inspect.tasks).toHaveLength(4)
+    expect(inspect.rounds).toHaveLength(3)
+    const resolved = inspect.rounds[2].decision.tool_calls[0].args.coverage.flatMap((row: any) => row.resolves)
+    expect(resolved).toHaveLength(1)
+    const workers = inspect.inputs.filter((row: any) => row.kind === 'researcher')
+    const queries = inspect.inputs.filter((row: any) => row.kind === 'query')
+    expect(workers).toHaveLength(4)
+    expect(queries).toHaveLength(4)
+    const cancelled = original.find(row => row.checked && !selected.find(item => item.id === row.id)?.checked)!.id
+    for (const task of inspect.tasks) {
+      const worker = workers.find((row: any) => row.task_id === task.id)
+      const query = queries.find((row: any) => row.task_id === task.id)
+      expect(task.status).toBe('completed')
+      expect(task.topic).toBe(task.plan.objective)
+      expect(worker.objective).toBe(task.plan.objective)
+      expect(worker.messages.find((row: any) => row.type === 'human').content).toBe(task.plan.objective)
+      expect(query.query).toBe(task.plan.objective)
+      expect(task.plan.question_ids).not.toContain(cancelled)
+      expect(task.plan.objective).not.toMatch(/使用成本与授权|仅使用以下已确认来源/)
+      expect(task.result.sources.map((source: any) => source.url)).toEqual(query.sources)
+      expect(task.result.source_evidence.some((source: any) => source.text === query.body)).toBe(true)
+    }
+    expect(inspect.tasks[0].plan.delegation.object_ids).toEqual(['claude'])
+    expect(inspect.tasks[0].plan.context_object_ids).toEqual(['orca'])
+    expect(inspect.tasks[1].plan.delegation.object_ids).toEqual(['orca'])
+    expect(inspect.tasks[1].plan.source_instruction_removed).toBe(true)
+    expect(inspect.tasks[2].plan.delegation.object_ids).toEqual(['claude', 'orca'])
+    expect(inspect.tasks[3].plan.delegation.gap_id).toBe(resolved[0])
+    expect(state.source_evidence.some((source: any) => source.url === 'https://claude.example.org/docs/native' && source.text.includes('does not automatically isolate the workspace'))).toBe(true)
+    expect(state.source_evidence.some((source: any) => source.url === 'https://orca.example.org/docs/orchestration' && source.text.includes('supported agents'))).toBe(true)
+    const initial = final.report_versions![0]
+    expect(initial.report_review_summary).toMatchObject({ status: 'completed', report_sha256: initial.report_sha256 })
+    expect(initial.report_review_summary!.issues!.filter((issue: any) => issue.severity === 'important')).toHaveLength(1)
+    expect(initial.report_review_summary!.issues!.filter((issue: any) => issue.severity === 'general')).toHaveLength(3)
+    for (const question of scope.questions) expect(initial.text).toContain(question.text)
+    expect(initial.text).not.toContain('使用成本与授权')
+    expect(posts).toHaveLength(2)
+    const beforeRevision = await f.counts()
+    expect(beforeRevision).toMatchObject({ supervisor: 3, researcher: 8, compression: 4, search: 4, writer: 1, 'light-review': 1 })
+    expect(final.recovery).toMatchObject({ allowed: true, report_action: 'revise_report' })
+    await expect(page.getByRole('button', { name: '修订报告', exact: true })).toBeEnabled({ timeout: 20000 })
+    await f.pause('comparison-revised-review')
+    const revising = page.waitForRequest(request => request.method() === 'POST' && request.url().includes('/recoveries/'))
+    await page.getByRole('button', { name: '修订报告', exact: true }).click()
+    const revision = await revising
+    const revisionResponse = await revision.response()
+    expect(revisionResponse?.ok()).toBe(true)
+    expect((await revisionResponse!.json()).attempts.at(-1).kind).toBe('review')
+    expect(revision.postDataJSON()).toMatchObject({ report_sha256: initial.report_sha256, report_action: 'revise_report', report_policy_version: 2 })
+    await f.entered('comparison-revised-review', 60000)
+    await f.release('comparison-revised-review')
+    await f.completed(path)
+    const revised: SubmissionReceipt = await (await f.get(`${path}?report_policy_version=2`)).json()
+    expect(revised.report_versions).toHaveLength(2)
+    const child = revised.report_versions!.find(version => version.report_sha256 !== initial.report_sha256)!
+    expect(child.parent_report_sha256).toBe(initial.report_sha256)
+    expect(child.text).toContain('并行协作不自动隔离工作区')
+    expect(child.report_review_summary).toMatchObject({ status: 'completed', report_sha256: child.report_sha256 })
+    expect(child.report_review_summary!.issues).toHaveLength(6)
+    expect(child.report_review_summary!.issues!.every((issue: any) => issue.severity === 'suggestion')).toBe(true)
+    const revisedState = (await (await f.get(`/threads/${final.thread_id}/state`)).json()).values
+    const revisedInspection = await (await f.get(inspectionPath)).json()
+    const persistedChild = revisedInspection.deliveries.flatMap((row: any) => row.report_versions)
+      .find((version: any) => version.report_sha256 === child.report_sha256)
+    expect(persistedChild.required_direction_ids.sort()).toEqual(scope.questions.map((row: any) => row.id).sort())
+    expect(revisedState).toMatchObject({ research_status: 'succeeded', research_phase: 'complete' })
+    expect(revisedState.research_constraints.accepted_scope).toEqual(scope)
+    const after = await f.counts()
+    expect(after).toEqual({ ...beforeRevision, writer: 2, 'light-review': 2,
+      'native-created': beforeRevision['native-created'] + 1 })
+    expect(posts).toHaveLength(3)
+    const beforeRead = { versions: revised.report_versions, scope, runs: await f.runs(final.thread_id), counts: after, posts: posts.length }
+    await page.reload()
+    await expect(report).toContainText('报告已生成', { timeout: 20000 })
+    expect(await f.counts()).toEqual(after)
+    await f.stop()
+    await f.start()
+    const reread = await f.completed(path)
+    expect(reread.report_versions).toEqual(beforeRead.versions)
+    expect(await f.counts()).toEqual(after)
+    expect(await f.runs(final.thread_id)).toEqual(beforeRead.runs)
+    expect(posts).toHaveLength(beforeRead.posts)
+    await writeFile(info.outputPath('comparison-native-observations.json'), JSON.stringify({ original, selected, delivered, final, revised, scope,
+      inspection: inspect, counters: after, realExternalRequests: 0, actualRevisionRequests: 1 }, null, 2))
+  } finally {
+    page.off('request', capture)
+    await f.finish()
+  }
 })
 
 for (const scenario of ['T26', 'T32', 'S13'] as const) {

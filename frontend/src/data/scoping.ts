@@ -88,6 +88,30 @@ export const proposalSchema = z
   )
 export type Proposal = z.infer<typeof proposalSchema>
 
+export const proposalDisplaySchema = z.strictObject({
+  version: z.literal(1),
+  research_id: identity,
+  proposal_turn_id: identity,
+  questions: z.array(z.strictObject({
+    id, title: text, text,
+    origin: z.enum(['explicit', 'recommended', 'optional']),
+    default_checked: z.boolean(),
+    object_ids: z.array(id).max(16).refine(unique),
+    conditions: z.array(z.strictObject({ text, object_ids: z.array(id).max(16).refine(unique) })).max(32),
+  })).max(32),
+}).refine((value) => unique(value.questions.map((q) => q.id)))
+export type ProposalDisplay = z.infer<typeof proposalDisplaySchema>
+
+export function displayFor(proposal: Proposal, display?: ProposalDisplay | null) {
+  if (!display || display.research_id !== proposal.research_id ||
+      display.proposal_turn_id !== proposal.proposal_turn_id ||
+      display.questions.length !== proposal.directions.length ||
+      display.questions.some((q, index) => q.id !== proposal.directions[index]?.id ||
+        q.title !== proposal.directions[index]?.title ||
+        q.object_ids.some((id) => !proposal.objects.some((o) => o.selected === id)))) return undefined
+  return display
+}
+
 export function proposalGenerationFailed(turn?: LiveTurn) {
   if (turn?.proposal?.status !== 'needs_input') return false
   const log = turn.scopeLogs?.find((item) => item.runId === turn.runId)

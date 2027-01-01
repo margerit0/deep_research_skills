@@ -612,3 +612,99 @@ def test_t35_t36_merged_proposal_keeps_three_actual_worker_objectives(monkeypatc
 
 async def _execute_counterexample(supervisor, state, calls, tasks):
     return await asyncio.gather(*(supervisor.execute_research(state, call, tasks) for call in calls))
+
+
+@pytest.mark.parametrize("urls", ["both", "domain", "path", "none"])
+def test_t41_locators_do_not_change_single_side_target_or_plan(urls):
+    from deep_research.research_plan import build_plan, verify_plan
+    from tests.comparison_direction_fixtures import LOCATORS, comparison_state, side_call
+    state = comparison_state(origin=True)
+    values = {"both": LOCATORS, "domain": LOCATORS[:1], "path": LOCATORS[1:], "none": []}[urls]
+    call, plan = build_plan(state, side_call(state, urls=values))
+    assert call is not None and plan["version"] == 2
+    assert plan["delegation"]["object_ids"] == ["claude"] and plan["context_object_ids"] == ["orca"]
+    assert plan["objective"] == "核对 Claude Code 的原生编码能力"
+    assert verify_plan(state, plan, call) is None
+
+
+@pytest.mark.parametrize("problem", ["peer", "mixed", "cancelled", "cross_question"])
+def test_t43_valid_id_does_not_authorize_independent_or_cross_question_goals(problem):
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.multi_agent_supervisor import admitted_delegations
+    from tests.comparison_direction_fixtures import comparison_proposal, side_call
+    from tests.question_plan_fixtures import confirm
+    p = comparison_proposal(origin=True)
+    state, _ = confirm(p, direction_ids=[p.directions[0].id, p.directions[1].id])
+    call = side_call(state)
+    if problem == "peer":
+        call["args"]["research_topic"] = "独立研究 Orca 的另一个功能"
+    elif problem == "mixed":
+        call["args"]["research_topic"] = "核对 Claude Code 在 Orca 中的能力，并独立研究 Orca 的另一个功能"
+    elif problem == "cancelled":
+        call["args"]["research_topic"] = "独立研究使用成本与授权"
+    else:
+        scope = deepcopy(state["research_constraints"]["accepted_scope"])
+        scope["questions"][1]["object_ids"] = ["orca"]
+        from deep_research.research_questions import question_directions, scope_digest
+        scope["directions"] = question_directions(scope["questions"])
+        scope["scope_sha256"] = scope_digest(scope)
+        state["research_constraints"]["accepted_scope"] = scope
+        call["args"]["question_ids"] = [q["id"] for q in scope["questions"]]
+    _, admitted, rejected = admitted_delegations(state, ToolBatch([call]), 1, None)
+    assert not admitted and len(rejected) == 1
+    assert rejected[0]["reason"] in {"independent_context_goal", "unselected_goal", "question_object_mismatch"}
+
+
+def test_t42_three_complementary_targets_reach_actual_worker_queries(monkeypatch, tmp_path):
+    from deep_research import multi_agent_supervisor as supervisor, research_agent_skills as worker, utils
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.research_tasks import ResearchTasks
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope
+    from tests.comparison_direction_fixtures import comparison_state
+    state = comparison_state(origin=True)
+    scope = state["research_constraints"]["accepted_scope"]
+    purposes = [("claude", "核对 Claude Code 在 Orca 中使用时的原生编码能力"),
+                ("orca", "核对 Orca 如何调度 Claude Code"),
+                (None, "比较 Claude Code 与 Orca 的协作差异")]
+    calls = [{"id": f"comparison-{i}", "name": "ConductResearch", "args": {
+        "research_topic": topic, "question_ids": [scope["questions"][i]["id"]],
+        "object_ids": [side] if side else ["claude", "orca"]}} for i, (side, topic) in enumerate(purposes)]
+    received, queries = [], []
+    def decide(messages):
+        if any(isinstance(m, ToolMessage) and m.name == "tavily_search" for m in messages):
+            return AIMessage(content="已取得当前任务材料，结束。")
+        topic = next(m.content for m in messages if isinstance(m, HumanMessage))
+        return AIMessage(content="", tool_calls=[{"id": "query", "name": "tavily_search", "args": {"query": topic}}])
+    def search(names, **kwargs):
+        from deep_research.research_budget import dispatch_query
+        import hashlib
+        dispatch_query()
+        queries.extend(names)
+        return [{"results": [{"title": names[0], "url": "https://docs.example.org/" + hashlib.sha256(names[0].encode()).hexdigest()[:12],
+                               "content": names[0] + "。本页只支持当前任务的必要条件。"}]}]
+    async def investigate(inputs):
+        received.append(inputs)
+        return await worker.researcher_agent_skills.ainvoke(inputs)
+    monkeypatch.setattr(worker, "model_with_tools", SimpleNamespace(invoke=decide))
+    monkeypatch.setattr(worker, "compress_model", SimpleNamespace(invoke=lambda _: AIMessage(content="当前任务材料已保存 [1]。")))
+    monkeypatch.setattr(utils, "tavily_search_multiple", search)
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=investigate))
+    journal = SubmissionJournal(tmp_path / "comparison-targets.sqlite3")
+    record = journal.reserve("thread", state["turn_id"], {"research_id": state["research_id"], "text": "合成比较确认"})
+    tasks = ResearchTasks(journal, "thread", record, state)
+    with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id=record["attempts"][-1]["run_id"]):
+        batch, admitted, rejected = supervisor.admitted_delegations(state, ToolBatch(calls), 1, tasks)
+        assert not rejected and len(admitted) == 3
+        tasks.save_decision(1, AIMessage(content="", tool_calls=batch.calls, response_metadata={"atlas_task_plans": batch.plans}), admitted)
+        results = asyncio.run(_execute_counterexample(supervisor, state, admitted, tasks))
+    assert [status for status, _ in results] == ["completed"] * 3
+    assert set(queries) == {topic for _, topic in purposes} and len(received) == 3
+    for inputs in received:
+        plan = inputs["budget_context"]["execution_plan"]
+        assert inputs["research_topic"] == plan["objective"]
+        assert inputs["budget_context"]["object_ids"] == plan["delegation"]["object_ids"]
+    combined = {"id": "merged", "name": "ConductResearch", "args": {"research_topic": "比较 Claude Code 与 Orca 的定位和协作方式",
+                "question_ids": [q["id"] for q in scope["questions"][:3]], "object_ids": ["claude", "orca"]}}
+    _, admitted, rejected = supervisor.admitted_delegations(state, ToolBatch([combined]), 1, None)
+    assert len(admitted) == 1 and not rejected

@@ -911,6 +911,15 @@ def mark_usage_dispatched():
 
 def _http_dispatch(request):
     current = _request.get()
+    from deep_research.tool_calls_live import comparison_selected
+    if comparison_selected() and (current is None or not current.id):
+        from deep_research.run_configuration import ConfigurationError
+        raise ConfigurationError("comparison_live_unmetered_dispatch_forbidden")
+    if current and current.dispatched:
+        from deep_research.tool_calls_live import comparison_selected
+        if comparison_selected():
+            from deep_research.run_configuration import ConfigurationError
+            raise ConfigurationError("comparison_live_unmetered_retry_forbidden")
     if current and not current.dispatched:
         from deep_research.tool_calls_live import audit_dispatch
         audit_dispatch(current, request)

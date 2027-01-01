@@ -397,6 +397,54 @@ test('scoping outbox reuses the saved start across a lost response and reload', 
   expect(f.posts[0].body).toMatchObject({ scope: { action: 'start', version: 1 } })
 })
 
+for (const width of [1280, 360]) {
+  test(`comparison directions: exact selection, readable origins and reload at ${width}px`, async ({ page }, info) => {
+    const f = await managedBackend(page)
+    f.config.scoping_proposal_version = 1
+    f.config.scoping_display_version = 1
+    await page.setViewportSize({ width, height: 962 })
+    await send(page)
+    await expect.poll(() => f.posts.length).toBe(1)
+    const initial = await research(page)
+    const turn = initial.turns[0].id
+    const titles = ['产品定位与关系', '原生能力与使用方式', '并行协作与隔离', '使用成本与授权', '适用场景', '安全与权限']
+    const proposal = { version: 1 as const, research_id: initial.id, proposal_turn_id: turn,
+      status: 'ready' as const, objects: [], sources: [],
+      directions: titles.map((title, i) => ({ id: `q-${i}`, title, checked: i < 5 })) }
+    const display = { version: 1 as const, research_id: initial.id, proposal_turn_id: turn,
+      questions: titles.map((title, i) => ({ id: `q-${i}`, title, text: `独立核对${title}涉及的条件和证据。`,
+        origin: i < 5 ? 'recommended' as const : 'optional' as const, default_checked: i < 5,
+        object_ids: [], conditions: [] })) }
+    f.change({ research_status: 'awaiting_input', research_phase: 'clarify', scoping: proposal, scoping_display: display }, 'success')
+    await refresh(page)
+    let card = page.getByRole('region', { name: '研究范围提案' })
+    await expect(card.getByText('已选 5 项')).toBeVisible()
+    await expect(card.getByText('核心建议')).toHaveCount(5)
+    await expect(card.getByText('可选扩展')).toHaveCount(1)
+    const core = card.getByRole('checkbox', { name: titles[3], exact: true })
+    await expect(core).toHaveAccessibleDescription(`独立核对${titles[3]}涉及的条件和证据。`)
+    await core.uncheck()
+    await card.getByRole('checkbox', { name: titles[5], exact: true }).check()
+    await expect(card.getByText('已选 5 项')).toBeVisible()
+    await page.reload()
+    card = page.getByRole('region', { name: '研究范围提案' })
+    await expect(card.getByRole('checkbox', { name: titles[3], exact: true })).not.toBeChecked()
+    await expect(card.getByRole('checkbox', { name: titles[5], exact: true })).toBeChecked()
+    await expect(card.getByText('核心建议')).toHaveCount(5)
+    expect(f.posts).toHaveLength(1)
+    expect(f.tasks.size).toBe(0)
+    await card.screenshot({ path: info.outputPath(`comparison-directions-${width}.png`) })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await card.getByRole('button', { name: '确认并开始研究', exact: true }).click()
+    await expect.poll(() => f.posts.length).toBe(2)
+    expect(f.posts[1].body).toMatchObject({ scope: { version: 1, action: 'confirm', base_turn_id: turn,
+      selection: { objects: {}, direction_ids: ['q-0', 'q-1', 'q-2', 'q-4', 'q-5'], custom_directions: [] } } })
+    expect(f.recoveries).toHaveLength(0)
+    await page.reload()
+    expect(f.posts).toHaveLength(2)
+  })
+}
+
 test('long research tasks show compact titles and load only the selected material', async ({
   page,
 }) => {
@@ -1102,16 +1150,19 @@ test('versions: a single complete manuscript keeps its revision summary without 
   expect(fake.recoveries).toHaveLength(0)
 })
 
-test('versions: explicit recovery submits the selected action hash', async ({ page }) => {
+test('versions: explicit recovery submits and preserves the manually selected action hash', async ({ page }) => {
   const { fake, latest } = await versionBackend(page)
   await page.getByRole('button', { name: '切换到可操作版本' }).click()
   await page.getByRole('button', { name: '修订报告', exact: true }).click()
   await expect.poll(() => fake.recoveries.length).toBe(1)
   expect(fake.recoveries[0].body).toMatchObject({ report_sha256: latest.report_sha256 })
   expect(fake.runs).toHaveLength(2)
-  await expect.poll(async () => (await research(page)).selectedReportSha256).toBeUndefined()
+  await expect.poll(async () => (await research(page)).selectedReportSha256).toBe(latest.report_sha256)
+  expect((await research(page)).selectedReportSource).toBe('user')
   await refresh(page)
-  expect((await research(page)).selectedReportSha256).toBeUndefined()
+  expect((await research(page)).selectedReportSha256).toBe(latest.report_sha256)
+  await page.reload()
+  expect((await research(page)).selectedReportSha256).toBe(latest.report_sha256)
   expect(fake.recoveries).toHaveLength(1)
 })
 

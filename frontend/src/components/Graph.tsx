@@ -112,7 +112,7 @@ function LegacyGraph({ controller }: { controller: WorkspaceController }) {
         data-flow-node={node.id}
         data-status={node.status}
         data-report-state={presentation ? 'generated' : undefined}
-        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}${presentation.researchRestricted ? '，研究范围受限' : ''}` : ''}，查看节点详情`}
+        aria-label={`${node.title}，${caption}${presentation ? `，${presentation.verificationLabel}${presentation.researchRestricted ? `，${presentation.scopeLabel ?? '研究范围受限'}` : ''}` : ''}，查看节点详情`}
         aria-pressed={node.id === selected.id}
         aria-expanded={node.id === selected.id && state.inspectorOpen}
         aria-controls="cw-inspector"

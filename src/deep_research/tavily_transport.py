@@ -64,10 +64,34 @@ def synchronous_search_client(client):
     """Adapt only the actual SOCKS route; leave HTTP and direct clients intact."""
     proxies = {**get_environ_proxies(client.base_url), **(client.proxies or {})}
     proxy = select_proxy(client.base_url, proxies)
-    if proxy and urlsplit(proxy).scheme.lower() in {"socks5", "socks5h"}:
+    from deep_research.tool_calls_live import comparison_selected
+    if comparison_selected() or proxy and urlsplit(proxy).scheme.lower() in {"socks5", "socks5h"}:
         client = _SocksTavilySearch(client, proxy)
     from deep_research.usage_accounting import usage_enabled
     return _MeteredTavilySearch(client) if usage_enabled() else client
+
+
+def install_comparison_search_dispatch(client):
+    """Instrument the SDK's actual HTTPX search, including helper threads."""
+    target = getattr(client, "_client", client)
+    creator = getattr(target, "_client_creator", None)
+    if not callable(creator):
+        from deep_research.run_configuration import ConfigurationError
+        raise ConfigurationError("comparison_live_search_transport_unavailable")
+    if getattr(target, "_atlas_comparison_dispatch", False):
+        return
+    def create():
+        transport = creator()
+        if not isinstance(transport, httpx.AsyncClient):
+            from deep_research.run_configuration import ConfigurationError
+            raise ConfigurationError("comparison_live_search_transport_unavailable")
+        from deep_research.usage_accounting import _async_http_dispatch
+        hooks = transport.event_hooks.setdefault("request", [])
+        if _async_http_dispatch not in hooks:
+            hooks.append(_async_http_dispatch)
+        return transport
+    target._client_creator = create
+    target._atlas_comparison_dispatch = True
 
 
 class _MeteredTavilySearch:
@@ -80,10 +104,14 @@ class _MeteredTavilySearch:
     def search(self, *args, **kwargs):
         from deep_research.usage_accounting import request_attempt
         with request_attempt(messages=[args, kwargs], operation="search") as usage:
-            from deep_research.tool_calls_live import audit_dispatch
-            from deep_research.usage_accounting import mark_usage_dispatched
-            audit_dispatch(usage)
-            mark_usage_dispatched()
+            from deep_research.tool_calls_live import audit_dispatch, comparison_selected
+            from deep_research.usage_accounting import mark_usage_dispatched, require_dispatch_metering
+            if comparison_selected():
+                install_comparison_search_dispatch(self.client)
+                require_dispatch_metering()
+            else:
+                audit_dispatch(usage)
+                mark_usage_dispatched()
             result = self.client.search(*args, **kwargs)
             usage.observe(result)
             return result

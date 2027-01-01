@@ -3,10 +3,23 @@ import type { Page } from '@playwright/test'
 import type { EventRecovery, ResearchEvent } from '../src/data/liveSchema'
 import type { ServerRun } from '../src/api/langgraph'
 import { fakeLangGraph } from './langgraph-fixture'
-import { choices, proposalSchema } from '../src/data/scoping'
+import { choices, displayFor, proposalSchema, proposalDisplaySchema } from '../src/data/scoping'
 import { turnSchema } from '../src/data/liveSchema'
 import { submissionReceiptSchema } from '../src/data/liveSchema'
 import { executionMessage } from '../src/data/executionRecovery'
+
+test('comparison display is optional, strictly versioned and never changes legacy authority', () => {
+  const proposal = proposalSchema.parse({ version: 1, research_id: 'r', proposal_turn_id: 'p',
+    objects: [], sources: [], status: 'ready', directions: [{ id: 'q', title: '仅 Windows 安装', checked: true }] })
+  const raw = { version: 1, research_id: 'r', proposal_turn_id: 'p', questions: [{ id: 'q', title: '仅 Windows 安装',
+    text: '两者在 Windows 上如何安装？', origin: 'explicit', default_checked: true, object_ids: [], conditions: [] }] }
+  expect(displayFor(proposal, proposalDisplaySchema.parse(raw))?.questions[0].origin).toBe('explicit')
+  expect(displayFor(proposal)).toBeUndefined()
+  expect(displayFor(proposal, proposalDisplaySchema.parse({ ...raw, proposal_turn_id: 'stale' }))).toBeUndefined()
+  expect(proposalDisplaySchema.safeParse({ ...raw, version: 2 }).success).toBe(false)
+  expect(proposalSchema.safeParse({ ...proposal, questions: raw.questions }).success).toBe(false)
+  expect(displayFor(proposal, proposalDisplaySchema.parse({ ...raw, questions: [{ ...raw.questions[0], id: 'foreign' }] }))).toBeUndefined()
+})
 
 test('S13 missing supervisor decision is distinct from exhausted budget and never grants recovery', () => {
   const raw = { version: 1, thread_id: 'thread', research_id: 'research', turn_id: 'turn', attempt_id: 'attempt',

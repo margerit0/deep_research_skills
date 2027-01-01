@@ -288,22 +288,32 @@ class ReportRecorder:
     def create(cls, state):
         try:
             config = get_config()
+        except RuntimeError:
+            config = {}
+        try:
             writer = get_stream_writer()
         except RuntimeError:
-            config, writer = {}, lambda _: None
+            writer = lambda _: None
         configurable = config.get("configurable", {})
-        run_id = str(configurable.get("run_id") or uuid4())
+        from deep_research.usage_accounting import current_usage_identity
+        usage = current_usage_identity()
+        if usage and not (usage.get("research_id") == state.get("active_research_id")
+                          and usage.get("turn_id") == state.get("active_turn_id")
+                          and usage.get("thread_id") and usage.get("run_id")):
+            usage = None
+        run_id = str((usage or {}).get("run_id") or configurable.get("run_id") or uuid4())
+        thread_id = str((usage or {}).get("thread_id") or configurable.get("thread_id") or uuid4())
         recorder = cls(
             EventIdentity(
-                str(configurable.get("thread_id") or uuid4()),
+                thread_id,
                 run_id,
                 state.get("active_research_id", ""),
                 state.get("active_turn_id", ""),
             ),
-            str(config.get("metadata", {}).get("atlas_attempt_id") or run_id),
+            str((usage or {}).get("attempt_id") or config.get("metadata", {}).get("atlas_attempt_id") or run_id),
             writer,
         )
-        if configurable.get("run_id") and configurable.get("thread_id"):
+        if usage or configurable.get("run_id") and configurable.get("thread_id"):
             try:
                 recorder.journal = get_report_journal()
                 if recorder.journal:

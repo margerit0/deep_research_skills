@@ -216,6 +216,8 @@ def _normalize_issue(value, kind):
             result[key] = value[key]
     if value.get("necessity") in ("necessary", "additional", "undetermined"):
         result["necessity"] = value["necessity"]
+    if isinstance(value.get("local_ref"), str):
+        result["local_ref"] = value["local_ref"]
     # These references have already been bound by the program, not by model
     # supplied URLs, hashes or coordinates. Frozen observations preserve them.
     if isinstance(value.get("public_evidence"), list):
@@ -477,6 +479,11 @@ def _bind_visible_findings(state, findings, requirements):
             for gap in value.get(key, []) if isinstance(value.get(key, []), list) else []:
                 if not isinstance(gap, dict):
                     continue
+                if scope.get("question_policy_version") == 2:
+                    local = gap.pop("id", None)
+                    gap.pop("gap_id", None)
+                    if isinstance(local, str) and re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", local):
+                        gap["local_ref"] = local
                 gap.pop("public_evidence", None)
                 gap.pop("evidence_versions", None)
                 if gap.get("dimension_id"):
@@ -655,7 +662,7 @@ def _evaluate(observation, pairs, objects, archives, excluded, materials, *, req
             "invalid": invalid, "pairs": {(item["object_id"], item["dimension"]) for item in support}}
 
 
-def _issue(value, evaluated, requirement, objects, *, necessity_text=None, authorized_required_pages=None):
+def _issue(value, evaluated, requirement, objects, *, necessity_text=None, authorized_required_pages=None, require_material=False):
     observation = evaluated["observation"]
     pairs = _required_pairs(requirement)
     obj, dimension = value.get("object_id"), value.get("dimension")
@@ -676,8 +683,18 @@ def _issue(value, evaluated, requirement, objects, *, necessity_text=None, autho
                            and len(value.get("public_evidence", [])) >= 2
                            and len(value.get("evidence_versions", [])) >= 2
                            and obj is not None and dimension is not None)
+    verified_native_gap = (value.get("category") == "missing_condition" and value.get("focus") == "native_capability"
+                           and value.get("necessity") == "necessary" and obj is not None and dimension is not None
+                           and any(row.get("role") == "integration_guide" for row in value.get("public_evidence", []))
+                           and bool(value.get("evidence_versions"))
+                           and bool(re.search(r"原生|自身|native|能力|capabilit", necessity_text or requirement["text"], re.I)))
     concrete = bool(in_scope and not value.get("invalid") and
-                    (verified_difference or not _GENERIC.search(reason) and _CONCRETE.search(reason)))
+                    (verified_difference or verified_native_gap or not _GENERIC.search(reason) and _CONCRETE.search(reason)))
+    explicit_benchmark = (bool(benchmark.search(necessity_text or requirement["text"]))
+                          and (value.get("focus") == "comparable_benchmark" or value.get("subject") == "benchmark"))
+    if (require_material and value.get("necessity") in {"additional", "undetermined"} and not explicit_benchmark
+            or value.get("category") == "pending"):
+        concrete = False
     if obj is None and objects:
         named = [key for key, item in objects.items() if _contains(reason, item.get("name", ""))]
         if len(named) == 1 and named[0] in {pair[0] for pair in pairs}:
@@ -697,6 +714,8 @@ def _issue(value, evaluated, requirement, objects, *, necessity_text=None, autho
     # The explicit support establishes the requirement group for a concrete
     # conflict. A pending placeholder without such a group grants no query.
     concrete = concrete and bool(obj or dimension or evaluated["support"] or required_url)
+    if require_material and (not concrete or not value.get("evidence_versions") and not evaluated["support"]):
+        return None
     if value["kind"] == "required_page" and not required_url:
         concrete = False
     identity = value.get("gap_id") or value["kind"] + "-" + _digest(_canonical([
@@ -706,6 +725,8 @@ def _issue(value, evaluated, requirement, objects, *, necessity_text=None, autho
               "source_versions": value.get("source_versions", _versions(evaluated["support"])),
               "origin_decision_ids": [observation["decision_id"] or observation["observation_id"]],
               "concrete": concrete, "_pairs": applicable if in_scope else set()}
+    if value.get("local_ref"):
+        result["_local_ref"] = value["local_ref"]
     for key in ("category", "focus", "subject", "public_evidence", "evidence_versions"):
         if key in value:
             result[key] = deepcopy(value[key])
@@ -842,7 +863,8 @@ def _execution_issues(state, requirement, answered):
             issues.append(issue)
     from deep_research.research_budget import policy_for
     policy = policy_for(state)
-    if (state.get("research_stop_reason") == "budget_exhausted" and policy
+    if ((state.get("effective_config") or {}).get("report_policy_version") != 2
+            and state.get("research_stop_reason") == "budget_exhausted" and policy
             and type(state.get("research_iterations")) is int and state["research_iterations"] >= policy["supervisor_limit"]):
         for obj, dimension in sorted(remaining, key=lambda pair: (pair[0] or "", pair[1])):
             issues.append({"gap_id": "supervisor-limit-" + _digest(_canonical([owner, requirement["id"], obj, dimension]))[:24],
@@ -887,6 +909,9 @@ def rebuild_coverage(state, findings, requirements, required_pages):
                     and validate_evidence_record(record, owner or None, archive_record=record)} - full_urls
     missing_pages = sorted(set(required_pages) - full_urls)
     old = state.get("research_coverage")
+    damaged = bool(old) and (not isinstance(old, dict) or type(old.get("version")) is not int or old.get("version") != 1
+                            or old.get("details_version", DETAILS_VERSION) != DETAILS_VERSION
+                            or not isinstance(old.get("directions"), list) or old.get("integrity_unavailable") is True)
     old = old if isinstance(old, dict) else {}
     incoming = list(_bind_visible_findings(state, findings or [], requirements))
     saved_observations = []
@@ -946,7 +971,7 @@ def rebuild_coverage(state, findings, requirements, required_pages):
             for key in ("active_gaps", "resolved_gaps", "history"):
                 records = row.get(key, [])
                 previous[key] = _unique([*previous.get(key, []), *records]) if isinstance(records, list) else previous.get(key, [])
-    directions = []
+    directions, gap_bindings = [], []
     for requirement in requirements:
         pairs = _required_pairs(requirement)
         evaluated = [_evaluate(row, pairs, objects, archives, excluded, materials, require_observed=True,
@@ -959,8 +984,9 @@ def rebuild_coverage(state, findings, requirements, required_pages):
                                        *requirement.get("dimensions", [])])
         issues = [issue for row in evaluated for key in ("gaps", "conflicts")
                   for value in row["observation"][key]
-                  if (issue := _issue(value, row, requirement, objects, necessity_text=necessity_text,
-                                      authorized_required_pages=required_pages)) is not None
+                    if (issue := _issue(value, row, requirement, objects, necessity_text=necessity_text,
+                                      authorized_required_pages=required_pages,
+                                      require_material=(scope or {}).get("question_policy_version") == 2)) is not None
                   and issue.get("category") != "pending"]
         issues.extend(_opposite_judgments(evaluated, requirement))
         by_id, ancestors = _relations(evaluated)
@@ -1007,6 +1033,10 @@ def rebuild_coverage(state, findings, requirements, required_pages):
                 active.append(issue)
         pending = [{"object_id": obj, "dimension": dim, "reason": "该对象和必要维度尚待同版摘录与明确判断。"}
                    for obj, dim in sorted(pairs - answered, key=lambda pair: (pair[0] or "", pair[1]))]
+        gap_bindings.extend({"question_id": requirement["id"], "local_ref": issue["_local_ref"],
+                             "gap_id": issue["gap_id"], "object_id": issue.get("object_id"),
+                             "decision_ids": issue["origin_decision_ids"]}
+                            for issue in active if issue["concrete"] and issue.get("_local_ref"))
         scope_unavailable = scope is not None and scope.get("version") != 1
         confirmed = bool(answered >= pairs and evaluated and not active and not scope_unavailable)
         status = "confirmed" if confirmed else "limited" if active or scope_unavailable else "pending"
@@ -1036,6 +1066,12 @@ def rebuild_coverage(state, findings, requirements, required_pages):
             "directions": directions, "required_pages_missing": missing_pages,
             "source_count": len(source_urls), "observations": observations,
             "complete": bool(requirements) and all(row["confirmed"] for row in directions) and not missing_pages}
+    if scope and scope.get("question_policy_version") == 2:
+        result["gap_bindings"] = _unique(gap_bindings)
+    if damaged:
+        result.update(integrity_unavailable=True, complete=False)
+        for row in result["directions"]:
+            row.update(confirmed=False, status="limited", gaps=[*row["gaps"], "覆盖记录无法完整确认。"])
     if type(state.get("research_iterations")) is int and state["research_iterations"] >= 0:
         result["settled_round"] = state["research_iterations"]
     result["observation_count"] = len(observations)

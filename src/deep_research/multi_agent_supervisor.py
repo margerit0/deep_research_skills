@@ -125,19 +125,24 @@ def _finish(state, messages, errors):
             already_saved[note] -= 1
         else:
             new_notes.append(note)
-    if notes:
+    light = (state.get("effective_config") or {}).get("report_policy_version") == 2 and not state.get("workflow_binding")
+    if light:
+        from deep_research.research_outcome import assess_light_research
+        outcome = assess_light_research(coverage=coverage, records=state.get("task_records", []), errors=errors,
+            has_materials=bool(notes or any(is_research_note(note) for note in state.get("notes", []))
+                               or has_compression_fallback({**state, "research_errors": errors})),
+            coverage_required=bool(policy_for(state)), expected_ids=[row["id"] for row in confirmed_directions(state)],
+            owner=state.get("research_id") or state.get("active_research_id"))
+        status, errors = outcome["supervisor_status"], outcome["research_errors"]
+    elif notes:
         pending = (bool(coverage and not coverage.get("complete"))
                    if (state.get("effective_config") or {}).get("report_policy_version") == 2 else False)
         if question_results is not None:
             pending = question_results["has_independent_limits"]
-        if state.get("research_stop_reason") in {"tool_decision_unavailable", "supervisor_decision_not_saved"}:
-            # Missing a next tool action is not a new research failure. Keep
-            # pending observations pending; genuine gaps still limit research.
-            pending = limited if policy_for(state) else False
         status = "partial" if errors or pending else "completed"
     else:
         status = "partial" if has_compression_fallback({**state, "research_errors": errors}) else "failed"
-    if not notes and not errors:
+    if not notes and not state.get("notes") and not errors:
         errors = [research_error("no_research", "未获得有效的研究笔记。", "supervisor_subgraph")]
     if any(error["code"] in {"supervisor_receipt_unknown", "researcher_receipt_unknown"} for error in errors):
         status = "receipt_unknown"
@@ -244,6 +249,7 @@ def admitted_delegations(state, batch, iteration, tasks):
     if tasks:
         state = tasks.execution_state(state)
     calls, admitted, rejected, seen, plans = [], [], [], set(), {}
+    seen_gaps = set()
     records = tasks.records() if tasks else state.get("task_records", [])
     policy = policy_for(state)
     maximum = (policy["first_delegations"] if iteration == 1 else MAX_CONCURRENT_RESEARCHERS) if policy else len(batch.calls)
@@ -251,8 +257,11 @@ def admitted_delegations(state, batch, iteration, tasks):
         if original["name"] != "ConductResearch":
             calls.append(original)
             continue
-        call, plan = build_plan({**state, "research_iterations": iteration}, original)
-        reason = None if call else "scope_not_authorized"
+        from deep_research.research_admission import bind_local_gap
+        prepared, gap_reason = bind_local_gap(state, original)
+        diagnostics = {}
+        call, plan = build_plan({**state, "research_iterations": iteration}, prepared, diagnostics=diagnostics) if prepared else (None, None)
+        reason = gap_reason or (None if call else diagnostics.get("reason", "scope_not_authorized"))
         if call:
             args = call["args"]
             signature = work_signature(plan)
@@ -267,7 +276,13 @@ def admitted_delegations(state, batch, iteration, tasks):
                 and set(record.get("direction_ids", [])) == set(args.get("direction_ids", []))
                 and set(record.get("object_ids", [])) == set(args.get("object_ids", [])))
                 for record in records if record.get("status") != "rejected")
-            if signature in seen:
+            gap_key = permission.get("gap_id") if permission and plan["version"] == 2 else None
+            repeated_gap = gap_key and any(
+                (record.get("plan") or {}).get("delegation", {}).get("gap_id") == gap_key
+                and record.get("status") != "rejected"
+                and record.get("result", {}).get("dispatch_status") != "not_dispatched"
+                for record in records)
+            if signature in seen or gap_key and (gap_key in seen_gaps or repeated_gap):
                 reason = "duplicate_plan"
             elif len(admitted) >= maximum:
                 reason = "delegation_limit"
@@ -275,13 +290,15 @@ def admitted_delegations(state, batch, iteration, tasks):
                     not permitted or (not permission and (repeated or args.get("gap_id") or args.get("evidence_gap")))):
                 reason = "follow_up_not_authorized"
             seen.add(signature)
+            if gap_key:
+                seen_gaps.add(gap_key)
         calls.append({key: value for key, value in (call or original).items() if key != "_execution_plan"})
         if reason:
             rejected.append({"tool_call_id": original["id"], "reason": reason})
         else:
             admitted.append(call)
             plans[call["id"]] = plan
-    return ToolBatch(calls, batch.issues, batch.findings, plans), admitted, rejected
+    return ToolBatch(calls, batch.issues, batch.findings, plans, batch.diagnostics), admitted, rejected
 
 
 async def validate_supervisor_decision(state, selected, messages, decision, *, first):
@@ -308,6 +325,8 @@ async def validate_supervisor_decision(state, selected, messages, decision, *, f
             if not batch.needs_correction:
                 batch.issues.append(ToolIssue(1, "ConductResearch", "args.research_topic", "initial_plan",
                     "首轮必须提交真实研究主题和取证要求，不能提前完成"))
+                batch.diagnostics.append({"stage": "initial", "position": 1, "name": "ConductResearch",
+                    "path": "args.research_topic", "code": "initial_plan", "outcome": "invalid"})
     decision.save_batch(batch)
     needs = batch.needs_correction
     authorized = tool_correction_authorized(state) or (first and current_tasks() is not None and not state.get("workflow_binding"))
@@ -320,8 +339,15 @@ async def validate_supervisor_decision(state, selected, messages, decision, *, f
             with request_mode("correction"):
                 if first and not batch.calls:
                     repaired = await initial_delegation_fallback(state, decision=decision, messages=messages, batch=batch)
-                    rebuilt = validate_tool_calls(repaired, definitions)
+                    rebuilt = validate_tool_calls(repaired, definitions, stage="correction")
                     rebuilt.calls = [call for call in rebuilt.calls if call["name"] == "ConductResearch"]
+                    # A complete first-round JSON plan is a decision-level
+                    # recovery, not a guessed pairing to individual bad calls.
+                    rebuilt.diagnostics = [*batch.diagnostics, *rebuilt.diagnostics,
+                        *({"stage": "correction", "position": position, "outcome": "unpaired"}
+                          for position in sorted({item.position for item in batch.issues if item.correctable})),
+                        {"stage": "correction", "position": 0, "mode": "structured_fallback",
+                         "outcome": "accepted" if rebuilt.calls and not rebuilt.needs_correction else "no_valid_result"}]
                     batch = rebuilt
                     correction_failed = not bool(batch.calls) or batch.needs_correction
                     response = repaired
@@ -334,6 +360,8 @@ async def validate_supervisor_decision(state, selected, messages, decision, *, f
             if not tool_correction_failure(exc):
                 raise
             log_node_failure(logger, "tool_correction", exc)
+            from deep_research.agent_tool_calls import record_correction_failure
+            record_correction_failure(batch)
             correction_failed = True
     elif needs:
         correction_failed = True
@@ -473,7 +501,14 @@ async def supervisor(state: SupervisorState) -> Command[Literal["supervisor_tool
         else:
             findings = response.response_metadata.get("atlas_independent_coverage", [])
             coverage = validate_coverage(state, findings) if policy else None
-            admissible_state = {**state, **({"research_coverage": coverage} if coverage else {})}
+            from deep_research.research_questions import sha256
+            submitted = {item.get("decision_id") for item in findings if isinstance(item, dict) and item.get("decision_id")}
+            signatures = {sha256(item) for item in findings if isinstance(item, dict)}
+            if coverage:
+                submitted.update(item["decision_id"] for item in coverage.get("observations", [])
+                                 if item.get("material_request_sha256") in signatures)
+            admissible_state = {**state, "_current_coverage_decision_ids": sorted(submitted),
+                                **({"research_coverage": coverage} if coverage else {})}
             batch, research_calls, rejected = admitted_delegations(admissible_state,
                 ToolBatch(response.tool_calls), iteration, tasks)
             if any(call["name"] == "ResearchComplete" for call in batch.calls):
@@ -855,7 +890,9 @@ async def investigate(state, call, tasks, *, job=None):
     planned_question = None
     if tasks:
         try:
-            planned_question = ResearchDelegation.model_validate(call["args"]).clarification_question
+            from deep_research.state_multi_agent_supervisor import LightResearchDelegation
+            delegation_schema = LightResearchDelegation if (state.get("effective_config") or {}).get("report_policy_version") == 2 else ResearchDelegation
+            planned_question = delegation_schema.model_validate(call["args"]).clarification_question
         except ValidationError:
             # A malformed delegation cannot authorize asking the user.
             pass
@@ -896,7 +933,7 @@ async def investigate(state, call, tasks, *, job=None):
         # A model-written topic may narrow the user's scope. Explicitly adding
         # a page for direct retrieval requires user input.
         task_urls = reply_urls
-        if task_urls is None and global_urls is not None:
+        if task_urls is None and global_urls is not None and (plan or {}).get("version") != 2:
             task_urls = resolve_constraints([topic])["allowed_source_urls"]
         if task_urls is not None:
             constraints = {**constraints, "allowed_source_urls": [
@@ -923,6 +960,8 @@ async def investigate(state, call, tasks, *, job=None):
                       "object_ids": call["args"].get("object_ids", []), "dimensions": call["args"].get("dimensions", []),
                       "question_ids": call["args"].get("question_ids", []),
                       "question_bindings": plan.get("bindings", []) if plan else [],
+                      "execution_plan": plan,
+                      "context_object_ids": plan.get("context_object_ids", []) if plan else [],
                       "initial_discovery": plan.get("admission_iteration") == 1 if plan else iteration == 1,
                       "research_coverage": state.get("research_coverage") or {},
                       "coverage_complete": (state.get("research_coverage") or {}).get("complete", False)}
@@ -930,6 +969,8 @@ async def investigate(state, call, tasks, *, job=None):
     with researcher_task(call["id"], topic, iteration, task_id=task_id), share_specified_sources(reader), progress as latest, research_source_inventory(tasks), observe_research(tasks, state, task_id):
         try:
             inputs = {
+                "research_id": state.get("research_id") or state.get("active_research_id", ""),
+                "turn_id": state.get("turn_id") or state.get("active_turn_id", ""),
                 "researcher_messages": messages, "research_topic": topic,
                 "research_brief": state.get("research_brief", ""),
                 "user_requirements": state.get("user_requirements", ""),

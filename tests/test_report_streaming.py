@@ -1,6 +1,7 @@
 """Real streaming machinery with explicit model substitutes; no provider calls."""
 
 import asyncio
+from contextlib import nullcontext
 import json
 from types import SimpleNamespace
 from uuid import uuid4
@@ -385,6 +386,41 @@ def test_two_concurrent_writers_keep_distinct_identities(capture, monkeypatch):
         )
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("boundary", ["native_context", "stream_writer", "foreign_usage"])
+def test_report_journal_retains_owned_identity_without_native_stream_context(capture, monkeypatch, boundary):
+    from deep_research.usage_accounting import usage_scope
+    monkeypatch.setattr("deep_research.submission_journal.get_submission_journal", lambda: None)
+    def unavailable():
+        raise RuntimeError("native stream context unavailable")
+    scope = nullcontext()
+    if boundary == "native_context":
+        monkeypatch.setattr(reports, "get_config", unavailable)
+        monkeypatch.setattr(reports, "get_stream_writer", unavailable)
+        scope = usage_scope(capture.state, "final_report_generation", thread_id=capture.identity.thread_id, run_id=capture.identity.run_id)
+    elif boundary == "stream_writer":
+        monkeypatch.setattr(reports, "get_stream_writer", unavailable)
+    else:
+        scope = usage_scope({"active_research_id": "foreign", "active_turn_id": "foreign"},
+            "final_report_generation", thread_id="foreign-thread", run_id="foreign-run")
+    generated, reviewed = [], []
+    async def stream(_):
+        generated.append(1)
+        yield AIMessageChunk(content="# Complete report\n\nOriginal public body.")
+    async def review(text, writing_attempt):
+        finished = capture.journal.read(capture.identity)["events"][-1]
+        assert finished["kind"] == "finished" and finished["writing_attempt_id"] == writing_attempt
+        reviewed.append(text)
+    with scope:
+        text, identity = asyncio.run(reports.stream_final_report(
+            SimpleNamespace(astream=stream), [], capture.state, review=review))
+    assert generated == [1] and reviewed == [text]
+    assert identity["report_run_id"] == capture.identity.run_id
+    assert identity["report_attempt_id"] == (capture.identity.run_id if boundary == "native_context" else capture.attempt)
+    stored = capture.journal.read(capture.identity)
+    assert stored["sealed"] and not stored["gap"]
+    assert all(row["research_id"] == "research" and row["turn_id"] == "turn" for row in stored["events"])
 
 
 @pytest.mark.parametrize("mode", ["pass", "reject", "unavailable", "transport"])

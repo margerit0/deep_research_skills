@@ -152,6 +152,50 @@ def run_action(setup, state, parent, attempt, model, monkeypatch):
         return asyncio.run(full.light_report_action(state, "thread", parent, attempt, action=attempt["report_action"]))
 
 
+@pytest.mark.parametrize("stop", ["no_effective_next_step", "tool_decision_unavailable", "supervisor_decision_not_saved", "materials_sufficient", "budget_exhausted"])
+def test_l15_l18_initial_revision_same_report_review_and_reread_keep_question_identity(setup_report, monkeypatch, stop):
+    from tests.comparison_direction_fixtures import material_state as comparison_materials
+    from deep_research.research_budget import validate_coverage
+    fixture, state, record, parent = setup_report.make()
+    seed = comparison_materials(origin=True, research=state["active_research_id"], confirmation_turn="turn")
+    state.update({key: seed[key] for key in ("research_constraints", "research_brief", "user_requirements", "sources", "source_evidence", "task_records", "notes")})
+    state.update(report_versions=[], report_selection={}, report_reviews=[], coverage_requirements=[],
+                 research_stop_reason=stop, research_iterations=4, supervisor_status="completed",
+                 research_status="running", research_phase="writing", research_coverage=validate_coverage(seed, []))
+    questions = state["research_constraints"]["accepted_scope"]["questions"]
+    report = "# 合成比较报告\n\n" + "\n\n".join(q["text"] + "现有材料说明集成关系，其余仍待判断。[1]" for q in questions) + "\n\n### 来源\n[1] Orca integration " + state["sources"][0]["url"]
+    issues = [{"severity": severity, "category": "fact", "problem": "需明确这个范围说明。", "suggestion": "保留同稿依据。"}
+              for severity in ["important", "general", "general", "general"]]
+    model = CountedModel(report, issues)
+    monkeypatch.setattr(full, "selected_model", lambda *_: model)
+    with usage_scope(state, "final_report_generation", journal=setup_report.journal, thread_id="thread", run_id=parent["run_id"], managed=True):
+        initial = asyncio.run(full.final_report_generation(state))
+    assert model.calls == ["write", "review"] and initial["research_status"] == "succeeded"
+    assert initial["research_phase"] == "complete"
+    ids = [q["id"] for q in questions]
+    assert initial["report_versions"][0]["required_direction_ids"] == ids
+    state.update(initial)
+    original_sha = state["report_versions"][0]["report_sha256"]
+    _, attempt = setup_report.command(record, state)
+    suggestions = [{"severity": "suggestion", "category": "fact", "problem": "可以补充读者提示。", "suggestion": "仅作为建议。"} for _ in range(6)]
+    revised = CountedModel(report.replace("现有材料说明", "同版材料说明"), suggestions)
+    result = run_action(setup_report, state, parent, attempt, revised, monkeypatch)
+    assert revised.calls == ["write", "review"] and result["research_status"] == "succeeded"
+    assert len(result["report_versions"]) == 2 and all(row["required_direction_ids"] == ids for row in result["report_versions"])
+    assert result["report_versions"][-1]["parent_report_sha256"] == original_sha
+    state.update(result)
+    latest = setup_report.journal.get("thread", "turn")
+    previous, review_attempt = setup_report.command(latest, state, action="retry_report_review")
+    reviewer = CountedModel(revised.report, suggestions)
+    rereview = run_action(setup_report, state, previous, review_attempt, reviewer, monkeypatch)
+    assert reviewer.calls == ["review"] and rereview["research_status"] == "succeeded"
+    before = deepcopy(rereview["report_versions"])
+    reopened = submission_journal.SubmissionJournal(setup_report.journal.path)
+    assert reopened.get("thread", "turn")["attempts"][-1]["run_id"] == review_attempt["run_id"]
+    assert report_version_state({**state, **rereview})["report_versions"] == before
+    assert state["research_constraints"]["accepted_scope"]["questions"] == questions
+
+
 def test_legacy_unpositioned_quote_clues_reach_actual_revision_and_recheck(setup_report, monkeypatch):
     fixture, state, record, _ = setup_report.make("H3", None)
     original = deepcopy(state["report_reviews"])

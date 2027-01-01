@@ -209,14 +209,14 @@ export function scopeReasons(
   )
   if (codes.has('coverage_gap') && !result.length && coverage?.complete !== true)
     result.push(explain({ dimension: '研究范围', kind: 'detail_unavailable', evidence: [] }))
-  if (coverage?.complete === false && !result.length)
-    result.push(explain({ dimension: '研究范围', kind: 'detail_unavailable', evidence: [] }))
   const tasks = research.execution?.tasks ?? []
   const failedTasks = tasks.filter((task) => ['failed', 'receipt_unknown'].includes(task.status))
   const settled = coverage?.complete === true && !failedTasks.length
+  const necessaryWorkMissing = !!coverage?.required_pages_missing.length ||
+    !!coverage?.directions.some((direction) => direction.status === 'limited' || direction.gaps.length || direction.conflicts.length)
   if (
     !settled &&
-    coverage?.complete === false &&
+    necessaryWorkMissing &&
     [...codes].some((code) =>
       [
         'iteration_limit',

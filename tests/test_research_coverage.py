@@ -1,6 +1,73 @@
 """Offline coverage judgments, exact excerpt binding and replay invariants."""
 
 from copy import deepcopy
+import pytest
+
+
+def test_t45_same_decision_material_boundary_binds_a_service_gap():
+    from tests.comparison_direction_fixtures import native_gap_state
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.multi_agent_supervisor import admitted_delegations
+    from deep_research.research_admission import admitted_gap
+    state, finding, call = native_gap_state()
+    row = state["research_coverage"]["directions"][1]
+    assert row["status"] == "limited" and len(row["active_gaps"]) == 1
+    gap = row["active_gaps"][0]
+    assert gap["gap_id"] != "native-check" and gap["object_id"] == "claude"
+    assert gap["public_evidence"][0]["role"] == "integration_guide"
+    batch, admitted, rejected = admitted_delegations(state, ToolBatch([call]), 2, None)
+    assert len(admitted) == 1 and not rejected
+    assert admitted[0]["args"]["gap_id"] == gap["gap_id"] and "gap_ref" not in admitted[0]["args"]
+    assert admitted_gap(state, admitted[0])["gap_id"] == gap["gap_id"]
+    assert batch.plans[call["id"]]["delegation"]["object_ids"] == ["claude"]
+
+
+@pytest.mark.parametrize("problem", ["forged_id_with_valid_reason", "wrong_task_object"])
+def test_t46_exact_gap_identity_and_task_object_are_required(problem):
+    from tests.comparison_direction_fixtures import native_gap_state
+    from deep_research.research_admission import admitted_gap
+    state, _, call = native_gap_state()
+    gap = state["research_coverage"]["directions"][1]["active_gaps"][0]
+    call["args"].pop("gap_ref")
+    call["args"].update(gap_id=gap["gap_id"], evidence_gap=gap["reason"],
+                        direction_ids=[state["research_coverage"]["directions"][1]["id"]])
+    if problem == "forged_id_with_valid_reason":
+        call["args"]["gap_id"] = "forged-gap"
+    else:
+        call["args"]["object_ids"] = ["orca"]
+    assert admitted_gap(state, call) is None
+
+
+@pytest.mark.parametrize("problem", ["text", "forged", "unshown", "additional", "pending", "wrong_object", "ambiguous", "closed"])
+def test_t46_t47_unverified_or_closed_gaps_do_not_authorize_work(problem):
+    from tests.comparison_direction_fixtures import native_gap_state
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.multi_agent_supervisor import admitted_delegations
+    from deep_research.research_budget import validate_coverage
+    state, finding, call = native_gap_state()
+    if problem == "text":
+        call["args"].pop("gap_ref")
+        call["args"]["evidence_gap"] = finding["gaps"][0]["reason"]
+        state["research_coverage"] = validate_coverage({**state, "research_coverage": {}}, [])
+    elif problem == "forged":
+        call["args"]["gap_ref"] = "other-research"
+    elif problem == "ambiguous":
+        state["research_coverage"]["gap_bindings"].append({**state["research_coverage"]["gap_bindings"][0], "gap_id": "different"})
+    elif problem == "closed":
+        state["research_coverage"]["gap_bindings"] = []
+    else:
+        gap = finding["gaps"][0]
+        if problem == "unshown":
+            gap["evidence"][0]["material_id"] = "forged-material"
+        elif problem == "additional":
+            gap["necessity"] = "additional"
+        elif problem == "pending":
+            gap["category"] = "pending"
+        elif problem == "wrong_object":
+            gap["object_id"] = "not-selected"
+        state["research_coverage"] = validate_coverage({**state, "research_coverage": {}}, [finding])
+    _, admitted, rejected = admitted_delegations(state, ToolBatch([call]), 2, None)
+    assert not admitted and len(rejected) == 1
 import hashlib
 import json
 

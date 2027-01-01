@@ -39,6 +39,96 @@ def test_c20_audit_checks_counts_and_full_identity_instead_of_id_sets():
     assert reconcile_audit([attempt], [changed])["identity_mismatches"][0]["fields"] == ["turn_id"]
 
 
+def test_c24_read_only_export_recovers_original_identity_without_browser_receipt(comparison_enabled, monkeypatch):
+    from scripts import export_tool_calls_acceptance as export
+    config, directory = comparison_enabled
+    journal = SubmissionJournal(directory / "submissions.sqlite3")
+    accepted = comparison_start(journal, config)
+    import sqlite3
+    original = sqlite3.connect
+    def read_only(target, **kwargs):
+        assert target == (directory / "submissions.sqlite3").as_uri() + "?mode=ro" and kwargs == {"uri": True}
+        db = original(directory / "submissions.sqlite3")
+        db.execute("PRAGMA query_only=ON")
+        return db
+    monkeypatch.setattr(export, "sqlite3", SimpleNamespace(connect=read_only, Row=sqlite3.Row))
+    receipt = export.scene_receipt(directory, {"posts": [{"action": "start"}]})
+    assert receipt["thread_id"] == accepted["thread_id"] and receipt["research_id"] == accepted["research_id"]
+    assert receipt["run_id"] == accepted["attempts"][-1]["run_id"]
+    assert receipt["status"] == "stored_identity_only"
+    with pytest.raises(ValueError, match="identities differ"):
+        export.scene_receipt(directory, {"latestReceipt": {"thread_id": "foreign", "research_id": "foreign"}})
+    with journal.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM submissions").fetchone()[0] == 1
+        assert db.execute("SELECT COUNT(*) FROM research_usage_attempts").fetchone()[0] == 0
+
+
+def test_c23_physical_review_retries_require_one_logical_operation_and_all_persisted_hashes():
+    from scripts.export_tool_calls_acceptance import review_chronology
+    versions = [{"complete": True, "report_sha256": "same"}]
+    finished = [{"report_sha256": "same", "at": "2026-12-30T00:00:00+00:00"}]
+    reviews = [{"id": "first", "operation_id": "one", "dispatched_at": 1798675201},
+               {"id": "retry", "operation_id": "one", "dispatched_at": 1798675202}]
+    audit = [{"request_id": row["id"], "persisted_report_hashes": ["same"]} for row in reviews]
+    assert review_chronology(finished, reviews, versions, audit) == {
+        "logical_reviews": 1, "finished_before_dispatch": True, "persisted_before_dispatch": True}
+    assert not review_chronology(finished, reviews, versions, audit[:1])["persisted_before_dispatch"]
+    reviews[1]["operation_id"] = "second"
+    assert review_chronology(finished, reviews, versions, audit)["logical_reviews"] == 2
+    assert review_chronology(finished, reviews, versions, audit)["finished_before_dispatch"] is None
+
+
+def test_c25_readonly_export_uses_actual_report_event_sha256_and_keeps_missing_time_unknown(tmp_path, monkeypatch):
+    from datetime import datetime, UTC
+    import hashlib
+    import sqlite3
+    from scripts import export_tool_calls_acceptance as export
+    from deep_research.event_journal import EventIdentity, EventJournal
+    from deep_research.report_streaming import ReportRecorder
+    path = tmp_path / "reports.sqlite3"
+    journal = EventJournal(path)
+    identity = EventIdentity("thread", "run", "research", "turn")
+    recorder = ReportRecorder(identity, "attempt", lambda _: None, journal=journal)
+    recorder.sequence = journal.begin(identity)
+    text = "# Complete report\n\nPublic saved body."
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    recorder.start()
+    recorder.delta(text)
+    recorder.emit("finished", sha256=digest)
+    recorder.close()
+    original = sqlite3.connect
+    def read_only(target, **kwargs):
+        assert target == path.as_uri() + "?mode=ro" and kwargs == {"uri": True}
+        db = original(path)
+        db.execute("PRAGMA query_only=ON")
+        return db
+    monkeypatch.setattr(export, "sqlite3", SimpleNamespace(connect=read_only, Row=sqlite3.Row))
+    events = export.read_report_events(tmp_path, "thread", "research")
+    finished = [row for row in events if row["kind"] == "finished"]
+    assert len(finished) == 1 and finished[0]["report_sha256"] == digest
+    review = [{"id": "review", "operation_id": "logical-review", "dispatched_at": datetime.now(UTC).timestamp()}]
+    versions = [{"complete": True, "report_sha256": digest}]
+    audit = [{"request_id": "review", "persisted_report_hashes": [digest]}]
+    assert export.review_chronology(finished, review, versions, audit)["finished_before_dispatch"] is True
+    assert export.read_report_events(tmp_path, "thread", "foreign-research") == []
+    assert export.read_report_events(tmp_path / "absent", "thread", "research") == []
+    assert export.review_chronology([], review, versions, audit)["finished_before_dispatch"] is None
+
+
+def test_c25_actual_worker_input_and_question_identity_are_required_in_readonly_trace():
+    from scripts.export_tool_calls_acceptance import task_execution_trace
+    tasks = [{"id": "task", "topic": "original objective", "plan": {"version": 2, "objective": "original objective",
+        "question_ids": ["selected"], "delegation": {"object_ids": ["left"]}, "context_object_ids": ["right"]}}]
+    audit = [{"request_id": "model", "task_id": "task", "kind": "model", "phase": "investigation", "at": 1,
+              "user_input_texts": ["original objective"]},
+             {"request_id": "query", "task_id": "task", "kind": "search", "phase": "search", "query": "actual query"}]
+    result = task_execution_trace(tasks, audit, ["selected"])[0]
+    assert result["plan_input_matches"] and result["questions_authorized"] and len(result["queries"]) == 1
+    audit[0]["user_input_texts"] = ["different objective"]
+    assert not task_execution_trace(tasks, audit, ["selected"])[0]["plan_input_matches"]
+    assert not task_execution_trace(tasks, audit, ["cancelled"])[0]["questions_authorized"]
+
+
 def test_c20_shared_build_manifest_covers_the_execution_architecture():
     from pathlib import Path
     manifest = json.loads((Path(live.__file__).parent / "tool_calls_live_build.json").read_text(encoding="utf-8"))
@@ -104,6 +194,227 @@ def enabled(monkeypatch):
         "official-revision": {"kind": "tavily", "provider": "official"}}
     monkeypatch.setattr(live, "archive", lambda identity: definitions[identity])
     return configuration()
+
+
+@pytest.fixture
+def comparison_enabled(tmp_path, enabled, monkeypatch):
+    from deep_research import comparison_live_scene as scene
+    monkeypatch.setenv("ATLAS_DEEPSEEK_TOOL_CALLS_LIVE", "0")
+    monkeypatch.setenv("ATLAS_DEEPSEEK_COMPARISON_LIVE", "1")
+    monkeypatch.setattr(scene, "workspace_root", lambda: tmp_path)
+    directory, _ = scene.paths()
+    directory.mkdir(parents=True)
+    monkeypatch.setenv("ATLAS_TOOL_CALLS_LIVE_EVIDENCE_DIR", str(directory))
+    lease = scene.prepare_scene(directory, live._LOADED_BUILD, live.scene_activity)
+    try:
+        yield deepcopy(enabled), directory
+    finally:
+        lease.close()
+
+
+def comparison_start(journal, config):
+    return journal.reserve("thread", "proposal", {"research_id": "single", "text": live.COMPARISON_PROMPT,
+        "scope": {"version": 1, "action": "start"}, "report_policy_version": 2, "selection": config["selection"]}, config)
+
+
+def test_c24_fixed_qualification_cannot_reset_by_directory_process_or_database(comparison_enabled):
+    from deep_research import comparison_live_scene as scene
+    config, directory = comparison_enabled
+    with pytest.raises(ConfigurationError, match="fixed_scene"):
+        scene.prepare_scene(directory.parent / "another-output", live._LOADED_BUILD, lambda _: {})
+    with pytest.raises(ConfigurationError, match="in_use"):
+        scene.prepare_scene(directory, live._LOADED_BUILD, lambda _: {})
+    journal = SubmissionJournal(directory / "submissions.sqlite3")
+    comparison_start(journal, config)
+    assert scene.public_license()["consumed"] is True
+    # A different database still shares the same workspace qualification.
+    second = SubmissionJournal(directory / "different.sqlite3")
+    with pytest.raises(ConfigurationError, match="second_proposal"):
+        comparison_start(second, config)
+    with second.connection() as db:
+        assert db.execute("SELECT count(*) FROM submissions").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("mistake", ["old_question", "old_switch", "wrong_build", "custom", "empty", "missing_configuration"])
+def test_c24_comparison_misconfiguration_has_zero_submissions_and_transfers(comparison_enabled, monkeypatch, mistake):
+    from deep_research import comparison_live_scene as scene
+    config, directory = comparison_enabled
+    journal = SubmissionJournal(directory / "submissions.sqlite3")
+    payload = {"research_id": "single", "text": live.COMPARISON_PROMPT,
+        "scope": {"version": 1, "action": "start"}, "report_policy_version": 2, "selection": config["selection"]}
+    if mistake == "old_question":
+        payload["text"] = live.PROMPT
+    elif mistake == "old_switch":
+        monkeypatch.setenv("ATLAS_DEEPSEEK_TOOL_CALLS_LIVE", "1")
+    elif mistake == "wrong_build":
+        monkeypatch.setattr(live, "_LOADED_BUILD", "wrong-build")
+    elif mistake in {"custom", "empty"}:
+        payload.update(text="确认并开始研究", scope={"version": 1, "action": "confirm", "base_turn_id": "proposal", "selection": {
+            "objects": {}, "direction_ids": [] if mistake == "empty" else ["q"], "custom_directions": ["help"] if mistake == "custom" else []}})
+    else:
+        config.pop("configuration_version")
+    with pytest.raises(ConfigurationError):
+        journal.reserve("thread", "proposal", payload, config)
+    with journal.connection() as db:
+        assert db.execute("SELECT count(*) FROM submissions").fetchone()[0] == 0
+        assert db.execute("SELECT count(*) FROM research_usage_attempts").fetchone()[0] == 0
+    assert scene.read_license()["state"] == "preflight"
+
+
+def test_c24_async_search_uses_final_http_boundary_and_never_records_credentials(comparison_enabled, monkeypatch):
+    import asyncio
+    import httpx
+    from tavily import AsyncTavilyClient
+    from deep_research import run_configuration, scoping_reads
+    from deep_research.usage_accounting import usage_scope, receipt_usage
+    config, directory = comparison_enabled
+    journal = SubmissionJournal(directory / "submissions.sqlite3")
+    record = comparison_start(journal, config)
+    wire = []
+    def response(request):
+        wire.append(request.url.path)
+        return httpx.Response(200, json={"results": []})
+    client = AsyncTavilyClient(api_key="private-fixture-credential", api_base_url="https://api.tavily.com")
+    client._client_creator = lambda: httpx.AsyncClient(transport=httpx.MockTransport(response), base_url="https://api.tavily.com")
+    monkeypatch.setattr(scoping_reads, "selected_tavily_client", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(run_configuration, "archive", live.archive)
+    token = run_configuration._active.set(config)
+    run = record["attempts"][-1]["run_id"]
+    try:
+        with usage_scope({"research_id": "single", "turn_id": "proposal", "effective_config": config},
+                         "clarify_with_user", journal=journal, thread_id="thread", run_id=run):
+            assert asyncio.run(scoping_reads.search_once("Claude Code Orca coding", 5)) == []
+        audit = [json.loads(line) for line in (directory / "dispatch.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert wire == ["/search"] and len(audit) == 1
+        assert audit[0]["query"] == "Claude Code Orca coding" and audit[0]["operation"] == "search"
+        assert "credential" not in json.dumps(audit)
+        assert receipt_usage(journal, "thread", "single", run)["run_totals"]["search_requests"] == 1
+    finally:
+        run_configuration._active.reset(token)
+
+
+@pytest.mark.parametrize("endpoint", ["https://other.example.invalid", "http://api.tavily.com", "https://api.tavily.com:444"])
+def test_c24_wrong_async_search_endpoint_stops_before_the_transport(comparison_enabled, monkeypatch, endpoint):
+    import asyncio
+    import httpx
+    from tavily import AsyncTavilyClient
+    from deep_research import run_configuration, scoping_reads
+    from deep_research.usage_accounting import usage_scope
+    config, directory = comparison_enabled
+    journal = SubmissionJournal(directory / "submissions.sqlite3")
+    record = comparison_start(journal, config)
+    wire = []
+    client = AsyncTavilyClient(api_key="private-fixture-key", api_base_url=endpoint)
+    client._client_creator = lambda: httpx.AsyncClient(transport=httpx.MockTransport(
+        lambda request: wire.append(request.url.path) or httpx.Response(200, json={"results": []})), base_url=endpoint)
+    monkeypatch.setattr(scoping_reads, "selected_tavily_client", lambda *_args, **_kwargs: client)
+    monkeypatch.setattr(run_configuration, "archive", live.archive)
+    token = run_configuration._active.set(config)
+    try:
+        with usage_scope({"research_id": "single", "turn_id": "proposal", "effective_config": config},
+                         "clarify_with_user", journal=journal, thread_id="thread", run_id=record["attempts"][-1]["run_id"]):
+            with pytest.raises(ConfigurationError, match="wire_search_mismatch"):
+                asyncio.run(scoping_reads.search_once("Claude Code Orca", 5))
+        assert wire == [] and not (directory / "dispatch.jsonl").exists()
+        with journal.connection() as db:
+            assert db.execute("SELECT count(*) FROM research_usage_attempts WHERE known_sent=1").fetchone()[0] == 0
+    finally:
+        run_configuration._active.reset(token)
+
+
+def test_c24_restart_cannot_recreate_consumed_qualification(tmp_path, enabled, monkeypatch):
+    from deep_research import comparison_live_scene as scene
+    monkeypatch.setenv("ATLAS_DEEPSEEK_TOOL_CALLS_LIVE", "0")
+    monkeypatch.setenv("ATLAS_DEEPSEEK_COMPARISON_LIVE", "1")
+    monkeypatch.setattr(scene, "workspace_root", lambda: tmp_path)
+    directory, _ = scene.paths()
+    directory.mkdir(parents=True)
+    monkeypatch.setenv("ATLAS_TOOL_CALLS_LIVE_EVIDENCE_DIR", str(directory))
+    lease = scene.prepare_scene(directory, live._LOADED_BUILD, lambda _: {})
+    try:
+        comparison_start(SubmissionJournal(directory / "submissions.sqlite3"), enabled)
+    finally:
+        lease.close()
+    with pytest.raises(ConfigurationError, match="consumed_read_only"):
+        scene.prepare_scene(directory, live._LOADED_BUILD, lambda _: {})
+    assert scene.read_license()["state"] == "proposal_submitted"
+
+
+def test_c24_unmetered_and_duplicate_http_sends_are_blocked_at_the_final_boundary(comparison_enabled, monkeypatch):
+    import httpx
+    from deep_research import run_configuration
+    from deep_research.usage_accounting import usage_scope, request_attempt, _http_dispatch
+    config, directory = comparison_enabled
+    journal = SubmissionJournal(directory / "submissions.sqlite3")
+    record = comparison_start(journal, config)
+    body = {"model": live.MODEL, "reasoning": {"effort": "medium"}, "input": "public synthetic input"}
+    request = httpx.Request("POST", "https://provider.example.invalid/v1/responses", json=body)
+    with pytest.raises(ConfigurationError, match="unmetered_dispatch"):
+        _http_dispatch(request)
+    token = run_configuration._active.set(config)
+    model = SimpleNamespace(model_name=live.MODEL, use_responses_api=True, reasoning_effort=live.EFFORT)
+    sent = []
+    try:
+        with httpx.Client(event_hooks={"request": [_http_dispatch]}, transport=httpx.MockTransport(
+                lambda request: sent.append(request.url.path) or httpx.Response(200, json={}))) as client:
+            with usage_scope({"research_id": "single", "turn_id": "proposal", "effective_config": config},
+                             "clarify_with_user", journal=journal, thread_id="thread", run_id=record["attempts"][-1]["run_id"]):
+                with request_attempt(model, "public input"):
+                    client.send(request)
+                    with pytest.raises(ConfigurationError, match="unmetered_retry"):
+                        client.send(request)
+        assert sent == ["/v1/responses"]
+        assert len((directory / "dispatch.jsonl").read_text().splitlines()) == 1
+        with journal.connection() as db:
+            assert db.execute("SELECT count(*) FROM research_usage_attempts WHERE known_sent=1").fetchone()[0] == 1
+    finally:
+        run_configuration._active.reset(token)
+
+
+def test_c23_c24_light_review_in_writing_has_one_wire_audit_and_persisted_hash(comparison_enabled, monkeypatch):
+    import httpx
+    from langchain_openai import ChatOpenAI
+    from deep_research import run_configuration
+    from deep_research.usage_accounting import usage_scope, operation_scope, request_attempt, receipt_usage
+    config, directory = comparison_enabled
+    journal = SubmissionJournal(directory / "submissions.sqlite3")
+    comparison_start(journal, config)
+    record = journal.reserve("thread", "confirm", {"research_id": "single", "text": "确认并开始研究", "report_policy_version": 2,
+        "selection": config["selection"], "scope": {"version": 1, "action": "confirm", "base_turn_id": "proposal", "selection": {
+            "objects": {}, "direction_ids": ["q"], "custom_directions": []}}}, config)
+    with journal.connection() as db:
+        from deep_research.submission_journal import digest
+        db.execute("INSERT INTO report_delivery_states VALUES(?,?,?,?,?)", (
+            "thread", "confirm", record["payload_hash"], digest(config), json.dumps({"report_versions": [{
+            "complete": True, "research_id": "single", "report_sha256": "a" * 64}]})))
+    sent = []
+    def response(request):
+        sent.append(request.url.path)
+        return httpx.Response(200, json={"id": "response", "object": "response", "created_at": 1, "status": "completed", "model": live.MODEL,
+            "output": [{"type": "message", "id": "message", "role": "assistant", "status": "completed", "content": [{
+                "type": "output_text", "text": "Synthetic review", "annotations": []}]}],
+            "usage": {"input_tokens": 100, "output_tokens": 50, "total_tokens": 150}})
+    monkeypatch.setattr(run_configuration, "archive", live.archive)
+    token = run_configuration._active.set(config)
+    run = record["attempts"][-1]["run_id"]
+    try:
+        with httpx.Client(transport=httpx.MockTransport(response)) as client:
+            model = ChatOpenAI(model=live.MODEL, reasoning_effort="medium", use_responses_api=True, max_retries=0,
+                               api_key="private-fixture-key", base_url="https://provider.example.invalid/v1", http_client=client)
+            with usage_scope({"research_id": "single", "turn_id": "confirm", "effective_config": config},
+                             "final_report_generation", journal=journal, thread_id="thread", run_id=run):
+                with operation_scope("report_review", "same-report"):
+                    with request_attempt(model, [HumanMessage(content="Review public synthetic report")]) as attempt:
+                        attempt.observe(model.invoke([HumanMessage(content="Review public synthetic report")]))
+        rows = [json.loads(line) for line in (directory / "dispatch.jsonl").read_text(encoding="utf-8").splitlines()]
+        assert sent == ["/v1/responses"] and len(rows) == 1
+        assert rows[0]["phase"] == "writing" and rows[0]["operation"] == "report_review"
+        assert rows[0]["persisted_report_hashes"] == ["a" * 64]
+        totals = receipt_usage(journal, "thread", "single", run)
+        assert totals["run_totals"]["model_requests"] == 1 and totals["run_totals"]["total_tokens"] == 150
+        assert totals["costs"]["run"]["unknown_requests"] == 1
+    finally:
+        run_configuration._active.reset(token)
 
 
 @pytest.mark.parametrize("mistake", ["not_enabled", "fixture", "offline", "missing_selection", "wrong_role", "wrong_effective", "wrong_budget", "wrong_tavily"])

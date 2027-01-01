@@ -26,6 +26,15 @@ from deep_research.usage_accounting import (
 BASELINE = json.loads((Path(__file__).parent / "fixtures/research-cost-baseline.json").read_text(encoding="utf-8"))
 
 
+def test_c23_review_recorded_in_writing_is_counted_once_as_review():
+    from deep_research.usage_stages import acceptance_stage, detailed_stage
+    review = {"phase": "writing", "operation": "report_review", "kind": "model", "node_id": "final_report_generation"}
+    assert detailed_stage(review) == acceptance_stage(review) == "review"
+    assert acceptance_stage({**review, "phase": "revision"}) == "revision"
+    assert detailed_stage({**review, "phase": "revision"}) == "review"
+    assert detailed_stage({**review, "operation": "model_request"}) == "writing"
+
+
 @pytest.fixture
 def journal(tmp_path):
     return SubmissionJournal(tmp_path / "submissions.sqlite3")
@@ -517,6 +526,77 @@ def test_page_summary_pipeline_keeps_final_cumulative_usage(journal, monkeypatch
     assert ("An offline summary" in results[url]["content"]) == (outcome == "complete")
     if outcome != "complete":
         assert "实际来源原文" in results[url]["content"]
+
+
+def test_c23_two_page_operations_four_transfers_three_incomplete_and_late_success(journal, monkeypatch, summary_pipeline):
+    """Exercise actual streaming, pipeline retries and the durable budget together."""
+    import threading
+    from deep_research.run_configuration import active_model_revision
+    pages, utils = summary_pipeline
+    first_b, second_a, second_b, third_settled = (threading.Event() for _ in range(4))
+    lock, counts, calls = threading.Lock(), {"PAGE-A": 0, "PAGE-B": 0}, []
+    monkeypatch.setattr(pages.random, "uniform", lambda *_: 0)
+
+    def handler(request):
+        label = "PAGE-A" if "PAGE-A" in request.content.decode() else "PAGE-B"
+        with lock:
+            counts[label] += 1
+            ordinal = counts[label]
+            calls.append((label, ordinal))
+        if (label, ordinal) == ("PAGE-A", 1):
+            assert first_b.wait(5)
+        elif (label, ordinal) == ("PAGE-B", 1):
+            first_b.set()
+            assert second_a.wait(5)
+        elif label == "PAGE-A":
+            second_a.set()
+            assert second_b.wait(5)
+        else:
+            second_b.set()
+            assert third_settled.wait(5)
+        complete = (label, ordinal) == ("PAGE-B", 2)
+        values = [{"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{
+            "index": 0, "id": "summary", "type": "function", "function": {
+                "name": "Summary", "arguments": json.dumps({"summary": "Complete PAGE-B summary", "key_excerpts": "Original condition"})}}]},
+            "finish_reason": None}]},
+            *([{"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]}] if complete else []),
+            {"choices": [], "usage": {"prompt_tokens": 400, "completion_tokens": 100, "total_tokens": 500}}]
+        for value in values:
+            value.update(id="summary", object="chat.completion.chunk", model="fixture", created=1)
+        return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
+            text="".join("data: " + json.dumps(value) + "\n\n" for value in values) + "data: [DONE]\n\n")
+
+    def summarize(body):
+        try:
+            return utils.summarize_webpage_content(body, propagate=True)
+        except Exception:
+            if "PAGE-A" in body and counts["PAGE-A"] == 2:
+                third_settled.set()
+            raise
+
+    originals = {f"https://example.org/{label}": {"title": label, "score": 1,
+        "raw_content": label + " documented original condition. " * 400, "content": label} for label in counts}
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        model = ChatOpenAI(model="fixture", api_key="offline-fixture-key", base_url="https://example.invalid/v1",
+                           http_client=client, max_retries=0)
+        monkeypatch.setattr(utils, "summarization_model", model)
+        with usage_scope(state(), "tool_node", journal=journal, thread_id="thread", run_id="run", rates=[]):
+            results = pages.process_pages(originals, summarize, attempts=2)
+            assert summary_disabled(active_model_revision("SUMMARIZATION")), receipt_usage(journal, "thread", "research", "run")
+    snapshot = receipt_usage(journal, "thread", "research", "run")
+    assert counts == {"PAGE-A": 2, "PAGE-B": 2} and len(calls) == 4
+    assert snapshot["run_totals"]["model_requests"] == 4
+    assert snapshot["run_totals"]["retries"] == 2 and snapshot["run_totals"]["failed_requests"] == 3
+    assert snapshot["run_totals"]["total_tokens"] == 2000
+    assert snapshot["budget"]["summaries"] == {"used": 4, "reserved": 0, "remaining": 20}
+    assert snapshot["costs"]["run"] == {"actual": [], "estimated": [], "unknown_requests": 4}
+    assert "实际来源原文" in results["https://example.org/PAGE-A"]["content"]
+    assert "Complete PAGE-B summary" in results["https://example.org/PAGE-B"]["content"]
+    assert len(pages._cache) == 1
+    with journal.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM research_usage_operations WHERE operation='page_summary'").fetchone()[0] == 2
+        assert [tuple(row) for row in db.execute("SELECT ordinal,is_retry,status FROM research_usage_attempts ORDER BY rowid")] == [
+            (1, 0, "failed"), (1, 0, "failed"), (2, 1, "failed"), (2, 1, "completed")]
 
 
 def test_scoping_collect_keeps_one_logical_search_across_decreasing_timeouts(journal, monkeypatch):

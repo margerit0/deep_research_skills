@@ -1836,6 +1836,49 @@ def test_research_events_stream_before_child_finishes_and_match_checkpoint(harne
     assert harness.graph.get_state(harness.config).values["research_events"] == events
 
 
+@pytest.mark.parametrize("stop", ["no_effective_next_step", "tool_decision_unavailable", "supervisor_decision_not_saved", "materials_sufficient", "budget_exhausted"])
+@pytest.mark.parametrize("limited", [False, True])
+def test_l15_l16_same_facts_settle_identically_in_supervisor_and_report(stop, limited):
+    from tests.comparison_direction_fixtures import material_state, native_gap_state
+    from deep_research.research_budget import validate_coverage
+    state = native_gap_state()[0] if limited else material_state(origin=True)
+    state.update(research_iterations=4, research_stop_reason=stop, supervisor_status="completed")
+    state["research_coverage"] = validate_coverage(state, [])
+    messages = [ToolMessage(content=state["notes"][0], name="ConductResearch", tool_call_id="integrated")]
+    result = supervisor._finish(state, messages, []).update
+    assert result["supervisor_status"] == ("partial" if limited else "completed")
+    complete = full.complete_report({**state, **result, "notes": [*state["notes"], *result["notes"]]}, "# 完整比较报告\n已经取得材料，尚未判断项目继续明确保留。", {}, [], result["research_errors"])
+    assert complete["research_status"] == ("partial" if limited else "succeeded")
+    assert complete["research_phase"] == "complete" and result["research_stop_reason"] == stop
+    if not limited:
+        assert any(row["status"] == "pending" for row in result["research_coverage"]["directions"])
+
+
+@pytest.mark.parametrize("blocker", ["missing", "damaged", "false_complete", "no_material", "awaiting_input", "pending", "unknown", "failed"])
+def test_l17_report_presence_cannot_override_blockers_or_damaged_facts(blocker):
+    from tests.comparison_direction_fixtures import material_state
+    from deep_research.research_budget import validate_coverage
+    state = material_state(origin=True)
+    state.update(research_coverage=validate_coverage(state, []), supervisor_status="completed", research_stop_reason="tool_decision_unavailable")
+    errors = []
+    if blocker == "missing":
+        state.pop("research_coverage")
+    elif blocker == "damaged":
+        state["research_coverage"]["version"] = 99
+    elif blocker == "false_complete":
+        state["research_coverage"]["complete"] = True
+    elif blocker == "no_material":
+        state.update(notes=[], sources=[], source_evidence=[])
+    elif blocker == "unknown":
+        errors = [{"code": "researcher_receipt_unknown", "node": "supervisor_subgraph", "message": "实际外发待对账"}]
+    else:
+        state["task_records"][0]["status"] = blocker
+    result = full.complete_report(state, "# 一份正文\n正文不是成功证明。", {}, [], errors)
+    assert result["research_status"] != "succeeded"
+    assert result["research_status"] == ("failed" if blocker == "no_material" else "awaiting_input" if blocker == "awaiting_input" else
+                                         "running" if blocker in {"pending", "unknown"} else "partial")
+
+
 def test_parallel_and_later_delegations_keep_distinct_task_outcomes(harness):
     def delegate(call_id, topic):
         return {

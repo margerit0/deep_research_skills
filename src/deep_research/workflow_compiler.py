@@ -66,7 +66,8 @@ def compile_workflow(
             event_sink(config, binding, node, "started", 0)
             try:
                 business = await invoke_business(
-                    node, state, installed[(node.type, node.type_version)]
+                    node, {**state, "workflow_binding": expected} if node.type == "prepare_research" else state,
+                    installed[(node.type, node.type_version)]
                 )
                 update, result = business.update, business.result
                 if node.type == "prepare_research" and result.outcome == "continue":

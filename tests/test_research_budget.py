@@ -1227,3 +1227,29 @@ def test_e2_wrapped_exceptions_are_selected_or_omitted_with_the_whole_fact():
     assert not short or fact in short
     enough = "\n".join(bounded_materials([body], len(fact) + 100))
     assert fact in enough
+
+
+def test_t45_t47_verified_followup_deduplicates_and_respects_remaining_budget(monkeypatch, tmp_path):
+    from tests.comparison_direction_fixtures import native_gap_state
+    from deep_research.agent_tool_calls import ToolBatch
+    from deep_research.multi_agent_supervisor import admitted_delegations
+    from deep_research.research_admission import search_allowed
+    from deep_research.submission_journal import SubmissionJournal
+    from deep_research.usage_accounting import usage_scope
+    state, _, call = native_gap_state()
+    from copy import deepcopy
+    duplicate = deepcopy(call)
+    duplicate["id"] = "duplicate"
+    duplicate["args"]["research_topic"] = "查证 Claude Code 原生能力的一手材料"
+    batch, admitted, rejected = admitted_delegations(state, ToolBatch([call, duplicate]), 2, None)
+    assert len(admitted) == 1 and rejected == [{"tool_call_id": "duplicate", "reason": "duplicate_plan"}]
+    assert len(batch.plans) == 1
+    state["effective_config"]["research_budget"]["query_limit"] = 0
+    journal = SubmissionJournal(tmp_path / "no-balance.sqlite3")
+    with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id="run"):
+        _, admitted, rejected = admitted_delegations(state, ToolBatch([call]), 2, None)
+    assert not admitted and rejected[0]["reason"] == "follow_up_not_authorized"
+    state["research_coverage"]["directions"][1]["active_gaps"] = []
+    state["budget_context"] = {"initial_discovery": False}
+    # The service does not turn pending questions into another discovery round.
+    assert not search_allowed({**state, "research_coverage": {}, "task_records": [], "sources": [], "source_evidence": []})

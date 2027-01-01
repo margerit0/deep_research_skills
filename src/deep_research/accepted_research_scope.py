@@ -112,8 +112,14 @@ def scope_snapshot(proposal, texts, *, question_mapping=None):
         snapshot.update(schema_revision=3, proposal_turn_id=proposal.proposal_turn_id,
                         questions=questions, directions=question_directions(questions),
                         source_rules=list(question_mapping["requirements"]))
-        snapshot["excluded"] = list(dict.fromkeys([*proposal.excluded, *(row["text"]
-            for row in question_mapping["questions"] if row["title"] not in fixed.directions)]))
+        if question_mapping["version"] == 2:
+            accepted_ids = {row["id"] for row in questions}
+            snapshot.update(question_policy_version=2, excluded=list(proposal.excluded),
+                unselected_questions=[{key: row[key] for key in ("id", "text", "title", "object_ids")}
+                                      for row in question_mapping["questions"] if row["id"] not in accepted_ids])
+        else:
+            snapshot["excluded"] = list(dict.fromkeys([*proposal.excluded, *(row["text"]
+                for row in question_mapping["questions"] if row["title"] not in fixed.directions)]))
         snapshot["scope_sha256"] = scope_digest(snapshot)
     return snapshot
 
@@ -261,6 +267,9 @@ def query_within_scope(state, query):
         return True
     if scope.get("version") != 1 or not isinstance(query, str):
         return False
+    if scope.get("question_policy_version") == 2:
+        from deep_research.research_objectives import query_permission
+        return query_permission(state, query, scope)
     assigned = state.get("budget_context", {}).get("object_ids")
     if assigned and any(identity not in assigned for identity in _named_objects(query, scope["objects"])):
         return False
@@ -293,7 +302,7 @@ def _matching_directions(args, scope):
     return list(dict.fromkeys(selected))
 
 
-def validate_scope_call(state, call):
+def validate_scope_call(state, call, *, diagnostics=None):
     """Return a safe executable call, or no permission. Legacy scope stays intact."""
     scope = scope_for(state)
     if scope is None:
@@ -302,7 +311,7 @@ def validate_scope_call(state, call):
         return None
     if scope.get("schema_revision") == 3:
         from deep_research.research_plan import bind_question_call
-        return bind_question_call(state, call, scope)
+        return bind_question_call(state, call, scope, diagnostics=diagnostics)
     args = call.get("args")
     if not isinstance(args, dict) or not isinstance(args.get("research_topic"), str) or not args["research_topic"].strip():
         return None

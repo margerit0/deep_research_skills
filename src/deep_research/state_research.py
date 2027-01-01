@@ -54,6 +54,8 @@ class ResearcherState(TypedDict):
     workflow_binding: dict
     coverage_requirements: list[dict]
     budget_context: dict
+    research_id: str
+    turn_id: str
 
 class ResearcherOutputState(TypedDict):
     """

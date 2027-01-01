@@ -2,9 +2,11 @@ import { backendConfigSchema, type BackendConfig, type RunSelection } from '../s
 
 export const liveToolQuestion = '请比较 Python 3.13 的实验性自由线程 CPython 构建和默认 GIL 构建，面向准备试用的开发者。分别说明 GIL 状态、C 扩展兼容性、适用限制。只使用 Python 官方文档或 PEP，引用至少两份可核对的官方来源。中文报告约 800 字，不确定的条件请明确说明。无需做速度排名或成本测算。'
 export const liveToolModel = 'deepseek-v4.1-flash-1017'
+export const liveComparisonQuestion = '对比 Claude Code 和 Orca的区别'
 export const liveToolRoles = ['SCOPING', 'SUPERVISOR', 'RESEARCHER', 'SUMMARIZATION', 'COMPRESSION', 'FINAL_REPORT'] as const
 
 export function liveToolEnvironment(environment: Record<string, string | undefined>) {
+  if (environment.ATLAS_DEEPSEEK_COMPARISON_LIVE === '1') throw new Error('两个真实专项互斥')
   if (environment.ATLAS_DEEPSEEK_TOOL_CALLS_LIVE !== '1' || environment.ATLAS_LIVE !== '1')
     throw new Error('显式启用 ATLAS_LIVE=1 和 ATLAS_DEEPSEEK_TOOL_CALLS_LIVE=1 才能执行本项实跑')
   if (Object.entries(environment).some(([key, value]) =>
@@ -16,6 +18,7 @@ export function liveToolEnvironment(environment: Record<string, string | undefin
 export function liveToolConfiguration(value: unknown, expectedBuild: string, expectedScene?: string): { config: BackendConfig; id: string; selection: RunSelection } {
   const config = backendConfigSchema.parse(value)
   const guard = (value as { tool_calls_live_acceptance?: Record<string, unknown> }).tool_calls_live_acceptance
+  if (guard?.study === 'comparison_directions') throw new Error('两个真实专项互斥')
   if (guard?.version !== 1 || guard.mode !== 'real' || guard.enabled !== true || guard.graph !== 'research_agent_full'
       || guard.build !== expectedBuild || guard.model !== liveToolModel || guard.provider !== 'openai-responses' || guard.effort !== 'medium')
     throw new Error('后端不是本次构建的专用真实研究入口')
@@ -49,6 +52,55 @@ export function liveToolSubmission(body: Record<string, unknown>, selection: Run
   if (ordinal > 1 || scope?.action !== (ordinal === 0 ? 'start' : 'confirm')
       || (ordinal === 0 && body.text !== liveToolQuestion))
     throw new Error('本项只允许一次新提案和一次正式确认，禁止另建研究、补答、修订或重跑')
+}
+
+export function liveComparisonEnvironment(environment: Record<string, string | undefined>) {
+  if (environment.ATLAS_LIVE !== '1' || environment.ATLAS_DEEPSEEK_COMPARISON_LIVE !== '1')
+    throw new Error('显式启用 ATLAS_LIVE=1 和 ATLAS_DEEPSEEK_COMPARISON_LIVE=1')
+  if (environment.ATLAS_DEEPSEEK_TOOL_CALLS_LIVE === '1') throw new Error('两个真实专项互斥')
+  if (Object.entries(environment).some(([key, value]) =>
+    (key === 'ATLAS_SUBMISSION_API' || key === 'ATLAS_OFFLINE_ENABLED' || key.startsWith('ATLAS_') && key.includes('FIXTURE'))
+      && !!value && !['0', 'false'].includes(value.toLowerCase()))) throw new Error('真实专项不能与离线或替身模式混用')
+}
+
+export function liveComparisonConfiguration(value: unknown, build: string, scene: string) {
+  const guard = (value as { tool_calls_live_acceptance?: Record<string, any> }).tool_calls_live_acceptance
+  if (guard?.study !== 'comparison_directions' || guard.authorization?.version !== 1 ||
+      guard.authorization?.state !== 'preflight' || guard.authorization.consumed !== false ||
+      guard.activity?.unsettled_attempts !== 0) throw new Error('固定比较专项未就绪或已消耗，只能只读对账')
+  const compatible = { ...(value as object), tool_calls_live_acceptance: { ...guard, study: 'agent_tool_calls' } }
+  return liveToolConfiguration(compatible, build, scene)
+}
+
+export function liveComparisonSubmission(body: Record<string, unknown>, selection: RunSelection, ordinal: number) {
+  const scope = body.scope as Record<string, any> | undefined
+  if (ordinal === 0 && body.text !== liveComparisonQuestion) throw new Error('比较专项必须使用固定原题')
+  if (body.workflow_ref || body.task_id || (body.selection as RunSelection | undefined)?.skills.mode !== 'auto')
+    throw new Error('比较专项只允许标准图与自动 Skill')
+  liveToolSubmission({ ...body, text: ordinal === 0 ? liveToolQuestion : body.text }, selection, ordinal)
+  if (ordinal === 1 && (!Array.isArray(scope?.selection?.direction_ids) || !scope.selection.direction_ids.length ||
+      scope.selection.custom_directions?.length)) throw new Error('比较专项禁止自填或空范围帮助通过')
+}
+
+export function liveComparisonBuild(value: any, expectedBuild: string, expectedRoot: string) {
+  if (value?.version !== 1 || value.build !== expectedBuild || value.root !== expectedRoot)
+    throw new Error('实际前端构建或工作区不一致，禁止业务提交')
+}
+
+export function comparisonProposalStructure(proposal: any, mapping: any) {
+  const chosen = (proposal?.objects ?? []).map((o: any) => o.candidates?.find((c: any) => c.id === o.selected))
+  const objectNames = chosen.filter(Boolean).map((c: any) => c.name)
+  const objectValid = proposal?.status === 'ready' && chosen.length === 2 && chosen.every(Boolean) &&
+    objectNames.some((name: string) => /Claude\s*Code/i.test(name)) && objectNames.some((name: string) => /Orca/i.test(name))
+  const rows = mapping?.version === 2 && mapping.research_id === proposal?.research_id && mapping.proposal_turn_id === proposal?.proposal_turn_id
+    ? mapping.questions : []
+  const structuralReady = objectValid && rows.length >= 4 && new Set(rows.map((q: any) => q.text.trim())).size === rows.length &&
+    rows.every((q: any) => ['explicit', 'recommended', 'optional'].includes(q.origin) && proposal.directions.some((d: any) => d.id === q.id)) &&
+    rows.some((q: any) => q.origin === 'recommended' && q.default_checked) &&
+    rows.some((q: any) => q.origin === 'optional' && !q.default_checked)
+  return { objectValid, objectNames, structuralReady, semanticAssessmentRequired: true,
+    questions: rows.map((q: any) => ({ id: q.id, title: q.title, text: q.text, origin: q.origin, default_checked: q.default_checked,
+      object_ids: q.object_ids, conditions: q.conditions, user_requirement: q.user_requirement })) }
 }
 
 export function assessLiveProposal(proposal: any, mapping?: any) {

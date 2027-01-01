@@ -24,9 +24,10 @@ class ToolIssue:
     rule: str
     call_id: str | None = None
     correctable: bool = True
+    stage: str = "initial"
 
     def public(self):
-        return {key: getattr(self, key) for key in ("position", "name", "path", "code", "rule", "call_id", "correctable")}
+        return {key: getattr(self, key) for key in ("position", "name", "path", "code", "rule", "call_id", "correctable", "stage")}
 
 
 @dataclass
@@ -35,17 +36,20 @@ class ToolBatch:
     issues: list[ToolIssue] = field(default_factory=list)
     findings: list = field(default_factory=list)
     plans: dict = field(default_factory=dict)
+    diagnostics: list = field(default_factory=list)
 
     @property
     def needs_correction(self):
         return any(issue.correctable for issue in self.issues)
 
     def snapshot(self):
-        return {"calls": self.calls, "issues": [issue.public() for issue in self.issues], "findings": self.findings}
+        return {"version": 2, "calls": self.calls, "issues": [issue.public() for issue in self.issues],
+                "findings": self.findings, "diagnostics": self.diagnostics}
 
     @classmethod
     def restore(cls, value):
-        return cls(value["calls"], [ToolIssue(**item) for item in value["issues"]], value["findings"])
+        return cls(value["calls"], [ToolIssue(**item) for item in value["issues"]], value["findings"],
+                   diagnostics=value.get("diagnostics", []))
 
 
 def _identity(value):
@@ -53,7 +57,27 @@ def _identity(value):
     return value if isinstance(value, str) and value.strip() and len(value) <= 128 else None
 
 
-def validate_tool_calls(response, tools, *, semantic=None, forbidden_tools=()):
+def _controlled_path(document, location, unknowns):
+    node, path = document, []
+    for part in location:
+        while "$ref" in node:
+            node = document.get("$defs", {}).get(node["$ref"].rsplit("/", 1)[-1], {})
+        if isinstance(part, int):
+            path.append(str(part))
+            node = node.get("items", {})
+        elif part in node.get("properties", {}):
+            path.append(part)
+            node = node["properties"][part]
+        else:
+            identity = tuple(location[:len(path) + 1])
+            if identity not in unknowns:
+                unknowns[identity] = "unknown_" + str(len(unknowns) + 1)
+            path.append(unknowns[identity])
+            node = {}
+    return "args" + ("." + ".".join(path) if path else "")
+
+
+def validate_tool_calls(response, tools, *, semantic=None, forbidden_tools=(), stage="initial"):
     """Isolate conflicting ID groups; retain every independently valid action."""
     schemas = {tool.name: tool.get_input_schema() for tool in tools}
     batch = ToolBatch()
@@ -65,7 +89,9 @@ def validate_tool_calls(response, tools, *, semantic=None, forbidden_tools=()):
         label = name if known else "tool"
         call_id = _identity(original.get("id"))
         def issue(path, code, rule, *, correctable=True):
-            batch.issues.append(ToolIssue(position, label, path, code, rule, call_id, correctable))
+            if not any(item.position == position and item.name == label and item.path == path and item.code == code
+                       for item in batch.issues):
+                batch.issues.append(ToolIssue(position, label, path, code, rule, call_id, correctable, stage))
         if call_id is None or identities[call_id] > 1:
             call_id = None
             issue("id", "call_identity", "调用身份必须非空且在本批内唯一；按受控位置返回修正项")
@@ -85,6 +111,7 @@ def validate_tool_calls(response, tools, *, semantic=None, forbidden_tools=()):
         args = deepcopy(args)
         schema = schemas[name]
         document = schema.model_json_schema()
+        unknowns = {}
         # Optional observations can stand alone; one bad observation must not
         # invalidate the delegation or erase other already-visible judgments.
         if "coverage" in args and "coverage" in schema.model_fields:
@@ -103,16 +130,17 @@ def validate_tool_calls(response, tools, *, semantic=None, forbidden_tools=()):
             args["coverage"] = findings
             batch.findings.extend(findings)
         before = len(batch.issues)
-        for key in args.keys() - schema.model_fields.keys():
-            issue("args", "extra_forbidden", "删除 schema 未声明的参数属性")
+        for key in sorted(args.keys() - schema.model_fields.keys()):
+            issue(_controlled_path(document, (key,), unknowns), "extra_forbidden",
+                  "删除 schema 未声明的参数属性；合法字段：" + ", ".join(sorted(schema.model_fields)))
         try:
             parsed = schema.model_validate(args, strict=True)
         except ValidationError as exc:
             for item in exc.errors(include_input=False, include_url=False)[:64]:
-                path, node = _schema_error_field(document, item["loc"])
+                _, node = _schema_error_field(document, item["loc"])
                 rule = _validation_rule(item, node)
                 code = item["type"] if rule != "请核对字段类型及取值约束" else "validation"
-                issue("args" + ("." + path if path != "JSON" else ""), code, rule)
+                issue(_controlled_path(document, item["loc"], unknowns), code, rule)
             continue
         if len(batch.issues) != before:
             continue
@@ -130,6 +158,8 @@ def validate_tool_calls(response, tools, *, semantic=None, forbidden_tools=()):
                 issue(path, code, rule, correctable=correctable)
                 continue
         batch.calls.append({"name": name, "id": call_id, "args": normalized, "type": "tool_call"})
+    batch.diagnostics = [{"stage": stage, "position": item.position, "name": item.name,
+                          "path": item.path, "code": item.code, "outcome": "invalid"} for item in batch.issues]
     return batch
 
 
@@ -189,9 +219,9 @@ def correction_messages(messages, batch, *, first=False, role="SUPERVISOR"):
 
 def merge_correction(batch, corrected, tools, *, semantic=None, first=False):
     """Map to controlled positions, never authorize via arbitrary new model IDs."""
-    verified = validate_tool_calls(corrected, tools, semantic=semantic)
+    verified = validate_tool_calls(corrected, tools, semantic=semantic, stage="correction")
     targets = {item.position: item for item in batch.issues if item.correctable}
-    selected, used = [], set()
+    selected, used, pairs = [], set(), []
     frozen_ids = {call["id"] for call in batch.calls}
     frozen_values = {(call["name"], json.dumps(call["args"], sort_keys=True, ensure_ascii=False)) for call in batch.calls}
     candidates = [call for call in verified.calls if call["id"] not in frozen_ids and
@@ -210,22 +240,42 @@ def merge_correction(batch, corrected, tools, *, semantic=None, first=False):
         elif target.name != "tool" and call["name"] != target.name:
             continue
         used.add(position)
+        pairs.append({"stage": "correction", "position": position,
+                      "correction_position": next(index for index, original in enumerate(corrected.tool_calls, 1) if original.get("id") == call["id"]),
+                      "outcome": "accepted"})
         # Original unique IDs keep task identities stable across correction.
         identity = target.call_id if target.call_id and target.call_id not in accepted_ids else f"validated_{position}"
         while identity in accepted_ids:
             identity += "_valid"
         accepted_ids.add(identity)
         selected.append({**call, "id": identity})
+    for position in sorted(set(targets) - used):
+        matches = [item for item in verified.issues if item.call_id == f"repair_{position}"]
+        if not matches and len(targets) == 1 and len([*corrected.tool_calls, *corrected.invalid_tool_calls]) == 1:
+            matches = verified.issues
+        pairs.append({"stage": "correction", "position": position,
+                      **({"correction_position": matches[0].position} if matches else {}),
+                      "outcome": "still_invalid" if matches else "unpaired"})
     return ToolBatch([*batch.calls, *selected],
-                     [item for item in batch.issues if not item.correctable or item.position not in used],
-                     [*batch.findings, *[item for call in selected for item in call["args"].get("coverage", [])]])
+                     [*[item for item in batch.issues if not item.correctable or item.position not in used], *verified.issues],
+                     [*batch.findings, *[item for call in selected for item in call["args"].get("coverage", [])]],
+                     diagnostics=[*batch.diagnostics, *verified.diagnostics, *pairs])
+
+
+def record_correction_failure(batch):
+    batch.diagnostics.extend({"stage": "correction", "position": position, "outcome": "transport_failed"}
+                             for position in sorted({item.position for item in batch.issues if item.correctable}))
 
 
 def validated_response(response, batch, *, stop=False, reason=None, corrected=False):
+    diagnostics = list(batch.diagnostics)
+    if corrected and not any(item.get("stage") == "correction" for item in diagnostics):
+        diagnostics.append({"stage": "correction", "position": 0, "outcome": "no_valid_result"})
     metadata = {**response.response_metadata,
                 "atlas_tool_validation": {"version": 1, "corrected": corrected,
                     "stop": stop, "reason": reason,
-                    "codes": list(dict.fromkeys(issue.code for issue in batch.issues))},
+                    "codes": list(dict.fromkeys(issue.code for issue in batch.issues)),
+                    "diagnostics": diagnostics[:128]},
                 "atlas_independent_coverage": batch.findings}
     return response.model_copy(update={"tool_calls": batch.calls, "invalid_tool_calls": [],
                                        "content": "" if batch.issues or corrected else response.content,

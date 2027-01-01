@@ -188,7 +188,18 @@ class LightCoverageFinding(CoverageFinding):
     conflicts: list[str | LightCoverageGap] = Field(default=[], max_length=32)
 
 
+class EvidenceTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    question_id: str = Field(min_length=1, max_length=128)
+    object_id: str | None = Field(default=None, max_length=128)
+    purpose: str = Field(min_length=1, max_length=2000,
+        description="Concrete evidence purpose for this accepted question and primary object. A peer may be relationship context, never an additional independent target.")
+
+
 class LightResearchDelegation(ResearchDelegation):
+    gap_ref: str | None = Field(default=None, min_length=1, max_length=128,
+        description="Local id of one verified gap submitted in this same decision. The service binds a stable gap id; prose alone never grants permission.")
+    evidence_targets: list[EvidenceTarget] = Field(default=[], max_length=32)
     coverage: list[LightCoverageFinding] = Field(default=[], max_length=32,
         description="Assess already visible material and concrete unresolved conditions within this decision.")
 

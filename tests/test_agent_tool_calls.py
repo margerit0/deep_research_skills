@@ -12,6 +12,58 @@ import httpx
 import pytest
 
 
+@pytest.mark.parametrize("path", ["normal", "correction", "structured_fallback"])
+def test_t41_t42_same_plan_for_normal_corrected_and_structured_decisions(path):
+    from deep_research.agent_tool_calls import validate_tool_calls, merge_correction, ToolBatch
+    from deep_research.multi_agent_supervisor import admitted_delegations, light_supervisor_tool_definitions
+    from deep_research.state_multi_agent_supervisor import LightInitialResearchPlan
+    from tests.comparison_direction_fixtures import comparison_state, side_call, LOCATORS
+    state = comparison_state(origin=True)
+    raw = side_call(state, relation=True, urls=LOCATORS)
+    good = AIMessage(content="", tool_calls=[raw])
+    if path == "correction":
+        bad = AIMessage(content="", tool_calls=[{**raw, "args": {**raw["args"], "undeclared-private-key": "PRIVATE_VALUE"}}])
+        batch = validate_tool_calls(bad, light_supervisor_tool_definitions)
+        batch = merge_correction(batch, AIMessage(content="", tool_calls=[{**raw, "id": "repair_1"}]), light_supervisor_tool_definitions, first=True)
+    elif path == "structured_fallback":
+        plan = LightInitialResearchPlan.model_validate({"delegations": [raw["args"]]})
+        batch = validate_tool_calls(AIMessage(content="", tool_calls=[{**raw, "args": plan.delegations[0].model_dump(exclude_none=True)}]), light_supervisor_tool_definitions)
+    else:
+        batch = validate_tool_calls(good, light_supervisor_tool_definitions)
+    assert not batch.needs_correction
+    result, admitted, rejected = admitted_delegations(state, batch, 1, None)
+    reference = admitted_delegations(state, validate_tool_calls(good, light_supervisor_tool_definitions), 1, None)[0]
+    assert not rejected and len(admitted) == 1
+    assert result.plans[raw["id"]] == reference.plans[raw["id"]]
+    assert "PRIVATE" not in json.dumps(batch.snapshot())
+
+
+@pytest.mark.parametrize("repair", ["valid", "still_invalid", "unpaired", "transport_failed"])
+def test_c22_unknown_fields_are_anonymous_deduplicated_and_correctly_paired(repair):
+    from deep_research.agent_tool_calls import validate_tool_calls, merge_correction, correction_messages, record_correction_failure, validated_response
+    from deep_research.multi_agent_supervisor import light_supervisor_tool_definitions
+    raw = {"name": "ConductResearch", "id": "broken", "args": {"research_topic": "核对原任务", "sensitive_unknown_key": "SECRET_VALUE"}}
+    original = AIMessage(content="private reasoning", tool_calls=[raw])
+    batch = validate_tool_calls(original, light_supervisor_tool_definitions)
+    assert len(batch.issues) == 1 and batch.issues[0].path == "args.unknown_1"
+    assert "research_topic" in correction_messages([], batch)[-1].content
+    if repair == "transport_failed":
+        record_correction_failure(batch)
+    else:
+        if repair == "unpaired":
+            original = AIMessage(content="", tool_calls=[raw, {**raw, "id": "another"}])
+            batch = validate_tool_calls(original, light_supervisor_tool_definitions)
+        fixed = {"name": "ConductResearch", "id": "unmatched" if repair == "unpaired" else "repair_1",
+                 "args": {"research_topic": "核对原任务", **({"different_unknown": "ANOTHER_SECRET"} if repair == "still_invalid" else {})}}
+        batch = merge_correction(batch, AIMessage(content="", tool_calls=[fixed]), light_supervisor_tool_definitions)
+    response = validated_response(original, batch, corrected=True, stop=repair != "valid")
+    diagnostic = response.response_metadata["atlas_tool_validation"]["diagnostics"]
+    assert any(row.get("outcome") == ("accepted" if repair == "valid" else repair) for row in diagnostic)
+    text = json.dumps({"batch": batch.snapshot(), "diagnostic": diagnostic}, ensure_ascii=False)
+    assert all(word not in text for word in ["sensitive_unknown_key", "SECRET_VALUE", "different_unknown", "ANOTHER_SECRET", "private reasoning"])
+    assert batch.needs_correction == (repair != "valid")
+
+
 def test_t37_multiple_questions_share_work_and_same_question_has_distinct_work():
     from deep_research.agent_tool_calls import ToolBatch
     from deep_research.multi_agent_supervisor import admitted_delegations
@@ -352,7 +404,8 @@ def test_t27_corrected_followup_is_dispatched_only_for_a_current_real_gap(tmp_pa
     assert not any(error["code"] == "researcher_failed" for error in result["research_errors"])
 
 
-def test_t28_first_json_plan_is_exactly_one_additional_physical_request(tmp_path, monkeypatch):
+@pytest.mark.parametrize("initial", ["no_tools", "extra_fields"])
+def test_t28_first_json_plan_is_exactly_one_additional_physical_request(tmp_path, monkeypatch, initial):
     state, sent = t26_state(), []
     journal = SubmissionJournal(tmp_path / "plan.sqlite3")
     record = journal.reserve("thread", "confirmed", {"research_id": state["research_id"], "text": "synthetic scope", "expected_turn_id": None},
@@ -361,7 +414,15 @@ def test_t28_first_json_plan_is_exactly_one_additional_physical_request(tmp_path
     def handle(request):
         sent.append(request)
         body = json.loads(request.content)
-        text = "ready" if len(sent) == 1 else json.dumps({"delegations": [{"research_topic": "定位", "dimensions": ["定位"]}]}, ensure_ascii=False)
+        topics = ["定位"] if initial == "no_tools" else ["定位", "隔离", "支持范围"]
+        if len(sent) == 1 and initial == "extra_fields":
+            bad = [{"id": f"bad-{i}", "type": "function", "function": {"name": "ConductResearch",
+                    "arguments": json.dumps({"research_topic": topic, "sensitive_unknown_key": "PRIVATE_VALUE"})}}
+                   for i, topic in enumerate(topics[:2])]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                text=event({"role": "assistant", "content": "private reasoning", "tool_calls": bad}) + event({}, "stop") + "data: [DONE]\n\n")
+        text = "ready" if len(sent) == 1 else json.dumps({"delegations": [
+            {"research_topic": topic, "dimensions": [topic]} for topic in topics]}, ensure_ascii=False)
         if len(sent) == 2:
             assert body["response_format"] == {"type": "json_object"}
         return httpx.Response(200, headers={"content-type": "text/event-stream"},
@@ -375,10 +436,25 @@ def test_t28_first_json_plan_is_exactly_one_additional_physical_request(tmp_path
                 monkeypatch.setattr(supervisor, "selected_model", lambda role, default, **kwargs:
                     model.bind_tools(kwargs["tools"]) if "tools" in kwargs else model)
                 with usage_scope(state, "supervisor", journal=journal, thread_id="thread", run_id="run"):
-                    return await supervisor.supervisor(state)
+                    result = await supervisor.supervisor(state)
+                    replay = await supervisor.supervisor(state)
+                    assert replay.update["supervisor_messages"][0].response_metadata["atlas_decision_replayed"] is True
+                    return result
     result = asyncio.run(run())
     assert result.goto == "supervisor_tools" and len(sent) == 2
-    assert len(tasks.records()) == 1 and tasks.records()[0]["research_topic"] == "定位"
+    calls = result.update["supervisor_messages"][0].tool_calls
+    assert [call["args"]["research_topic"] for call in calls] == (["定位"] if initial == "no_tools" else ["定位", "隔离", "支持范围"])
+    assert {row["task_id"]: row["research_topic"] for row in tasks.records()} == {
+        tasks.task_id(1, call["id"]): call["args"]["research_topic"] for call in calls}
+    metadata = result.update["supervisor_messages"][0].response_metadata["atlas_tool_validation"]
+    diagnostics = metadata["diagnostics"]
+    assert any(row.get("mode") == "structured_fallback" and row["outcome"] == "accepted" for row in diagnostics)
+    assert not any(row["outcome"] == "no_valid_result" for row in diagnostics)
+    assert any(row["stage"] == "initial" for row in diagnostics)
+    if initial == "extra_fields":
+        assert {row["position"] for row in diagnostics if row["stage"] == "initial"} == {1, 2}
+        assert {row["position"] for row in diagnostics if row["outcome"] == "unpaired"} == {1, 2}
+    assert not any(word in json.dumps(metadata) for word in ["sensitive_unknown_key", "PRIVATE_VALUE", "private reasoning"])
     totals = receipt_usage(journal, "thread", state["research_id"], "run")["run_totals"]
     assert totals["model_requests"] == 2 and totals["corrections"] == 1 and totals["fallbacks"] == 0
     assert totals["search_requests"] == 0

@@ -32,6 +32,7 @@
     "src/deep_research/tool_calls_live.py",
     "frontend/src/components/ScopeCard.tsx",
     "frontend/src/components/LiveReport.tsx",
+    "frontend/src/components/Graph.tsx",
     "frontend/src/data/liveSchema.ts",
     "frontend/src/data/executionRecovery.ts",
     "frontend/src/state/useWorkspace.ts",
@@ -40,6 +41,19 @@
     "scripts/tool_calls_live_server.py",
     "scripts/export_tool_calls_acceptance.py",
     "frontend/tests/deepseek-tool-calls-live.spec.ts",
-    "frontend/tests/toolCallsLiveGuard.ts"
+    "frontend/tests/toolCallsLiveGuard.ts",
+    "src/deep_research/research_objectives.py",
+    "src/deep_research/research_outcome.py",
+    "src/deep_research/comparison_live_scene.py",
+    "src/deep_research/usage_stages.py",
+    "src/deep_research/report_versions.py",
+    "src/deep_research/report_streaming.py",
+    "frontend/src/data/live.ts",
+    "frontend/src/components/scope.css",
+    "frontend/tests/deepseek-comparison-directions-live.spec.ts",
+    "frontend/vite.config.ts",
+    "frontend/playwright.config.ts",
+    "frontend/src/data/researchExplanations.ts",
+    "src/deep_research/workflow_compiler.py"
   ]
 }

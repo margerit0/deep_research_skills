@@ -68,10 +68,12 @@ def confirm(proposal, *, direction_ids=None, custom=(), turn="confirmed", extra=
                  "custom_directions": list(custom)}
     op = Edit(version=1, action="confirm", base_turn_id=proposal.proposal_turn_id, selection=selection)
     proposal.check(op)
-    fixed = proposal.model_copy(update={"status": "confirmed", "confirmed_scope": proposal.snapshot(op.selection, turn)})
+    fixed = proposal.model_copy(update={"status": "confirmed", "confirmed_scope": proposal.snapshot(op.selection, turn),
+                                       **({"draft": op.selection} if (proposal._question_map or {}).get("version") == 2 else {})})
     # Exercise the same strict checkpoint reader used by submission recovery.
     fixed = Proposal.model_validate(fixed.model_dump())
-    state = {"messages": [HumanMessage(content=ORIGINAL)], "scoping": fixed.model_dump(),
+    state = {"messages": [HumanMessage(content=text) for text in
+                          ((proposal._question_map or {}).get("requirements") or [ORIGINAL])], "scoping": fixed.model_dump(),
              "research_id": proposal.research_id, "active_research_id": proposal.research_id,
              "turn_id": turn, "active_turn_id": turn,
              "effective_config": {"report_policy_version": 2, "research_budget": profile_snapshot("standard")},

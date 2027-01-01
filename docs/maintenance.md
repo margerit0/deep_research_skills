@@ -1,5 +1,31 @@
 # 本地开发与维护
 
+## 比较方向与结算诊断
+
+新提案在原有预研决定内生成问题。对照 `scoping_question_map.version=2` 的 `model_questions`、服务问题 ID、页面默认值与最终确认的 `draft.direction_ids`；不能把编辑后的选择当成原始推荐。确认快照的 `question_policy_version=2` 保留未选清单，实际任务从计划 v2 的 `objective/question_ids/delegation.object_ids/target_bindings/context_object_ids` 回查。定位页和关系背景不授予独立调查权限，用户白名单和必读页继续在真实查询与来源采用层执行。
+
+补查须先有同一主管决定内已核验的必要条件、可见材料与角色，`gap_ref` 才能绑定服务缺口。已有缺口按 ID 和对象复核，同一缺口换措辞不能再次派发。最后一个查询的有效原子预留可以用于它自己的首次发送；它不允许其他任务借用余额。任务、迟到材料、关闭缺口和未知回执仍按原受理对账。
+
+主管与完整稿共用真实事实结算。仅有待判断、被拒未派发计划、工具纠正失败或轻量审阅意见，不单独构成研究失败。必要证据缺失、实际未消解失败、损坏状态仍受限；待答、在途和未知回执仍阻塞。保存停止原因而不由它推算成功，历史回读不批量重算。
+
+工具参数诊断按初始与纠正阶段、位置和字段路径查看。未声明键只保存 `unknown_N`，纠正结果分为 `accepted/still_invalid/unpaired/transport_failed`；未知键名、值和原始推理不进入可信反馈。一次纠正上限不变。摘要按两个逻辑页面与各次物理传输分别计量：三次不完整和一次成功仍是四次发送；失败原文回退、重试子集和迟到成功的停用规则分别检查。阶段分类同时读取 `operation` 与 `phase`，`writing` 中的 `report_review` 计入轻量审阅。金额缺失保持未知。
+
+首轮 JSON 整项回退查看 `mode=structured_fallback` 的决定结果，并保留原坏位置的 `unpaired`；它与逐调用 `repair_N` 配对不同。有实际合法计划时不能仅凭旧 `no_valid_result` 标签推断回退失败。报告范围卡片与流程图读屏名称应同时显示待判断或真实受限。
+
+## 唯一一次真实比较方向专项
+
+仅在本变更 `live-acceptance.md` 的授权范围内运行 `frontend/tests/deepseek-comparison-directions-live.spec.ts`。固定原题为「对比 Claude Code 和 Orca的区别」，六角色使用 `deepseek-v4.1-flash-1017/openai-responses/medium`，官方 Tavily、标准档、策略 2、Skill 自动。旧 CPython 专项保持独立且默认跳过，不执行旧入口或恢复旧现场。
+
+同时启用 `ATLAS_LIVE=1` 与 `ATLAS_DEEPSEEK_COMPARISON_LIVE=1`，禁止旧开关及离线/fixture 模式。现场固定为 `.local/comparison-directions-deepseek-live`，资格固定在其同级 `comparison-directions-deepseek-live-authorization.json`。OS 锁防并发，资格在受理数据库提交前原子占用；换目录、数据库或重启不能恢复已消耗资格。未知提交、断连和费用不明只读对账。预检确证零提交与零外发时，允许修正配置后继续同一现场。
+
+按方案用独立后端 2046 和前端 5191（发起前先确认空闲），前后端从同一构建清单计算摘要。首个业务 POST 前校验直连与代理 `/atlas/config`、前端 `/atlas-build`、目录身份、唯一模型修订和全部配置；没有付费探测。最终 HTTP 层拒绝非官方搜索端点、错误模型协议、未计量及重复发送。普通测试不能继承真实授权。
+
+只允许一份新提案、一次确认、完整报告和一次同稿轻量审阅；刷新回读与按钮资格检查不发送业务请求，真实修订、补证、重审、恢复与重复整项运行均为零。脚本先保存未编辑推荐，等待实施者语义检查 `proposal-review.json` 后再改变合法选择；报告与审阅结束后保存 `report-review.json` 的逐问及双侧依据检查。两份文件是本地验收记录，不是额外付费评委。
+
+结束后运行 `uv run --locked --extra dev python scripts/export_tool_calls_acceptance.py --directory .local/comparison-directions-deepseek-live`。只读导出用原资格和受理身份恢复缺失的浏览器回执，不新建 run；逐一对齐物理审计、逻辑操作、所有角色、任务输入、稿件结束与持久化顺序。实付、估算与未知费用分列。真实报告、数据库、原始追踪及凭据留在本地，提交只保留脱敏 `acceptance-record.md`。
+
+报告结束事件的原始字段为 `sha256`，导出投影为 `report_sha256`。先核对本场 `reports.sqlite3` 及原时间，不把投影字段缺失解释为事件未存；真正缺少记录时保持时间未知。分阶段 `costs` 与研究回执的金额范围应一致，未知金额不能填零。后续离线修复保留实跑构建和原导出，不能冒充新构建已经通过供应商验收。
+
 ## 全局研究预算与用量对账
 
 新标准研究在发送前选择快速、标准或深度，默认标准。三档查询上限为 12/24/40，摘要外发为 10/24/50，主管决策为 3/4/6；来源目标为 20/45/80，足够即可提前结束。初查、交叉核对和必要补查依次分配，未用额度向后结转。补答和恢复沿用首次受理快照，不能通过切换档位为旧研究加额度；发布流程和旧无策略研究保持其原配置。

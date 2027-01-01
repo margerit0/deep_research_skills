@@ -181,7 +181,9 @@ export function applySnapshot(
       !apiRunning &&
       values.research_status === 'awaiting_input'
     ) {
-      next.turns = next.turns.map((t) => (t.id === turn.id ? { ...t, proposal } : t))
+      next.turns = next.turns.map((t) => (t.id === turn.id ? { ...t, proposal,
+        ...(values.scoping_display
+          ? { proposalDisplay: values.scoping_display } : {}) } : t))
     }
     next.brief = values.research_brief ?? ''
     if (run.workflow) next.organizedNotes = values.organized_notes

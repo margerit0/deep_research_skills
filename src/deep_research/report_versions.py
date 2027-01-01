@@ -10,6 +10,7 @@ from deep_research.report_issues import (
     compare_issue_sets, full_blocking_count, usable_issue_diagnostics, usable_issue_set, valid_issue_projection,
 )
 from deep_research.research_requirements import normalized_url
+from deep_research.research_budget import confirmed_directions
 
 
 _ADVICE_CODES = {
@@ -340,7 +341,7 @@ def keep_report_version(state, report, review, identity=None, *, parent_sha256=N
         "research_id": research_id, "complete": True, "text": report,
         **({"report_policy_version": 2} if review.get("review_strategy") == "light" else {}),
         "requirements_sha256": _requirements(state), "review": deepcopy(review),
-        "required_direction_ids": [row["id"] for row in state.get("coverage_requirements", [])],
+        "required_direction_ids": [row["id"] for row in confirmed_directions(state)],
     }
     captures = sorted({(row["url"], row["body_sha256"]) for row in state.get("source_evidence", [])
                        if isinstance(row, dict) and isinstance(row.get("url"), str) and isinstance(row.get("body_sha256"), str)})

@@ -1,8 +1,57 @@
 import { expect, test } from '@playwright/test'
 import { fakeConfig } from './langgraph-fixture'
-import { assessLiveProposal, formalCitationSources, liveToolConfiguration, liveToolEnvironment, liveToolModel, liveToolRoles, liveToolSubmission, liveToolQuestion } from './toolCallsLiveGuard'
+import { assessLiveProposal, comparisonProposalStructure, formalCitationSources, liveComparisonConfiguration, liveComparisonEnvironment,
+  liveComparisonSubmission, liveComparisonQuestion, liveToolConfiguration, liveToolEnvironment, liveToolModel, liveToolRoles, liveToolSubmission, liveToolQuestion } from './toolCallsLiveGuard'
+import { liveComparisonBuild } from './toolCallsLiveGuard'
 
 const build = 'a'.repeat(64)
+
+test('C24 local fake frontend build is rejected before any business POST', async ({ page }) => {
+  let posts = 0
+  await page.route('**/api/atlas/threads/*/submissions/*', route => {
+    if (route.request().method() === 'POST') posts++
+    return route.abort()
+  })
+  await page.route('**/atlas-build', route => route.fulfill({ json: { version: 1, build: 'old', root: 'foreign' } }))
+  await page.goto('/')
+  const fake = await page.evaluate(async () => (await fetch('/atlas-build')).json())
+  expect(() => liveComparisonBuild(fake, build, 'expected-root')).toThrow('禁止业务提交')
+  expect(posts).toBe(0)
+  expect(() => liveComparisonBuild({ version: 1, build, root: 'expected-root' }, build, 'expected-root')).not.toThrow()
+})
+
+test('C24 comparison mode is independent, fixed and rejects prior or mismatched scenes', () => {
+  expect(() => liveComparisonEnvironment({})).toThrow('显式')
+  expect(() => liveComparisonEnvironment({ ATLAS_LIVE: '1', ATLAS_DEEPSEEK_COMPARISON_LIVE: '1', ATLAS_DEEPSEEK_TOOL_CALLS_LIVE: '1' })).toThrow('互斥')
+  expect(() => liveToolEnvironment({ ATLAS_LIVE: '1', ATLAS_DEEPSEEK_COMPARISON_LIVE: '1', ATLAS_DEEPSEEK_TOOL_CALLS_LIVE: '1' })).toThrow('互斥')
+  const scene = 'c'.repeat(64)
+  const base = catalog()
+  const good = { ...base, tool_calls_live_acceptance: { ...base.tool_calls_live_acceptance, study: 'comparison_directions', scene,
+    authorization: { version: 1, state: 'preflight', consumed: false },
+    activity: { submissions: 0, sent_attempts: 0, acceptances: 0, audit_records: 0, browser_posts: 0, unsettled_attempts: 0 } } }
+  const { selection } = liveComparisonConfiguration(good, build, scene)
+  expect(() => liveComparisonConfiguration(good, 'wrong', scene)).toThrow()
+  expect(() => liveToolConfiguration(good, build, scene)).toThrow('互斥')
+  expect(() => liveComparisonConfiguration({ ...good, tool_calls_live_acceptance: { ...good.tool_calls_live_acceptance,
+    authorization: { version: 1, state: 'confirmation_submitted', consumed: true } } }, build, scene)).toThrow('只读')
+  const body = { text: liveComparisonQuestion, selection, report_policy_version: 2, scope: { version: 1, action: 'start' } }
+  expect(() => liveComparisonSubmission(body, selection, 0)).not.toThrow()
+  expect(() => liveComparisonSubmission({ ...body, text: liveToolQuestion }, selection, 0)).toThrow('原题')
+  expect(() => liveComparisonSubmission(body, selection, 2)).toThrow()
+  expect(() => liveComparisonSubmission({ ...body, scope: { version: 1, action: 'confirm', selection: { direction_ids: [], custom_directions: ['help'] } } }, selection, 1)).toThrow()
+})
+
+test('C25 structural checks never substitute for semantic direction acceptance', () => {
+  const objects = [{ selected: 'claude', candidates: [{ id: 'claude', name: 'Claude Code' }] },
+    { selected: 'orca', candidates: [{ id: 'orca', name: 'Orca' }] }]
+  const rows = ['定位', '能力', '场景', '权限'].map((text, i) => ({ id: `q-${i}`, text, title: text,
+    origin: i === 3 ? 'optional' : 'recommended', default_checked: i !== 3 }))
+  const proposal = { status: 'ready', objects, research_id: 'r', proposal_turn_id: 'p', directions: rows }
+  const mapping = { version: 2, research_id: 'r', proposal_turn_id: 'p', questions: rows }
+  expect(comparisonProposalStructure(proposal, mapping)).toMatchObject({ structuralReady: true, semanticAssessmentRequired: true })
+  expect(comparisonProposalStructure({ ...proposal, directions: [rows[0]] }, { ...mapping, questions: [rows[0]] }).structuralReady).toBe(false)
+  expect(comparisonProposalStructure(proposal, { ...mapping, proposal_turn_id: 'stale' }).structuralReady).toBe(false)
+})
 
 test('C19 one group preserves independent questions while three headings can omit one', () => {
   const objects = [{ selected: 'free', candidates: [{ id: 'free', name: '自由线程 CPython', description: '实验构建' }] },

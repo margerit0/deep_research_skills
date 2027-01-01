@@ -22,7 +22,7 @@ from deep_research.scoping_contract import (
     unique,
 )
 from deep_research.scoping_reads import Reads, safe_query
-from deep_research.research_questions import ProposedQuestion, check_questions, question_map
+from deep_research.research_questions import ProposedQuestion, check_questions, question_map, recommendation_notice
 from deep_research.structured_output_fallback import (
     invoke_with_validated_output,
     proposal_output_formats,
@@ -191,7 +191,8 @@ def proposal_from(decision, reads, research, turn, *, requirements=()):
         objects=decision.objects,
         directions=directions,
         excluded=decision.excluded,
-        notice=decision.notice,
+        notice=(recommendation_notice(decision.questions, requirements, objects=decision.objects) or decision.notice
+                if decision.action == "ready" else decision.notice),
         sources=[s for s in reads.sources.values() if s.id in used],
     )
     result._question_map = mapping
@@ -229,7 +230,21 @@ conditions 只保存必要限定及明确适用的一侧；不把某对象专属
 group 和 title 仅作展示，分组或重排不改变 text、原文关联和适用对象。每问均可独立勾选。
 不要为标题数、问题数或任务数凑数。ready 的 questions 不得为空；directions 可为空，服务从问题生成叶项。
 不能确定语义拆分时保留完整问题及原文关联，在 notice 明确其可编辑范围，不假装已逐项提取。
-自填项保持原选择，不重复推荐。禁止遗漏原题、猜测新目标或把排除项放回问题。
+自填项保持原选择，不重复推荐。原题保留为需求锚点和比较背景，不能为了“保留原题”再创建一项总题。
+explicit 只用于用户明确指定的具体关注点；宽泛比较总题不能与其细化建议并列占一个选项。
+禁止猜测新目标或把排除项放回问题。
+先区分用户明确的问题与尚开放的比较空间。开放比较在本次决策中结合对象、领域和材料，主动推荐少量
+互补且可分别取舍的具体问题；不能只有总题复述、换词重复或按对象复制总题。推荐包含核心建议和
+至少一个相关可选扩展，不预设能力或胜负。每项 origin 为 explicit（用户明示）、recommended（核心建议）
+或 optional（扩展）。explicit 和 recommended 原则上 checked=true，optional 必须 checked=false。
+建议可以共享宽泛原话作为逐字 user_requirement 锚点；不得冒充用户曾逐项提出建议细节。
+明确窄题、只看某一方面或单独事实可以只有一项 explicit，不强行扩题；明确多问逐项保留。
+conditions 只保存原话实际出现的必要限定，不把建议细节、推测偏好、定位页或来源偏好变成硬性要求。
+title 本身说明取舍，text 写完整待研究问题；不为建议增加模型角色、规划阶段或调用。
+生成前在本次决策内检查：选择这一项将回答什么、取消它将省去哪项独立工作；不能给出这种区别的
+总题或重复项不占一个选项。一个选项只对应一个实质取舍，不能把可分别取消的多个问题绑在一起；
+属于同一问题的共用前提和必要限定仍整体保留。结合当次领域资料涵盖对象解决的问题、实际使用或
+作用方式、适用条件等有依据的不同取舍，不套用固定标题或固定数量，不把待研究问题写成已证实结论。
 """
 
 
@@ -346,7 +361,8 @@ async def _generate(state, op, emit):
                 for d in result.directions:
                     old = prior.get(d.id)
                     if old and (result._question_map is not None or old.title == d.title) and d.title not in result.excluded:
-                        if old.checked != (d.id in selection.direction_ids):
+                        if ((result._question_map or {}).get("version") == 2
+                                or old.checked != (d.id in selection.direction_ids)):
                             d.checked = d.id in selection.direction_ids
                 checked = [d.id for d in result.directions if d.checked]
                 custom = [

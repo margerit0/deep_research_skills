@@ -103,6 +103,23 @@
     accent-color: var(--cw-accent);
     flex-shrink: 0;
   }
+  .scope-direction {
+    align-items: flex-start;
+    padding: 7px 0;
+  }
+  .scope-direction input {
+    margin-top: 4px;
+  }
+  .scope-direction span {
+    min-width: 0;
+  }
+  .scope-origin {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 1px 5px;
+    border: 1px solid var(--cw-line);
+    border-radius: 4px;
+  }
   .scope-add {
     margin: 10px 0;
   }

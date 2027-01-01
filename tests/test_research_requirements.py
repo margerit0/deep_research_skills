@@ -417,6 +417,43 @@ def test_search_cannot_reintroduce_excluded_object_after_valid_delegation(monkey
     search.assert_not_called()
 
 
+@pytest.mark.parametrize("instruction", ["仅使用以下已确认来源：", "来源严格限定为：", "Only use the confirmed sources: "])
+def test_e25_model_locator_allowlist_is_removed_before_worker_input(instruction, monkeypatch):
+    from tests.comparison_direction_fixtures import comparison_state, side_call, LOCATORS
+    from deep_research.research_plan import build_plan, verify_plan
+    from deep_research.multi_agent_supervisor import investigate
+    from unittest.mock import AsyncMock
+    from deep_research import multi_agent_supervisor as supervisor
+    state = comparison_state(origin=True)
+    call = side_call(state, relation=True)
+    call["args"]["research_topic"] += "；" + instruction + " ".join(LOCATORS)
+    admitted, plan = build_plan(state, call)
+    assert admitted is not None and plan["source_instruction_removed"]
+    assert instruction not in plan["objective"] and plan["source_constraints"]["allowed_source_urls"] is None
+    assert verify_plan(state, plan, admitted) is None
+    worker = AsyncMock(return_value={"compressed_research": "本任务一手资料已保存 [1]。", "sources": []})
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=worker))
+    status, _ = asyncio.run(investigate(state, admitted, None))
+    assert status == "completed"
+    inputs = worker.await_args.args[0]
+    assert instruction not in inputs["research_topic"] and inputs["research_constraints"]["allowed_source_urls"] is None
+
+
+def test_e26_e27_true_source_policy_and_query_target_are_independent():
+    from tests.comparison_direction_fixtures import comparison_state, side_call, LOCATORS
+    from deep_research.research_plan import build_plan
+    from deep_research.accepted_research_scope import query_within_scope
+    state = comparison_state(origin=True)
+    state["research_constraints"]["allowed_source_urls"] = [LOCATORS[0]]
+    call, plan = build_plan(state, side_call(state, relation=True, urls=LOCATORS))
+    assert call is not None and plan["source_constraints"]["allowed_source_urls"] == [LOCATORS[0]]
+    state["budget_context"] = {"execution_plan": plan, "object_ids": ["claude"]}
+    assert query_within_scope(state, "Claude Code 在 Orca 中的接入方式")
+    assert query_within_scope(state, LOCATORS[0])
+    assert not query_within_scope(state, "独立调查 Orca 的另一个功能")
+    assert not query_within_scope(state, "Claude Code 在 Orca 中使用，并研究 Orca 的其他功能")
+
+
 @pytest.mark.parametrize("damage", ["unknown", "boolean", "foreign", "missing_objects", "duplicate_objects",
                                     "foreign_object", "invalid_exclusions"])
 def test_malformed_accepted_scope_cannot_authorize_the_final_search(monkeypatch, damage):

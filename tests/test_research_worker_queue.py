@@ -203,6 +203,59 @@ def test_processes_compete_under_one_quota_and_preserve_receipts(tmp_path):
                 child.wait(timeout=10)
 
 
+@pytest.mark.parametrize("failure", [None, "permission", "lease", "budget"])
+def test_t44_v2_plan_survives_restart_and_uses_one_original_dispatch(tmp_path, monkeypatch, failure):
+    import asyncio
+    import time
+    from copy import deepcopy
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from tests.comparison_direction_fixtures import persisted_comparison_task
+    from deep_research import multi_agent_supervisor as supervisor
+    from deep_research.research_worker import run_one
+    from deep_research.research_plan import verify_plan
+    from deep_research.accepted_research_scope import query_within_scope
+    from deep_research.submission_journal import SubmissionConflict
+    from deep_research.research_worker_queue import claim_next
+    state, journal, record, tasks, call, plan = persisted_comparison_task(tmp_path)
+    task_id = tasks.task_id(1, call["id"])
+    queued = deepcopy({key: value for key, value in state.items() if key != "messages"})
+    if failure == "permission":
+        queued["research_constraints"]["allowed_source_urls"] = ["https://allowed.example.org/"]
+    payload = {"state": queued, "call": {key: value for key, value in call.items() if key != "_execution_plan"}, "plan": plan}
+    if failure == "permission":
+        with pytest.raises(SubmissionConflict):
+            enqueue(tasks, task_id, payload, 1)
+        return
+    job = enqueue(tasks, task_id, payload, 1)
+    assert enqueue(tasks, task_id, payload, 1) == job
+    reopened = SubmissionJournal(journal.path)
+    assert verify_plan(state, plan, call) is None
+    observed = []
+    async def work(inputs):
+        observed.append(inputs)
+        assert query_within_scope(inputs, "Claude Code 在 Orca 中的原生能力")
+        return {"compressed_research": "同一任务材料已保存 [1]。", "sources": []}
+    worker = AsyncMock(side_effect=work)
+    monkeypatch.setattr(supervisor, "researcher_agent", SimpleNamespace(ainvoke=worker))
+    if failure == "lease":
+        claimed = claim_next(reopened)
+        with reopened.connection() as db:
+            db.execute("UPDATE research_worker_jobs SET lease_until=? WHERE id=?", (time.time() - 1, job))
+        assert claimed and claim_next(reopened) is None
+        assert delivery(reopened, job)[0] == "receipt_unknown"
+    elif failure == "budget":
+        monkeypatch.setattr("deep_research.research_budget.remaining_queries", lambda *_: 0)
+        assert asyncio.run(run_one(reopened, supervisor.investigate))
+        assert delivery(reopened, job)[0] == "rejected"
+    else:
+        assert asyncio.run(run_one(reopened, supervisor.investigate))
+        assert delivery(reopened, job)[0] == "completed"
+        assert not asyncio.run(run_one(reopened, supervisor.investigate))
+        assert observed[0]["budget_context"]["execution_plan"] == plan
+    assert worker.await_count == (1 if failure is None else 0)
+
+
 @pytest.mark.parametrize("reader_exits", [False, True])
 def test_processes_share_a_page_read_and_recover_if_reader_exits(tmp_path, reader_exits):
     journal = SubmissionJournal(tmp_path / "submissions.sqlite3")

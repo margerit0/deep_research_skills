@@ -250,6 +250,7 @@ def test_published_core_adapter_preserves_real_report_and_coverage_updates(harne
         value = full_fixture.full.prepare_research({
             **request("New question", "new-study", "new-turn"),
             "active_research_id": "old-study", "active_turn_id": "old-turn", "research_status": "succeeded",
+            "workflow_binding": binding_for(publish(store)).model_dump(mode="json"),
             "report_versions": [{"research_id": "old-study"}],
             "report_selection": {"preferred_report_sha256": "old-report"},
         })
@@ -262,6 +263,7 @@ def test_published_core_adapter_preserves_real_report_and_coverage_updates(harne
         value = asyncio.run(full_fixture.full.supervisor_subgraph({
             "supervisor_messages": [], "research_brief": "Current brief", "user_requirements": "Question",
             "active_research_id": "study", "active_turn_id": "turn",
+            "workflow_binding": binding_for(publish(store)).model_dump(mode="json"),
         }))
         adapted = adapt_result(node, value)
         assert adapted.result.outcome == "continue"

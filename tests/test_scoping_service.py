@@ -14,6 +14,139 @@ from deep_research.scoping_contract import Edit, Start
 START = Start(action="start", version=1)
 
 
+def seed_comparison(monkeypatch, raw):
+    """One existing decision with public synthetic pre-research material."""
+    from tests.comparison_direction_fixtures import LOCATORS, NAMES
+    from deep_research.scoping_contract import Source
+    original_init = reads.Reads.__init__
+    def init(self, *args, **kwargs):
+        original_init(self, *args, **kwargs)
+        for identity, url in zip(NAMES, LOCATORS):
+            sid = "source-" + identity
+            self.sources[sid] = Source(id=sid, title=NAMES[identity], url=url, via="search")
+            self.material[sid] = NAMES[identity] + " 合成开发工具资料"
+    monkeypatch.setattr(reads.Reads, "__init__", init)
+    seen = []
+    def decide(schema, prompt):
+        seen.append(prompt)
+        return schema.model_validate(raw)
+    monkeypatch.setattr(service, "decide", decide)
+    search = AsyncMock(side_effect=AssertionError("No extra scoping search or planner"))
+    monkeypatch.setattr(reads, "search_once", search)
+    return seen, search
+
+
+def test_l9_c21_open_comparison_recommends_in_one_existing_decision(monkeypatch):
+    from tests.comparison_direction_fixtures import ORIGINAL, comparison_input
+    raw = comparison_input(origin=True)
+    seen, search = seed_comparison(monkeypatch, raw)
+    state = {"active_research_id": "r", "active_turn_id": "p", "messages": [HumanMessage(content=ORIGINAL)],
+             "effective_config": {"report_policy_version": 2}}
+    result = asyncio.run(service.generate(state, START, Mock()))
+    assert result.status == "ready" and result._question_map["version"] == 2
+    assert len(seen) == 1 and not search.called
+    assert len(result.directions) == 6 and sum(d.checked for d in result.directions) == 5
+    assert {q["origin"] for q in result._question_map["questions"]} == {"recommended", "optional"}
+    assert all(q["user_requirement"] == ORIGINAL for q in result._question_map["questions"])
+    assert "开放比较" in seen[0] and "核心建议" in seen[0]
+
+
+def test_l14_explicit_edits_survive_renaming_reorder_and_new_defaults(monkeypatch):
+    from tests.comparison_direction_fixtures import ORIGINAL, comparison_input, comparison_proposal
+    previous = comparison_proposal(origin=True)
+    selected = [d.id for i, d in enumerate(previous.directions) if i != 3]
+    raw = comparison_input(origin=True)
+    raw["questions"].reverse()
+    raw["questions"][-1]["checked"] = False
+    for q in raw["questions"]:
+        q["title"] = "问题：" + q["title"]
+    seen, search = seed_comparison(monkeypatch, raw)
+    op = Edit(version=1, action="revise", base_turn_id=previous.proposal_turn_id,
+              selection={"objects": {o.slot: o.selected for o in previous.objects},
+                         "direction_ids": selected, "custom_directions": []})
+    result = asyncio.run(service.generate({"active_research_id": previous.research_id, "active_turn_id": "revised",
+        "scoping": previous.model_dump(), "scoping_question_map": previous._question_map,
+        "messages": [HumanMessage(content=ORIGINAL)], "effective_config": {"report_policy_version": 2}}, op, Mock()))
+    assert result.status == "ready" and set(result.draft.direction_ids) == set(selected)
+    assert {d.id for d in result.directions if d.checked} == set(selected)
+    assert len(seen) == 1 and not search.called
+
+
+@pytest.mark.parametrize("kind", ["narrow", "explicit-many", "single", "backup"])
+def test_l10_l11_direction_content_follows_request_not_product_template(monkeypatch, kind):
+    from tests.comparison_direction_fixtures import comparison_input
+    raw = comparison_input(origin=True)
+    raw["objects"] = []
+    cases = {
+        "narrow": ("只比较两者在 Windows 上的安装方式，不讨论价格。禁止联网。", ["Windows 上的安装方式"], ["价格"]),
+        "explicit-many": ("分别比较定位、并行方式，另外只查甲的权限控制。禁止联网。", ["定位", "并行方式", "甲的权限控制"], []),
+        "single": ("核对这一方案的首次发布日期。禁止联网。", ["首次发布日期"], []),
+        "backup": ("比较小团队的两套备份方案。禁止联网。", ["恢复所需时间如何比较？", "异地保存有什么限制？", "日常维护需要哪些投入？", "故障演练是否值得单独核对？"], []),
+    }
+    original, questions, excluded = cases[kind]
+    raw["questions"] = [{"id": f"m-{i}", "text": text, "title": text, "requirement_index": 0,
+                          "user_requirement": original if kind == "backup" else text, "object_ids": [],
+                          "origin": "optional" if kind == "backup" and i == 3 else "recommended" if kind == "backup" else "explicit",
+                          "checked": not (kind == "backup" and i == 3), "conditions": []}
+                         for i, text in enumerate(questions)]
+    raw["excluded"] = excluded
+    seen, search = seed_comparison(monkeypatch, raw)
+    result = asyncio.run(service.generate({"active_research_id": "r", "active_turn_id": "p",
+        "messages": [HumanMessage(content=original)], "effective_config": {"report_policy_version": 2}}, START, Mock()))
+    assert result.status == "ready" and [q["text"] for q in result._question_map["questions"]] == questions
+    assert result.excluded == excluded and len(seen) == 1 and not search.called
+
+
+@pytest.mark.parametrize("problem", ["broad", "duplicate", "provenance", "object", "condition"])
+def test_l12_unreliable_recommendation_does_not_invent_authority_or_calls(monkeypatch, problem):
+    from tests.comparison_direction_fixtures import ORIGINAL, comparison_input
+    raw = comparison_input(origin=True, broad=problem == "broad")
+    if problem == "duplicate":
+        raw["questions"][1]["text"] = raw["questions"][0]["text"]
+    elif problem == "provenance":
+        raw["questions"][0]["user_requirement"] = "用户从未说过的原话"
+    elif problem == "object":
+        raw["questions"][0]["object_ids"] = ["unselected"]
+    elif problem == "condition":
+        raw["questions"][0]["conditions"] = [{"text": "必须在某个未表达的系统上运行", "object_ids": []}]
+    seen, search = seed_comparison(monkeypatch, raw)
+    result = asyncio.run(service.generate({"active_research_id": "r", "active_turn_id": "p",
+        "messages": [HumanMessage(content=ORIGINAL)], "effective_config": {"report_policy_version": 2}}, START, Mock()))
+    assert len(seen) == 1 and not search.called
+    assert result.status == ("ready" if problem == "broad" else "needs_input")
+    if problem == "broad":
+        assert len(result.directions) == 1 and "尚未细分" in result.notice
+
+
+@pytest.mark.parametrize("language", ["zh", "en", "narrow"])
+def test_l12_total_question_among_suggestions_is_visible_without_rewriting_model_output(monkeypatch, language):
+    from tests.comparison_direction_fixtures import ORIGINAL, comparison_input
+    raw = comparison_input(origin=True)
+    original = ORIGINAL if language == "zh" else "Compare Claude Code and Orca"
+    total = "Claude Code 与 Orca 的核心区别是什么？" if language == "zh" else "What are the core differences between Claude Code and Orca?"
+    if language == "narrow":
+        original = "只比较 Claude Code 和 Orca 在 Windows 上的安装方式。"
+        raw["questions"] = raw["questions"][:1]
+        raw["questions"][0].update(text=original, title="Windows 安装方式", origin="explicit")
+    else:
+        raw["questions"].insert(0, {**raw["questions"][0], "id": "total", "title": "核心区别",
+                                    "text": total, "origin": "explicit"})
+        raw["notice"] = "对象已核对，可确认。"
+    for row in raw["questions"]:
+        row["user_requirement"] = original
+    seen, search = seed_comparison(monkeypatch, raw)
+    result = asyncio.run(service.generate({"active_research_id": "r", "active_turn_id": "p",
+        "messages": [HumanMessage(content=original)], "effective_config": {"report_policy_version": 2}}, START, Mock()))
+    assert result.status == "ready" and len(seen) == 1 and not search.called
+    assert [row["text"] for row in result._question_map["model_questions"]] == [row["text"] for row in raw["questions"]]
+    assert result._question_map["model_questions"][0]["origin"] == "explicit"
+    assert len(result.directions) == len(raw["questions"])
+    if language == "narrow":
+        assert result.notice is None and len(result.directions) == 1
+    else:
+        assert "尚未细分的总题" in result.notice
+
+
 @pytest.mark.parametrize("layout", ["one-group", "three-groups", "reordered"])
 def test_l5_c18_question_extraction_reuses_one_existing_scoping_decision(monkeypatch, layout):
     from tests.question_plan_fixtures import question_input

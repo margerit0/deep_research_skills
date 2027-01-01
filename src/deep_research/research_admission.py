@@ -114,19 +114,23 @@ def _gap_from_current(state, coverage, call=None):
     reason = args.get("evidence_gap") or context.get("evidence_gap")
     selected = set(args.get("direction_ids") or context.get("direction_ids") or
                    [row["id"] for row in confirmed_directions(state)])
+    objects = set(args.get("object_ids") or context.get("object_ids") or [])
     for direction in coverage.get("directions", []):
         if direction.get("id") not in selected:
             continue
         for gap in direction.get("active_gaps", []):
-            if gap.get("gap_id") == gap_id or (isinstance(reason, str) and reason == gap.get("reason")):
+            matched = gap.get("gap_id") == gap_id if gap_id else isinstance(reason, str) and reason == gap.get("reason")
+            if matched:
                 if not gap.get("gap_id") or gap.get("kind") not in {"condition", "conflict", "required_page"}:
+                    continue
+                if objects and gap.get("object_id") and gap["object_id"] not in objects:
                     continue
                 return {"version": 1, "direction_id": direction["id"], **gap}
     # An exact, explicitly required page remains a concrete gap while its
     # complete body is missing. Locator pages never enter this list.
     urls = {normalized_url(url) for url in extract_urls(reason or "")}
     for url in coverage.get("required_pages_missing", []):
-        if normalized_url(url) in urls or gap_id == "required-page:" + url:
+        if (gap_id == "required-page:" + url if gap_id else normalized_url(url) in urls):
             return {"version": 1, "gap_id": "required-page:" + url, "kind": "required_page",
                     "reason": "必读页面尚未取得完整正文：" + url, "url": url}
     return None
@@ -137,11 +141,34 @@ def admitted_gap(state, call=None):
     return _gap_from_current(current, _coverage_from_current(current), call)
 
 
+def bind_local_gap(state, call):
+    """Bind a local reference only to one valid gap in the current decision."""
+    args = call.get("args", {})
+    reference = args.get("gap_ref")
+    if not reference:
+        return call, None
+    coverage = state.get("research_coverage") or {}
+    current_decisions = set(state.get("_current_coverage_decision_ids", []))
+    ids = set(args.get("question_ids") or args.get("direction_ids") or [])
+    objects = set(args.get("object_ids") or [])
+    matches = [row for row in coverage.get("gap_bindings", []) if row.get("local_ref") == reference
+               and row.get("question_id") in ids and (not objects or row.get("object_id") in objects)
+               and set(row.get("decision_ids", [])) & current_decisions]
+    if len(matches) != 1 or args.get("gap_id") and args["gap_id"] != matches[0]["gap_id"]:
+        return None, "gap_reference_not_verified"
+    result = deepcopy(call)
+    result["args"].pop("gap_ref", None)
+    result["args"]["gap_id"] = matches[0]["gap_id"]
+    return result, None
+
+
 def search_allowed(state):
-    from deep_research.research_budget import known_source_count, policy_for
+    from deep_research.research_budget import has_query_reservation, known_source_count, policy_for, remaining_queries
     policy = policy_for(state)
     if not policy:
         return True
+    if remaining_queries(state) == 0 and not has_query_reservation():
+        return False
     current = live_research_state(state)
     coverage = _coverage_from_current(current)
     if coverage.get("unavailable"):

@@ -103,6 +103,16 @@ def current_query_identity():
     return execution.get("step_key") or getattr(execution["reservation"], "id", None)
 
 
+def has_query_reservation():
+    """The final send may spend its own slot; claiming it reduced remaining to zero."""
+    execution = _query_execution.get()
+    if execution is None or execution["dispatched"] or execution["local"]:
+        return False
+    reservation = execution["reservation"]
+    return bool(reservation and reservation.allowed and reservation.status == "reserved"
+                and reservation.id and reservation.token)
+
+
 def dispatch_query():
     execution = _query_execution.get()
     if execution is not None and not execution["dispatched"]:
@@ -214,14 +224,13 @@ def coverage_prompt(state):
               "以下为有界视图，完整身份和历史另存；未展示不代表已解决。\n")
     light = (state.get("effective_config") or {}).get("report_policy_version") == 2
     if light:
-        header = ("\n在本轮判断已确认对象和必要条件能否回答。资料足够或没有实质下一步时收尾；"
-                  "pending 是待判断，不代表没有来源。用 coverage 的 judgment 和 support 引用下方材料短标识，"
-                  "程序回查来源位置；不要生成哈希或偏移，不做逐句证明。仅当前可见材料可支持判断。"
-                  "gaps/conflicts 只写影响已确认问题的必要条件；未要求的额外基准不制造缺口，"
-                  "用户明确要求及结论必要前提仍须核对。"
-                  "用可选 category/focus/subject 区分口径差异、同口径矛盾和待判断；"
-                  "evidence 逐项给本轮 material_id 与材料实际 role，不猜测主题，不返回私有引文。"
-                  "定位页不是必读页。新增取证须引用有效 gap_id，格式补齐无需研究。\n")
+        header = ("\n按已确认问题和必要条件判断，资料足够或无实质下一步可收尾。pending 是待判断，不是无来源。"
+                  "coverage 的 judgment/support 只引用当前可见材料短标识，程序回查位置；不生成哈希、偏移或逐句证明。"
+                  "gaps/conflicts 只列必要缺口，未要求的额外基准不制造限制；category/focus/subject 区分口径和待判断，"
+                  "evidence 给 material_id 及实际 role，不返回私有引文。定位页不是必读页，不能自行限定来源。"
+                  "已有缺口用 gap_id；本轮提交 id、对象、条件、necessity、材料及角色后可用 gap_ref 关联，先核验再准入，"
+                  "文字不授予许可，不另开一轮取编号。object_ids 是调查主对象，同问题的关系背景不增加目标。"
+                  "evidence_targets 可逐项声明 question_id、object_id、purpose。\n")
     limit = min(4000, policy["supervisor_context_chars"] // 3)
     payload = {"version": 1, "details_version": 1, "complete": current["complete"],
                "source_count": current["source_count"], "required_pages_missing": [],

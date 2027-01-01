@@ -20,6 +20,7 @@ import { exportReport, presentReport } from '../src/data/reportPresentation'
 import { reportReadingSelection, reportRevisionAdvice } from '../src/data/reportVersions'
 import { activityCaption, activityEventSchema, activityTitle } from '../src/data/activityEvents'
 import { gapCoverage, gapPrivateText } from './research-gap-fixture'
+import { scopeLabel, scopeReasons } from '../src/data/researchExplanations'
 
 // Synthetic manuscripts and mock HTTP responses only. Native H3/H4 acceptance
 // is deliberately separate and uses the actual backend permission boundary.
@@ -1156,6 +1157,7 @@ test('gap materials UI: two versions retain the default and keep material limits
   })
   const selection = card.getByRole('combobox', { name: '阅读报告版本' })
   await expect(card.getByTestId('coverage-count')).toHaveText('研究范围受限 · 1 项')
+  await expect(page.locator('[data-flow-node="report"]')).toHaveAccessibleName(/研究范围受限，查看节点详情$/)
   await expect(card.getByTestId('review-material-limits')).toHaveCount(0)
   const oldExport = await Promise.all([
     page.waitForEvent('download'),
@@ -1266,6 +1268,35 @@ for (const status of ['pending', 'running', 'completed', 'unavailable'] as const
     expect(fake.submissions).toHaveLength(1)
   })
 }
+
+for (const stop of ['no_effective_next_step', 'tool_decision_unavailable', 'supervisor_decision_not_saved', 'materials_sufficient', 'budget_exhausted']) {
+  test(`comparison settlement: pending facts and old ${stop} do not invent a limit`, async () => {
+    const research = researchFixture({ status: 'succeeded', phase: 'complete', researchCoverage: gapCoverage(identity.research_id, 'pending'),
+      errors: [{ code: 'iteration_limit', node: 'supervisor_subgraph', message: stop }],
+      reportVersions: [version(undefined, { review: undefined, report_review_summary: summary('completed', Array.from({ length: 6 }, (_, i) => ({
+        category: 'quality', severity: 'suggestion', problem: `建议 ${i}`, suggestion: '保留核心材料。' }))) })] })
+    const reasons = scopeReasons(research)
+    expect(reasons.map(reason => reason.kind)).toEqual(['pending'])
+    expect(scopeLabel(reasons)).toBe('研究范围待判断')
+    const [report] = await confirmResearchReports(research)
+    expect(presentReport(research, report).lightReview?.issues).toHaveLength(6)
+    expect(research.status).toBe('succeeded')
+    const exported = exportReport(report.text, presentReport(research, report))
+    expect(exported).not.toMatch(/研究范围受限|额度已用尽|任务失败/)
+    expect(exported.endsWith(text)).toBe(true)
+  })
+}
+
+test('comparison settlement: empty legacy coverage and a rejected plan do not manufacture budget work', () => {
+  const coverage = { ...gapCoverage(identity.research_id, 'pending'), directions: [], explanation: { version: 1, items: [] } }
+  const research = researchFixture({ status: 'succeeded', researchCoverage: coverage,
+    errors: [{ code: 'iteration_limit', node: 'supervisor_subgraph', message: '主管轮次已结束' },
+      { code: 'delegation_rejected', node: 'supervisor_subgraph', message: '未获准计划没有派发' }] })
+  expect(scopeReasons(research)).toEqual([])
+  const limited = researchFixture({ researchCoverage: gapCoverage(identity.research_id), errors: [] })
+  expect(scopeReasons(limited).some(reason => reason.kind === 'scope_difference')).toBe(true)
+  expect(scopeLabel(scopeReasons(limited))).toBe('研究范围受限')
+})
 
 for (const width of [1440, 320]) {
   test(`stabilize UI: selected-version advice, stable default and keyboard reading at ${width}`, async ({

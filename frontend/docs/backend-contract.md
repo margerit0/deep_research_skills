@@ -1,5 +1,19 @@
 # 星图工作台后端接口约定 · v1
 
+## 可选择的比较方向
+
+标准策略 2 在原预研决定中提供用户明示、核心建议和默认不勾选的可选扩展；窄题保持原意。`scoping`、`directions: {id,title,checked}`、`scope` 提交体仍是严格 v1。新增的独立可选 `scoping_display` 为 `{version:1,research_id,proposal_turn_id,questions:[{id,title,text,origin,default_checked,object_ids,conditions}]}`，`origin` 仅为 `explicit/recommended/optional`。`GET /atlas/config` 宣告 `scoping_display_version:1`。读者校验版本、研究、提案回合、问题 ID、标题与对象；不支持或损坏时回退原标题，不往旧严格对象添加键。
+
+显示信息不回传为授权。确认仍发送当前提案的精确 `selection.direction_ids` 与自填方向。服务端问题映射 v2 将最终选择保存在既有 `draft` 槽位，按合法 ID 查表并验证兼容标题投影；确认后每个问题保留原话引用、完整问题、来源类型、适用对象与必要限定。取消项保存在独立未选清单，不变成全局禁词、必答条件或查询许可。旧映射 v1、旧提案与冻结计划照原版本读取，不补造建议。
+
+开放总题不占一项细化建议。若 ready 提案仍有可确定的总题复述，`notice` 提示建议不足，原始模型问题、合法 ID 和可编辑选择保持原样；该提示不等于已经验证四个选项的语义差异。对象或来源不合法时继续禁止确认，窄题允许仅一个问题。
+
+标准策略 2 的业务终态由已结算任务、可信材料、覆盖完整性和真实独立限制共同决定，停止原因仅作说明。`succeeded/complete` 可以同时存在可见 `pending`，不表示该问题已经核实；真实必要缺口和未消解执行失败仍保留 `partial/complete`。待答、在途或未知回执不因已出现正文而提升为成功。审阅一般意见或建议数量不改变研究终态。公开覆盖不包含私有 `gap_bindings/active_gaps/resolved_gaps`；本地诊断须用原任务与决策回查。
+
+报告卡片、流程图可见说明及节点读屏名称使用同一 `scopeLabel`。仅待判断时显示“研究范围待判断”，有效限制时显示“研究范围受限”，旧无说明记录保留原回退。
+
+比较专项的 `tool_calls_live_acceptance.study='comparison_directions'` 增加固定 `scene/activity/authorization` 身份，旧专项为 `agent_tool_calls`。独立前端 `/atlas-build` 仅在显式比较模式返回当前构建与工作区摘要。两专项开关互斥；维护步骤见 [唯一一次真实比较方向专项](../../docs/maintenance.md#唯一一次真实比较方向专项)。
+
 ## 主管决定恢复诊断
 
 受理 GET 可附 `supervisor_decision_status: {version:1,iteration,reason}`，`iteration` 为正整数。`reason` 仅接受 `supervisor_decision_not_saved` 或 `request_receipt_unknown`：前者表示已结算主管操作缺少同轮决定，已完成成果仍保留；后者表示已发送操作待对账，禁止重复发出。未知版本、非法轮次和未知原因忽略，不公开原始模型载荷。此字段是只读说明，不增加恢复、写作或修订权限，也不等同于预算耗尽。

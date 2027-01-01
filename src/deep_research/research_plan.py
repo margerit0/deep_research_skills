@@ -8,7 +8,7 @@ from deep_research.research_questions import sha256, scope_digest
 PLAN_VERSION = 1
 
 
-def bind_question_call(state, call, scope):
+def bind_question_call(state, call, scope, *, diagnostics=None):
     from deep_research.accepted_research_scope import _contains, _matching_directions, _named_objects, excluded_terms
     args = call.get("args")
     if (not isinstance(args, dict) or not isinstance(args.get("research_topic"), str)
@@ -25,7 +25,8 @@ def bind_question_call(state, call, scope):
     if not isinstance(object_ids, list) or not set(object_ids) <= applicable:
         return None
     objective = args["research_topic"].strip()
-    if (set(_named_objects(objective, scope["objects"])) - set(object_ids)
+    modern = scope.get("question_policy_version") == 2
+    if (not modern and set(_named_objects(objective, scope["objects"])) - set(object_ids)
             or any(_contains(objective, term) for term in excluded_terms(scope))):
         return None
     dimensions = args.get("dimensions") or [rows[key]["text"] for key in ids]
@@ -38,6 +39,15 @@ def bind_question_call(state, call, scope):
     result = deepcopy(call)
     result["args"].update(research_topic=objective, question_ids=sorted(set(ids)),
                           direction_ids=sorted(set(ids)), object_ids=sorted(set(object_ids)), dimensions=dimensions)
+    if modern:
+        from deep_research.research_objectives import normalize_objectives
+        normalized, reason = normalize_objectives(result["args"], scope)
+        if reason:
+            if diagnostics is not None:
+                diagnostics["reason"] = reason
+            return None
+        result["args"] = normalized["args"]
+        result["_objective_binding"] = normalized
     return result
 
 
@@ -66,10 +76,10 @@ def _scope_sha(scope):
     return scope_digest(scope) if scope and scope.get("schema_revision") == 3 else sha256(scope)
 
 
-def build_plan(state, original):
+def build_plan(state, original, *, diagnostics=None):
     """The single construction boundary for normal, fallback, and repaired calls."""
     from deep_research.accepted_research_scope import scope_for, validate_scope_call
-    call = validate_scope_call(state, original)
+    call = validate_scope_call(state, original, diagnostics=diagnostics)
     if call is None:
         return None, None
     scope, args = scope_for(state), call["args"]
@@ -78,12 +88,17 @@ def build_plan(state, original):
     for key in ("question_ids", "direction_ids", "object_ids", "dimensions", "dimension_ids"):
         if key in delegation:
             delegation[key] = sorted(set(delegation[key]))
-    plan = {"version": PLAN_VERSION, "research_id": state.get("research_id") or state.get("active_research_id") or "",
+    modern = bool(scope and scope.get("question_policy_version") == 2)
+    plan = {"version": 2 if modern else PLAN_VERSION, "research_id": state.get("research_id") or state.get("active_research_id") or "",
             "admission_iteration": state.get("research_iterations", 1),
             "confirmation_turn_id": scope.get("turn_id") if scope else state.get("turn_id"),
             "scope_sha256": _scope_sha(scope), "objective": args["research_topic"],
             "question_ids": sorted(args.get("question_ids", [])), "bindings": _bindings(scope, args),
             "source_constraints": _source_constraints(state, scope), "delegation": delegation}
+    if modern:
+        binding = call.pop("_objective_binding")
+        plan.update(target_bindings=binding["bindings"], context_object_ids=binding["context_object_ids"],
+                    source_instruction_removed=binding["source_instruction_removed"])
     plan["plan_sha256"] = sha256(plan)
     call["_execution_plan"] = deepcopy(plan)
     return call, plan
@@ -92,7 +107,7 @@ def build_plan(state, original):
 def verify_plan(state, plan, call=None):
     """Only integrity and eligibility references; never regenerate the objective."""
     from deep_research.accepted_research_scope import scope_for, _contains, _named_objects, excluded_terms
-    if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] != PLAN_VERSION:
+    if not isinstance(plan, dict) or type(plan.get("version")) is not int or plan["version"] not in {PLAN_VERSION, 2}:
         return "task_plan_version_unavailable"
     payload = {key: value for key, value in plan.items() if key != "plan_sha256"}
     if plan.get("plan_sha256") != sha256(payload):
@@ -123,9 +138,16 @@ def verify_plan(state, plan, call=None):
                 or ids != set(args.get("question_ids", []))
                 or not set(args.get("object_ids", [])) <= applicable
                 or plan.get("bindings") != _bindings(scope, args)
-                or set(_named_objects(plan["objective"], scope["objects"])) - set(args.get("object_ids", []))
+                or (plan["version"] == 1 and set(_named_objects(plan["objective"], scope["objects"])) - set(args.get("object_ids", [])))
                 or any(_contains(plan["objective"], term) for term in excluded_terms(scope))):
             return "task_plan_scope_changed"
+        if plan["version"] == 2:
+            from deep_research.research_objectives import normalize_objectives
+            normalized, reason = normalize_objectives(args, scope)
+            if (scope.get("question_policy_version") != 2 or reason or normalized["args"] != args
+                    or plan.get("target_bindings") != normalized["bindings"]
+                    or plan.get("context_object_ids") != normalized["context_object_ids"]):
+                return "task_plan_scope_changed"
     if plan.get("source_constraints") != _source_constraints(state, scope):
         return "task_plan_permission_changed"
     if call is not None:

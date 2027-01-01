@@ -64,7 +64,7 @@ async def config(request):
         pass
     if (payload.get("submission_recovery_version") == 1
             and os.getenv("ATLAS_SCOPING_PROPOSAL_ENABLED", "true").lower() != "false"):
-        payload.update(scoping_proposal_version=1, scoping_events_version=1)
+        payload.update(scoping_proposal_version=1, scoping_events_version=1, scoping_display_version=1)
         if payload.get("research_event_replay_version") == 1:
             payload["scoping_event_replay_version"] = 1
     return JSONResponse(payload, headers={"Cache-Control": "no-store"})

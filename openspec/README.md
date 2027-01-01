@@ -54,6 +54,10 @@ S 的真实本地后端到浏览器串联继续使用工作台契约 1B 专用�
 
 ## 如何使用原有文档
 
+比较方向的新增离线入口见 `tests/comparison_direction_fixtures.py`、`test_comparison_directions_baseline.py`，以及预研、冻结计划、缺口、终态和用量的相邻测试。`submission-api.spec.ts` 的 `comparison directions native:` 使用原 1B 隔离入口，从六项模型替身推荐、取消成本与选择扩展，经三项互补取证和一次必要补查，到完整稿、一次显式离线修订及重启回读；实际模型和搜索均为本地替身，真实外发为零。
+
+独立 `deepseek-comparison-directions-live.spec.ts` 仅执行已授权的唯一一次真实原题研究，默认跳过。启动、固定资格、语义验收与只读成本导出见 [维护手册](../docs/maintenance.md#唯一一次真实比较方向专项) 和本变更 `live-acceptance.md`。旧 CPython 专项及其未通过验收保持独立，不能用新专项的通过替代。
+
 - [工作台接口](../frontend/docs/backend-contract.md)保留请求、回执、事件字段和原生测试步骤。[流程契约](../docs/graph-canvas-editor-contract.md)保留节点目录、约束、错误码和事务细节，[JSON Schema](../docs/contracts/workflow-v1.schema.json)由契约代码生成。
 - [架构决策](../docs/architecture-decisions.md)解释设计依据。[维护手册](../docs/maintenance.md)、[流程操作](../frontend/docs/workflow-editor.md)、[评估操作](../docs/evaluation.md)和 [Skill 实验](../docs/skill-evolution.md)提供运行步骤。
 - [研究任务验收](../docs/super-agent-verification.md)、[前端验收](../frontend/docs/verification.md)和[历史评估](../docs/evaluation-history.md)记录各次验证的实际范围。尚未实现的计划和单次实验结论不写入现行要求。

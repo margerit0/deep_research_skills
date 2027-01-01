@@ -43,8 +43,13 @@ async def search_once(query, timeout):
         from deep_research.usage_accounting import request_attempt
         # The remaining transport timeout changes between attempts of this query.
         with request_attempt(messages=[public_query], operation="search") as usage:
-            from deep_research.tool_calls_live import selected, audit_dispatch
-            if selected():
+            from deep_research.tool_calls_live import selected, audit_dispatch, comparison_selected
+            if comparison_selected():
+                from deep_research.tavily_transport import install_comparison_search_dispatch
+                from deep_research.usage_accounting import require_dispatch_metering
+                install_comparison_search_dispatch(client)
+                require_dispatch_metering()
+            elif selected():
                 from deep_research.usage_accounting import mark_usage_dispatched
                 audit_dispatch(usage)
                 mark_usage_dispatched()

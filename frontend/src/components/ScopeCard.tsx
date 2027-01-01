@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { choices, proposalGenerationFailed, type ScopeSelection } from '../data/scoping'
+import { choices, displayFor, proposalGenerationFailed, type ScopeSelection } from '../data/scoping'
 import type { LiveTurn } from '../data/liveSchema'
 import type { WorkspaceController } from '../state/useWorkspace'
 import { safeHttpUrl } from '../data/live'
@@ -76,6 +76,7 @@ export function ScopeCard({
   const failed = proposalGenerationFailed(turn)
   const editable = active && p.status === 'ready'
   const selected = choices(turn)
+  const display = displayFor(p, turn.proposalDisplay)
   const [custom, setCustom] = useState('')
   const [sending, setSending] = useState(false)
   const busy =
@@ -182,15 +183,20 @@ export function ScopeCard({
       {(!needsInput || p.directions.length > 0 || count > 0) && (
         <div className="scope-row">
           <h4>研究方向</h4>
-          <small>已选 {count} 项</small>
+          <small aria-live="polite">已选 {count} 项</small>
         </div>
       )}
       {p.directions.map((d) => {
         const checked = selected.direction_ids.includes(d.id)
+        const detail = display?.questions.find((q) => q.id === d.id)
+        const descriptionId = `scope-${turn.id}-${d.id}`
         return (
-          <label key={d.id}>
+          <label key={d.id} className="scope-direction">
             <input
               type="checkbox"
+              data-question-id={d.id}
+              aria-label={d.title}
+              aria-describedby={detail ? descriptionId : undefined}
               checked={checked}
               disabled={!editable || busy}
               onChange={() =>
@@ -202,13 +208,19 @@ export function ScopeCard({
                 })
               }
             />
-            {d.title}
+            <span>
+              {d.title}
+              {detail && <>
+                <small className="scope-origin">{{ explicit: '用户明确要求', recommended: '核心建议', optional: '可选扩展' }[detail.origin]}</small>
+                <p id={descriptionId}>{detail.text}</p>
+              </>}
+            </span>
           </label>
         )
       })}
       {selected.custom_directions.map((t) => (
         <div className="scope-row" key={t}>
-          <span>{t}</span>
+          <span>{t} <small>自填方向</small></span>
           {editable && (
             <button
               type="button"

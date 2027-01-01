@@ -12,6 +12,9 @@ from langgraph.graph import StateGraph, START
 
 
 def install(fixture, directory, count, apause):
+    if (directory / "tool-calls-fixture").read_text().strip() == "comparison-directions":
+        from tests.atlas_comparison_fixture import install as comparison
+        return comparison(fixture, directory, count, apause)
     from deep_research import model_config, scoping_service
     from deep_research.research_budget import dispatch_query
     from deep_research.source_evidence import record_source_evidence

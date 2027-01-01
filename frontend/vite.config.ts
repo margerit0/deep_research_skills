@@ -1,7 +1,28 @@
-import { defineConfig, loadEnv } from 'vite'
+import { defineConfig, loadEnv, type Plugin } from 'vite'
+import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'node:path'
 import { isolationProxy } from './tests/isolationProxy'
+
+function comparisonBuild(): Plugin {
+  const root = resolve(import.meta.dirname, '..')
+  const manifest = readFileSync(resolve(root, 'src/deep_research/tool_calls_live_build.json'))
+  const hash = createHash('sha256').update(manifest)
+  for (const name of JSON.parse(manifest.toString()).files) {
+    hash.update(name + '\0')
+    hash.update(readFileSync(resolve(root, name)))
+  }
+  const value = { version: 1, build: hash.digest('hex'),
+    root: createHash('sha256').update(root.replaceAll('\\', '/').toLowerCase()).digest('hex') }
+  return { name: 'comparison-live-build', configureServer(server) {
+    server.middlewares.use('/atlas-build', (_request, response) => {
+      response.setHeader('Content-Type', 'application/json')
+      response.setHeader('Cache-Control', 'no-store')
+      response.end(JSON.stringify(value))
+    })
+  } }
+}
 
 export default defineConfig(({ mode }) => {
   const isolated = process.env.ATLAS_SUBMISSION_API === '1'
@@ -19,7 +40,8 @@ export default defineConfig(({ mode }) => {
   }
   return {
     envDir: isolated ? false : undefined,
-    plugins: [react(), ...(isolated ? [isolationProxy(target, env.ATLAS_ISOLATION_TOKEN!)] : [])],
+    plugins: [react(), ...(isolated ? [isolationProxy(target, env.ATLAS_ISOLATION_TOKEN!)] : []),
+      ...(env.ATLAS_DEEPSEEK_COMPARISON_LIVE === '1' ? [comparisonBuild()] : [])],
     build:
       mode === 'workflow-m0'
         ? {

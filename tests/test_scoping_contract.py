@@ -9,6 +9,62 @@ from deep_research.submission_journal import SubmissionConflict
 from deep_research.workflow_registry import standard_document
 
 
+def test_l13_same_count_replacement_freezes_exact_question_ids_and_custom_side():
+    from tests.comparison_direction_fixtures import comparison_proposal
+    from tests.question_plan_fixtures import confirm
+    p = comparison_proposal(origin=True)
+    defaults = [d.id for d in p.directions if d.checked]
+    selected = [key for key in defaults if key != p.directions[3].id] + [p.directions[5].id]
+    state, op = confirm(p, direction_ids=selected, custom=["仅 Claude Code 的离线使用条件"])
+    scope = state["research_constraints"]["accepted_scope"]
+    assert len(defaults) == len(selected) and set(defaults) != set(selected)
+    assert {q["id"] for q in scope["questions"] if not q.get("custom")} == set(op.selection.direction_ids)
+    assert scope["questions"][-1]["object_ids"] == ["claude"]
+    assert scope["excluded"] == []
+    assert [q["id"] for q in scope["unselected_questions"]] == [p.directions[3].id]
+    assert "API 用量" not in state["research_brief"]
+
+
+def test_l13_custom_only_empty_and_tampered_selection():
+    from copy import deepcopy
+    from deep_research.research_questions import confirmed_questions
+    from tests.comparison_direction_fixtures import comparison_proposal
+    from tests.question_plan_fixtures import confirm
+    p = comparison_proposal(origin=True)
+    state, _ = confirm(p, direction_ids=[], custom=["Claude Code 的插件接口"])
+    assert len(state["research_constraints"]["accepted_scope"]["questions"]) == 1
+    assert state["research_constraints"]["accepted_scope"]["questions"][0]["object_ids"] == ["claude"]
+    with pytest.raises(ValueError):
+        confirm(p, direction_ids=[])
+    changed = deepcopy(state["scoping"])
+    changed["draft"]["direction_ids"] = [p.directions[0].id]
+    with pytest.raises(ValueError):
+        confirmed_questions(Proposal.model_validate(changed), state["scoping_question_map"])
+
+
+def test_l14_question_display_is_bound_and_reordering_does_not_change_meaning():
+    from copy import deepcopy
+    from deep_research.research_questions import question_display, scope_digest
+    from tests.comparison_direction_fixtures import comparison_input, comparison_proposal
+    from tests.question_plan_fixtures import confirm
+    p = comparison_proposal(origin=True)
+    raw = comparison_input(origin=True)
+    raw["questions"].reverse()
+    for q in raw["questions"]:
+        q["title"] = "问题：" + q["title"]
+    revised = comparison_proposal(raw=raw)
+    selected = [p.directions[0].id, p.directions[5].id]
+    first, _ = confirm(p, direction_ids=selected)
+    second, _ = confirm(revised, direction_ids=selected)
+    assert scope_digest(first["research_constraints"]["accepted_scope"]) == scope_digest(second["research_constraints"]["accepted_scope"])
+    display = question_display(p._question_map, p)
+    assert display["proposal_turn_id"] == p.proposal_turn_id and display["questions"][0]["text"] != display["questions"][0]["title"]
+    invalid = deepcopy(p._question_map)
+    invalid["questions"][0]["object_ids"] = ["orca"]
+    with pytest.raises(ValueError):
+        question_display(invalid, p)
+
+
 @pytest.mark.parametrize("layout", ["one-group", "three-groups", "reordered"])
 def test_l5_question_identity_is_independent_of_display_groups(layout):
     from deep_research.research_questions import scope_digest, validate_question_map

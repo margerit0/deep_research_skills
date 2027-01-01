@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { fakeLangGraph } from './langgraph-fixture'
 import type { ReportEvent } from '../src/data/liveSchema'
 import { annotatePendingReport } from '../src/data/reportAnnotations'
+import { gapCoverage } from './research-gap-fixture'
+import { researchCoverageSchema } from '../src/data/researchCoverage'
 
 const digest = (text: string) => createHash('sha256').update(text).digest('hex')
 const refresh = (page: Page) => page.getByRole('button', { name: '刷新状态', exact: true }).click()
@@ -29,6 +31,49 @@ const locations = [first, second, third].map((text) => {
     end: [...markdown.slice(0, start + text.length)].length,
     sha256: digest(text),
   }
+})
+
+test('delivery: pending research and six suggestions preserve success through refresh and export', async ({ page }) => {
+  await page.route(url => !['127.0.0.1', 'localhost'].includes(url.hostname), route => route.abort())
+  const fake = await fakeLangGraph(page)
+  Object.assign(fake.config, { report_policy_version: 2 })
+  await page.setViewportSize({ width: 360, height: 900 })
+  await page.goto('/')
+  await page.getByRole('textbox', { name: '研究问题或补充要求' }).fill('合成比较的已选问题')
+  await page.getByRole('button', { name: '发送消息', exact: true }).click()
+  await expect.poll(() => fake.runs.length).toBe(1)
+  const run = fake.runs[0]
+  const body = '# 完整比较报告\n\n双方材料已取得，适用条件尚待判断。[1]\n\n## 来源\n[1] 合成原文 https://example.com/source'
+  const sha = digest(body), writing = randomUUID()
+  const owner = { research_id: String(run.metadata.atlas_research_id), turn_id: String(run.metadata.atlas_turn_id), run_id: run.run_id,
+    attempt_id: run.run_id, writing_attempt_id: writing, report_sha256: sha }
+  fake.change({ research_status: 'succeeded', research_phase: 'complete', notes: ['双方已保存的实际材料'],
+    sources: [{ title: '合成原文', url: 'https://example.com/source' }], research_coverage: researchCoverageSchema.parse(gapCoverage(owner.research_id, 'pending')),
+    research_errors: [{ code: 'iteration_limit', node: 'supervisor_subgraph', message: '主管轮次已用完' }],
+    final_report: body, report_research_id: owner.research_id, report_run_id: owner.run_id, report_turn_id: owner.turn_id,
+    report_attempt_id: owner.attempt_id, report_writing_attempt_id: writing,
+    report_versions: [{ ...owner, version_id: sha, parent_report_sha256: null, complete: true, text: body,
+      report_review_summary: { version: 2, status: 'completed', report_sha256: sha, writing_attempt_id: writing, review_attempt_id: 'review-six',
+        issues: Array.from({ length: 6 }, (_, i) => ({ category: 'quality', severity: 'suggestion', problem: `精简建议 ${i}`, suggestion: '保留已选问题的依据。' })) } }] })
+  await refresh(page)
+  const card = page.getByTestId('live-report').last()
+  await expect(card).toContainText('报告已生成', { timeout: 15000 })
+  await expect(card).toContainText('研究范围待判断')
+  await expect(card).not.toContainText('研究范围受限')
+  await expect(card).not.toContainText('额度已用尽')
+  const reportNode = page.locator('[data-flow-node="report"]')
+  await expect(reportNode).toHaveAccessibleName('最终报告，报告已生成，审阅已完成，研究范围待判断，查看节点详情')
+  const [download] = await Promise.all([page.waitForEvent('download'), card.getByRole('button', { name: '下载 Markdown' }).click()])
+  const exported = readFileSync((await download.path())!, 'utf8')
+  expect(exported.endsWith(body)).toBe(true)
+  expect(exported).not.toMatch(/研究范围受限|任务失败|额度已用尽/)
+  await refresh(page)
+  await page.reload()
+  await expect(card).toContainText('报告已生成')
+  await expect(card).toContainText('研究范围待判断')
+  await expect(reportNode).toHaveAccessibleName('最终报告，报告已生成，审阅已完成，研究范围待判断，查看节点详情')
+  expect(fake.runs).toHaveLength(1)
+  expect(fake.submissions).toHaveLength(1)
 })
 
 async function prepare(page: Page, state: 'checking' | 'rejected' | 'unavailable' = 'rejected') {
